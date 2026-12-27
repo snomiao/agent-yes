@@ -34,6 +34,8 @@ impl Agent {
         let dir = tempfile::tempdir().unwrap();
         let process = Command::new("sleep").arg("600").spawn().unwrap();
         let agent = Self { dir, process };
+        // The CLI also reads the current directory's PID registry.
+        std::fs::create_dir(agent.path("cwd")).unwrap();
         let state = agent.path("home/.agent-yes");
         std::fs::create_dir_all(&state).unwrap();
         let record = serde_json::json!({
@@ -45,7 +47,7 @@ impl Agent {
 
         let entry = agent.path("agent-yes/dist/agent-yes.js");
         std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
-        std::fs::write(&entry, "#!/bin/sh\necho \"$AGENT_YES_WAITED\"\n").unwrap();
+        std::fs::write(&entry, "#!/bin/sh\necho \"${AGENT_YES_WAITED-unset}\"\n").unwrap();
         std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
         let package = serde_json::json!({
             "name": "agent-yes", "version": env!("CARGO_PKG_VERSION"),
@@ -102,10 +104,16 @@ impl Agent {
     }
 
     pub fn ay_into(&self, stdout: Stdio, command: &str, options: &[&str]) -> Running {
+        let pid = self.pid().to_string();
+        self.run(stdout, &[&[command, &pid], options].concat())
+    }
+
+    /// `ay <args>`
+    pub fn run(&self, stdout: Stdio, args: &[&str]) -> Running {
         let mut command_line = Command::new(self.path("ay"));
         command_line
-            .args([command, &self.pid().to_string()])
-            .args(options)
+            .args(args)
+            .current_dir(self.path("cwd"))
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", self.path("home"))

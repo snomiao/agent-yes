@@ -57,7 +57,7 @@ fn a_watch_that_nobody_reads_ends() {
     agent.shows(QUESTION);
     std::thread::sleep(Duration::from_millis(1500));
     agent.shows("\x1b[2J\x1b[HDone.\r\n");
-    assert_eq!(watch.end().code, Some(1));
+    assert_eq!(watch.end().code, Some(0));
 }
 
 #[test]

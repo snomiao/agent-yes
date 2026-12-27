@@ -737,21 +737,18 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
         "ls" | "list" => !rest.iter().any(|a| {
             matches!(
                 a.as_str(),
-                "-w" | "--watch"
-                    | "--hosts"
+                "--hosts"
                     | "--all-remotes"
                     | "--all-hosts"
                     | "--waitFor"
                     | "--wait-for"
                     | "--remote"
                     | "--versions"
-                    | "--interval"
                     | "--timeout"
                     | "--grace"
             ) || a.starts_with("--waitFor=")
                 || a.starts_with("--wait-for=")
                 || a.starts_with("--remote=")
-                || a.starts_with("--interval=")
                 || a.starts_with("--timeout=")
                 || a.starts_with("--grace=")
                 || (!a.starts_with('-') && looks_like_remote_token(a))
@@ -2417,6 +2414,8 @@ not json
             &["status", "alpha", "--watch", "--interval=1"][..],
             &["result", "alpha", "--wait"][..],
             &["result", "set", "https://example.com"][..],
+            &["ls", "--watch", "--cwd", "."][..],
+            &["ls", "-w", "alpha", "--interval=1"][..],
             &["tail", "-f", "alpha", "--plain"][..],
             &["tail", "alpha", "--until", "url: http://x", "--fail-on=a@b"][..],
             &["cat", "--range", "10:12", "alpha"][..],
@@ -2448,6 +2447,7 @@ not json
             &["serve", "status", "--json"][..],
             &["status", "alpha", "--wait", "--remote", "host-a"][..],
             &["result", "https://example.com", "--wait"][..],
+            &["ls", "--watch", "host:alpha"][..],
             &["tail", "alpha", "--until", "a.b", "--regex"][..],
             &["tail", "-n", "5", "host:alpha", "-f"][..],
             &["cat", "--", "a@b"][..],

@@ -1007,6 +1007,99 @@ add("note: a store that cannot be written", ["note", "{{pid:a}}", "x"], {
   handback: "the error's text is the JavaScript runtime's",
 });
 
+// ── watching all of them ─────────────────────────────────────────────────────
+
+/** An agent below the run's own HOME, which is what ends the watch of this run only. */
+const atHome = (name, more = {}) => agent(name, { cwd: `<HOME>/work/${name}`, ...more });
+const registers = (doc) => `printf '%s\\n' '${line(doc)}' >> <HOME>/.agent-yes/pids.jsonl`;
+const watches = (name, args, during, more = {}) =>
+  add(`ls --watch: ${name}`, ["ls", ...args, "--cwd", "<HOME>"], {
+    ...world({
+      agents: [atHome("a"), atHome("b", { started_at: "{{ms:-9600}}" })],
+      logs: { "a.raw.log": SPINNER, "b.raw.log": DONE },
+      at: { "a.raw.log": ACTIVE },
+    }),
+    normalize: [['"ts":\\d{13}(?!\\d)', '"ts":<T>']],
+    ...more,
+    setup: [
+      `${TOUCH} <HOME>/logs/a.raw.log {{s:${ACTIVE}}} <HOME>/logs/b.raw.log {{s:-9000}}`,
+      ...during,
+      later(9, "pkill -INT -f '[l]s .*--cwd <HOME>'"),
+    ],
+  });
+watches(
+  "a question, an agent that joins, and one that ends",
+  ["--watch"],
+  [
+    later(3, asks),
+    later(5, registers(atHome("c", { cli: "codex", log_file: null, fifo_file: null }))),
+    later(7, registers(atHome("b", { status: "exited", exit_code: 0 }))),
+  ],
+);
+watches(
+  "with those that have ended",
+  ["-w", "--all", "--interval", "1"],
+  [later(4, registers(atHome("b", { status: "exited", exit_code: 0 })))],
+);
+watches(
+  "one that writes again",
+  ["--watch"],
+  [later(4, `printf '\\r\\nmore\\r\\n' >> <HOME>/logs/b.raw.log`)],
+);
+watches("nobody yet", ["codex", "--watch"], [later(4, registers(atHome("c", { cli: "codex" })))]);
+// Only the sampled working directory is in scope. Once the agent leaves, the
+// next log write must report it gone, even though the registry did not change.
+const moved = line({ workdir: "<CWD>", at: 2345, agent_id: agent("a").agent_id });
+watches(
+  "a sampled working directory leaves the filter",
+  ["--watch"],
+  [later(4, `printf '%s\\n' '${moved}' > <HOME>/.agent-yes/workdir/{{pid:a}}.json && ${asks}`)],
+  { files: { ...observed.files, "../home/logs/b.raw.log": "" } },
+);
+// A later unsupported record must never cause a replay of a large baseline.
+const muchHistory =
+  "const rows = Array.from({ length: 120 }, (_, i) => JSON.stringify({" +
+  "pid: 5000000 + i, cli: 'claude', cwd: process.argv[1] + '/project'.repeat(120), " +
+  "status: 'exited', started_at: 1700000000000 + i }) + String.fromCharCode(10));" +
+  "require('fs').appendFileSync(process.argv[1] + '/.agent-yes/pids.jsonl', rows.join(''))";
+watches(
+  "the growing list no longer fits in the handover",
+  ["--watch", "--all"],
+  [
+    later(3, `node -e "${muchHistory}" <HOME>`),
+    later(6, registers(atHome("c", { cli: 5, log_file: null, fifo_file: null }))),
+  ],
+);
+watches(
+  "a stream session",
+  ["--watch"],
+  [
+    later(
+      4,
+      `printf '%s\\n' '${line({ type: "needs_permission", reqId: "r", tool: "Bash", input: { command: "ls" }, options: [] })}' >> <HOME>/logs/a.events.jsonl`,
+    ),
+  ],
+  {
+    files: {
+      [`${STATE}/pids.jsonl`]: lines(atHome("a", { mode: "stream" })),
+      "../home/logs/a.raw.log": "you: hi\n",
+      "../home/logs/b.raw.log": "",
+      "../home/logs/a.events.jsonl": lines({ type: "user", text: "hi" }),
+    },
+  },
+);
+// From there on the JavaScript goes on, and says nothing twice.
+watches(
+  "an agent that only the JavaScript can read",
+  ["--watch"],
+  [later(4, registers(atHome("c", { cli: 5, log_file: null, fifo_file: null })))],
+);
+watches("the rest of one that another ay began", ["--watch"], [], {
+  env: { AGENT_YES_WAITED: '{"agents":[]}' },
+  handback: "only the JavaScript goes on with one",
+});
+add("ls --watch --idle-over", ["ls", "--watch", "--idle-over", "1h"]);
+
 // ── msgs ─────────────────────────────────────────────────────────────────────
 
 const party = (name) => ({

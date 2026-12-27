@@ -7555,6 +7555,253 @@
       "handback": "the error's text is the JavaScript runtime's"
     },
     {
+      "name": "ls --watch: a question, an agent that joins, and one that ends",
+      "args": [
+        "ls",
+        "--watch",
+        "--cwd",
+        "<HOME>"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<HOME>/work/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<HOME>/work/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9600}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "{ sleep 3; printf '\\033[2J\\033[HDo you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No, tell Claude what to do\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 5; printf '%s\\n' '{\"pid\":{{pid:c}},\"cli\":\"codex\",\"prompt\":\"work on c\",\"cwd\":\"<HOME>/work/c\",\"log_file\":null,\"fifo_file\":null,\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}' >> <HOME>/.agent-yes/pids.jsonl; } >/dev/null 2>&1 &",
+        "{ sleep 7; printf '%s\\n' '{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<HOME>/work/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"exited\",\"exit_code\":0,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}' >> <HOME>/.agent-yes/pids.jsonl; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[l]s .*--cwd <HOME>'; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"ts\":\\d{13}(?!\\d)",
+          "\"ts\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "ls --watch: with those that have ended",
+      "args": [
+        "ls",
+        "-w",
+        "--all",
+        "--interval",
+        "1",
+        "--cwd",
+        "<HOME>"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<HOME>/work/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<HOME>/work/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9600}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "{ sleep 4; printf '%s\\n' '{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<HOME>/work/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"exited\",\"exit_code\":0,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}' >> <HOME>/.agent-yes/pids.jsonl; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[l]s .*--cwd <HOME>'; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"ts\":\\d{13}(?!\\d)",
+          "\"ts\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "ls --watch: one that writes again",
+      "args": [
+        "ls",
+        "--watch",
+        "--cwd",
+        "<HOME>"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<HOME>/work/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<HOME>/work/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9600}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "{ sleep 4; printf '\\r\\nmore\\r\\n' >> <HOME>/logs/b.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[l]s .*--cwd <HOME>'; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"ts\":\\d{13}(?!\\d)",
+          "\"ts\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "ls --watch: nobody yet",
+      "args": [
+        "ls",
+        "codex",
+        "--watch",
+        "--cwd",
+        "<HOME>"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<HOME>/work/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<HOME>/work/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9600}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "{ sleep 4; printf '%s\\n' '{\"pid\":{{pid:c}},\"cli\":\"codex\",\"prompt\":\"work on c\",\"cwd\":\"<HOME>/work/c\",\"log_file\":\"<HOME>/logs/c.raw.log\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}' >> <HOME>/.agent-yes/pids.jsonl; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[l]s .*--cwd <HOME>'; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"ts\":\\d{13}(?!\\d)",
+          "\"ts\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "ls --watch: a sampled working directory leaves the filter",
+      "args": [
+        "ls",
+        "--watch",
+        "--cwd",
+        "<HOME>"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/.agent-yes/workdir/{{pid:a}}.json": "{\"workdir\":\"<HOME>/logs\",\"at\":1234,\"agent_id\":\"613030303030\"}",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/b.raw.log": ""
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "{ sleep 4; printf '%s\\n' '{\"workdir\":\"<CWD>\",\"at\":2345,\"agent_id\":\"613030303030\"}' > <HOME>/.agent-yes/workdir/{{pid:a}}.json && printf '\\033[2J\\033[HDo you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No, tell Claude what to do\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[l]s .*--cwd <HOME>'; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"ts\":\\d{13}(?!\\d)",
+          "\"ts\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "ls --watch: the growing list no longer fits in the handover",
+      "args": [
+        "ls",
+        "--watch",
+        "--all",
+        "--cwd",
+        "<HOME>"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<HOME>/work/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<HOME>/work/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9600}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "{ sleep 3; node -e \"const rows = Array.from({ length: 120 }, (_, i) => JSON.stringify({pid: 5000000 + i, cli: 'claude', cwd: process.argv[1] + '/project'.repeat(120), status: 'exited', started_at: 1700000000000 + i }) + String.fromCharCode(10));require('fs').appendFileSync(process.argv[1] + '/.agent-yes/pids.jsonl', rows.join(''))\" <HOME>; } >/dev/null 2>&1 &",
+        "{ sleep 6; printf '%s\\n' '{\"pid\":{{pid:c}},\"cli\":5,\"prompt\":\"work on c\",\"cwd\":\"<HOME>/work/c\",\"log_file\":null,\"fifo_file\":null,\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}' >> <HOME>/.agent-yes/pids.jsonl; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[l]s .*--cwd <HOME>'; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"ts\":\\d{13}(?!\\d)",
+          "\"ts\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "ls --watch: a stream session",
+      "args": [
+        "ls",
+        "--watch",
+        "--cwd",
+        "<HOME>"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<HOME>/work/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"mode\":\"stream\"}\n",
+        "../home/logs/a.raw.log": "you: hi\n",
+        "../home/logs/b.raw.log": "",
+        "../home/logs/a.events.jsonl": "{\"type\":\"user\",\"text\":\"hi\"}\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "{ sleep 4; printf '%s\\n' '{\"type\":\"needs_permission\",\"reqId\":\"r\",\"tool\":\"Bash\",\"input\":{\"command\":\"ls\"},\"options\":[]}' >> <HOME>/logs/a.events.jsonl; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[l]s .*--cwd <HOME>'; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"ts\":\\d{13}(?!\\d)",
+          "\"ts\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "ls --watch: an agent that only the JavaScript can read",
+      "args": [
+        "ls",
+        "--watch",
+        "--cwd",
+        "<HOME>"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<HOME>/work/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<HOME>/work/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9600}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "{ sleep 4; printf '%s\\n' '{\"pid\":{{pid:c}},\"cli\":5,\"prompt\":\"work on c\",\"cwd\":\"<HOME>/work/c\",\"log_file\":null,\"fifo_file\":null,\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}' >> <HOME>/.agent-yes/pids.jsonl; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[l]s .*--cwd <HOME>'; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"ts\":\\d{13}(?!\\d)",
+          "\"ts\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "ls --watch: the rest of one that another ay began",
+      "args": [
+        "ls",
+        "--watch",
+        "--cwd",
+        "<HOME>"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<HOME>/work/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<HOME>/work/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9600}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "{ sleep 9; pkill -INT -f '[l]s .*--cwd <HOME>'; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"ts\":\\d{13}(?!\\d)",
+          "\"ts\":<T>"
+        ]
+      ],
+      "env": {
+        "AGENT_YES_WAITED": "{\"agents\":[]}"
+      },
+      "handback": "only the JavaScript goes on with one"
+    },
+    {
+      "name": "ls --watch --idle-over",
+      "args": [
+        "ls",
+        "--watch",
+        "--idle-over",
+        "1h"
+      ]
+    },
+    {
       "name": "msgs: nothing",
       "args": [
         "msgs"

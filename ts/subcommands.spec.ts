@@ -4324,6 +4324,22 @@ describe("subcommands.cmdStatus", () => {
       delete process.env.AGENT_YES_WAITED;
     }
   });
+
+  it("goes on with a watch that the binary began", async () => {
+    const { takeWatched } = await loadModule();
+    const agent = { pid: 1111, cli: "claude", cwd: "/repo/alpha", state: "idle", question: null };
+    try {
+      process.env.AGENT_YES_WAITED = JSON.stringify({ agents: [agent] });
+      expect([...takeWatched()]).toEqual([[1111, agent]]);
+      expect(process.env.AGENT_YES_WAITED).toBeUndefined();
+      // Neither nothing nor what a wait left is the start of a watch.
+      expect(takeWatched().size).toBe(0);
+      process.env.AGENT_YES_WAITED = JSON.stringify({ pid: 1111, ms: 1 });
+      expect(takeWatched().size).toBe(0);
+    } finally {
+      delete process.env.AGENT_YES_WAITED;
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

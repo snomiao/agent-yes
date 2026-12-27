@@ -127,7 +127,7 @@ import { invokedCliName } from "./invokedCli.ts";
 import type { AgentCliConfig } from "./index.ts";
 import { framePaste as frameAsPaste, shouldFramePaste } from "./bracketedPaste.ts";
 import { capLineCounts } from "./capLineCounts.ts";
-import { stopOutput } from "./exitAfterOutput.ts";
+import { ensureEpipeExit, isReaderGone, stopOutput } from "./exitAfterOutput.ts";
 import {
   ageMatchesRegistration,
   findAgentAncestor,
@@ -1185,9 +1185,8 @@ async function writeStdoutFlushed(text: string): Promise<void> {
       const go = (error?: NodeJS.ErrnoException) => {
         clearTimeout(timer);
         stdout.off("drain", go).off("error", go);
-        // Its reader may be gone (these are a pipe's, a socket's and Windows' word
-        // for it). A full disk is an error.
-        if (error && !["EPIPE", "ECONNRESET", "EOF"].includes(error.code ?? "")) reject(error);
+        // Its reader may be gone. A full disk is an error.
+        if (error && !isReaderGone(error)) reject(error);
         else resolve();
       };
       const timer = setTimeout(go, 2000);
@@ -4378,7 +4377,8 @@ async function cmdLs(rest: string[]): Promise<number> {
     ]);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let fallback: ReturnType<typeof setInterval> | undefined;
-    let prev = new Map<number, LsAgentState>();
+    const goesOn = process.env.AGENT_YES_WAITED !== undefined;
+    let prev = takeWatched();
     let pending = Promise.resolve();
     let closing = false;
     const stopFollower = (child: ReturnType<typeof spawnChild>): void => {
@@ -4466,11 +4466,8 @@ async function cmdLs(rest: string[]): Promise<number> {
       for (const e of events) process.stdout.write(JSON.stringify(e) + "\n");
       prev = next;
     };
-    process.stderr.write(
-      process.platform === "win32"
-        ? `watching agents with a ${fallbackMs / 1000}s fallback poll… (Ctrl-C to stop)\n`
-        : `watching agent indexes and logs with tail -f; rescanning for replacement files every ${rescanMs / 1000}s… (Ctrl-C to stop)\n`,
-    );
+    ensureEpipeExit();
+    if (!goesOn) process.stderr.write("watching agents… (Ctrl-C to stop)\n");
     // Start the index follower before the baseline so an agent registered
     // during startup is either included in the baseline or triggers a follow-up.
     for (const file of indexFiles) await follow(file);
@@ -5181,25 +5178,6 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
     process.stderr.write(hints.join(""));
     return 0;
   }
-}
-
-/**
- * Exit with `code` (by default the one of an earlier call, or 0) when stdout's
- * downstream closes. Node ignores SIGPIPE and surfaces a broken pipe as a stream
- * 'error'; with no listener it throws, and in follow mode the watch loop would
- * otherwise hang. Idempotent — one listener for the life of the process, tagged
- * on stdout so repeated calls (and module reloads in tests) don't pile up
- * listeners.
- */
-function ensureEpipeExit(code?: number): void {
-  const TAG = "__ayEpipeExit";
-  const out = process.stdout as unknown as Record<string, number | undefined>;
-  const listens = out[TAG] !== undefined;
-  out[TAG] = code ?? out[TAG] ?? 0;
-  if (listens) return;
-  process.stdout.on("error", (e: NodeJS.ErrnoException) => {
-    if (e?.code === "EPIPE" || e?.code === "ECONNRESET") process.exit(out[TAG]);
-  });
 }
 
 /** `setTimeout`, which on its own fires at once when it is to wait more than 24 days. */
@@ -12138,6 +12116,18 @@ export function takeWaited(): { pid: number; ms: number; printed?: WatchedState 
   }
 }
 
+/** The same for `ay ls --watch`: the agents as it printed them. (rs/src/cli_read/watch.rs) */
+export function takeWatched(): Map<number, LsAgentState> {
+  const text = process.env.AGENT_YES_WAITED;
+  delete process.env.AGENT_YES_WAITED;
+  try {
+    const { agents } = JSON.parse(text ?? "") as { agents: LsAgentState[] };
+    return new Map(agents.map((agent) => [agent.pid, agent]));
+  } catch {
+    return new Map();
+  }
+}
+
 async function cmdStatus(rest: string[]): Promise<number> {
   const y = yargs(rest)
     .usage("Usage: ay status <keyword> [options]")
@@ -12272,6 +12262,7 @@ async function cmdStatus(rest: string[]): Promise<number> {
     return 0;
   }
 
+  ensureEpipeExit();
   let prev: WatchedState | null = waited?.printed ?? null;
   if (!prev)
     process.stderr.write(
