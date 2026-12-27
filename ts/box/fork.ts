@@ -44,9 +44,10 @@ import {
   parsePorcelainZ,
   refuseCopyReason,
 } from "./forkPlan.ts";
-import { pidAlive, runLabels, stateVolumeName } from "./plan.ts";
+import { pidAlive, runLabels, shq, stateVolumeName } from "./plan.ts";
 import { STATE_ROOT } from "./clis.ts";
 import { type BoxMode, boxStateDir } from "./prefs.ts";
+import { inBoxClone, NOT_IN_A_CLONE } from "../gitLook.ts";
 import { ownEnv } from "../ownEnv.ts";
 
 /** One `ay box` launch. Stored at `$AGENT_YES_HOME/box/records/<id>.json`. */
@@ -59,6 +60,8 @@ export interface BoxRecord {
   createdAt: string;
   /** The launching ay process (it becomes the runner, so it lives as long as the run). */
   ownerPid: number;
+  /** Every runner it had: `ay restart` gives it another one. */
+  runners?: number[];
   /** Where the user launched (`--rw`/`--ro`: the folder mounted at /work). */
   launchCwd: string;
   /** Launch cwd relative to the repo root; the agent starts at /work/<rel>. */
@@ -72,6 +75,8 @@ export interface BoxRecord {
   objectDirs?: string[];
   /** The private clone / copy mounted at /work. */
   clone?: string;
+  /** When that directory was made, by which `isClone` knows it again. */
+  made?: string;
   branch?: string;
   /** `--branch`: a user-named branch (never force-moved, never deleted by drop). */
   userBranch?: boolean;
@@ -92,7 +97,7 @@ export interface BoxRecord {
   pruned?: boolean;
 }
 
-export const RUN_ENV = "AY_BOX_RUN";
+export { RUN_ENV } from "./outside.ts";
 
 export function recordsDir(): string {
   return path.join(boxStateDir(), "records");
@@ -103,9 +108,15 @@ export function recordPath(id: string): string {
   return path.join(recordsDir(), `${id}.json`);
 }
 
+/** Whether it has what the run of an agent is found by. */
+const isRecord = (r: any): r is BoxRecord =>
+  [r?.clone ?? r?.launchCwd, r?.createdAt].every((v) => typeof v === "string") &&
+  Array.isArray(r.sessions);
+
 export function readRecord(id: string): BoxRecord | null {
   try {
-    return JSON.parse(readFileSync(recordPath(id), "utf8")) as BoxRecord;
+    const r = JSON.parse(readFileSync(recordPath(id), "utf8"));
+    return isRecord(r) ? r : null;
   } catch {
     return null;
   }
@@ -140,17 +151,76 @@ export function listRecords(): BoxRecord[] {
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
-/** The run whose clone is `dir` (how `--branch` finds its clone again). */
+/** Whether something else is where its clone was: that was removed, and left the place free. */
+const isReplaced = (r: BoxRecord) => !!r.pruned && !!r.clone && existsSync(r.clone);
+
+/**
+ * The run whose clone is `dir` (how `--branch` finds its clone again). Several of one
+ * branch can have had theirs there: it is the one that made what is there now.
+ */
 export function findRecordByClone(dir: string): BoxRecord | null {
   const d = path.resolve(dir);
-  const hits = listRecords().filter((r) => r.clone && path.resolve(r.clone) === d);
-  return hits[hits.length - 1] ?? null;
+  const hits = listRecords().filter(
+    (r) => r.clone && path.resolve(r.clone) === d && !isReplaced(r),
+  );
+  const latest = (answer?: boolean) => hits.findLast((r) => isClone(r) === answer);
+  return latest(true) ?? latest(undefined) ?? latest(false) ?? null;
 }
 
 /** The latest run whose resume hint named this session id. */
 export function findRecordBySession(sessionId: string): BoxRecord | null {
   const hits = listRecords().filter((r) => r.sessions.includes(sessionId));
   return hits[hits.length - 1] ?? null;
+}
+
+/** `dir` as it is called, and where that leads. */
+function names(dir: string): string[] {
+  const name = path.resolve(dir);
+  try {
+    return [name, realpathSync(name)];
+  } catch {
+    return [name];
+  }
+}
+
+/** Whether `dir` is `place` or in it, as they are called. */
+const isAt = (dir: string, place: string) => (dir + path.sep).startsWith(place + path.sep);
+
+/**
+ * The run that a registered agent is, or was: in its clone, or in the folder
+ * itself (--rw, --ro) under a runner that started the shim. By such a runner also
+ * if something else is where its clone was. The directory counts as it was called when
+ * the agent started, too: from in there it can have put a link to elsewhere in its place.
+ */
+export function findRecordByAgent(agent: {
+  pid: number;
+  wrapper_pid?: number | null;
+  cwd: string;
+}): BoxRecord | null {
+  const own = names(agent.cwd);
+  const isIn = (place: string) => names(place).some((at) => own.some((dir) => isAt(dir, at)));
+  const runner = agent.wrapper_pid ?? agent.pid;
+  const isRunner = (r: BoxRecord) => [r.ownerPid, ...(r.runners ?? [])].includes(runner);
+  const hits = listRecords().filter((r) =>
+    r.clone
+      ? isIn(r.clone) && (isRunner(r) || !isReplaced(r))
+      : names(r.launchCwd).some((at) => own.includes(at)) && isRunner(r),
+  );
+  return hits.findLast(isRunner) ?? hits[hits.length - 1] ?? null;
+}
+
+/** The command that goes on with a run in its box: its session, if the box knows it. */
+export function resumeCommand(r: BoxRecord): string {
+  const session = r.sessions[r.sessions.length - 1];
+  if (session) return `ay box ${r.cli} ${r.cli === "codex" ? "resume" : "--resume"} ${session}`;
+  const flags = r.mode === "fork" ? `--branch ${shq(r.branch!)}` : `--${r.mode}`;
+  return `cd ${shq(r.launchCwd)} && ay box ${flags} ${r.cli}`;
+}
+
+/** Why no new run is made from a clone, and how the one that it belongs to goes on. */
+export function notFromClone(cwd: string): string {
+  const run = findRecordByAgent({ pid: process.pid, cwd });
+  return `${cwd} is ${NOT_IN_A_CLONE}${run ? `\n  its own run goes on with: ${resumeCommand(run)}` : ""}`;
 }
 
 // --- git on the host ---------------------------------------------------------
@@ -277,10 +347,74 @@ function fetchInto(commonDir: string, clone: string, refspec: string): Promise<s
 const branchExists = (commonDir: string, branch: string) =>
   gitOk(["--git-dir", commonDir, "rev-parse", "--verify", "-q", `refs/heads/${branch}`]);
 
+/** When a directory was made, in ns; undefined where the file system does not know. */
+function madeAt(dir: string): string | undefined {
+  try {
+    const { birthtimeNs, ctimeNs } = statSync(dir, { bigint: true });
+    // It is 0 then, or the time of the last change.
+    return birthtimeNs > 0n && birthtimeNs < ctimeNs ? `${birthtimeNs}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Goes to `dir`, or to where the user was, for a run. If that was in its clone, the agent
+ * can have taken it away, or made it lead out of there: then to the clone itself.
+ */
+export function enterRun(r: BoxRecord, dir = path.join(r.clone ?? r.launchCwd, r.rel)): void {
+  const clone = r.clone ? names(r.clone) : [];
+  if (!clone.some((at) => isAt(dir, at))) return process.chdir(dir);
+  const root = clone[clone.length - 1]!;
+  try {
+    process.chdir(dir);
+  } catch {}
+  if (!isAt(process.cwd(), root)) process.chdir(root);
+}
+
+/**
+ * Whether what is at the place of a run's clone (or copy) is that; undefined if
+ * nobody can say. Its agent could change everything in there, but not when it was
+ * made, or only to an earlier time (macOS).
+ */
+export function isClone(r: BoxRecord): boolean | undefined {
+  const made = madeAt(r.clone!);
+  if (made && made === r.made) return true;
+  if (made && r.made && BigInt(made) > BigInt(r.made)) return false;
+  // As older versions knew it. (No pipe is read.)
+  const exclude = path.join(r.clone!, ".git", "info", "exclude");
+  try {
+    if (statSync(exclude).isFile() && readFileSync(exclude, "utf8").includes(OUR_EXCLUDES))
+      return true;
+  } catch {}
+  return undefined;
+}
+
+/**
+ * Whether a clone can be made at `dir`. A runner that went on when its clone was
+ * removed has made the directory again, for its log and with nothing else: that goes.
+ */
+export async function makeFree(dir: string): Promise<boolean> {
+  try {
+    if (readdirSync(dir).join() !== ".agent-yes") return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT";
+  }
+  const { assertWorktreeIdle } = await import("../managedWorktree.ts");
+  const isIdle = await assertWorktreeIdle(dir).then(
+    () => true,
+    () => false,
+  );
+  if (isIdle) rmSync(dir, { recursive: true, force: true });
+  return isIdle;
+}
+
+const OUR_EXCLUDES = "\n# ay box\n";
+
 function excludeInClone(clone: string, patterns: string[]): void {
   const f = path.join(clone, ".git", "info", "exclude");
   mkdirSync(path.dirname(f), { recursive: true });
-  appendFileSync(f, `\n# ay box\n${patterns.join("\n")}\n`);
+  appendFileSync(f, `${OUR_EXCLUDES}${patterns.join("\n")}\n`);
 }
 
 /** Copy one path (file, symlink or dir) from `src` to `dst`, preserving symlinks. */
@@ -382,7 +516,7 @@ export async function createRepoFork(o: {
   if (o.resume && !existing) throw new Error(`branch ${branch} of run ${id} is gone`);
   const startAt = existing || head;
 
-  if (existsSync(dir))
+  if (!(await makeFree(dir)))
     throw new Error(
       `${dir} already exists and is not a box clone of ${branch} — pick another --branch, or remove it`,
     );
@@ -471,7 +605,7 @@ export async function createRepoFork(o: {
     if (!existing) await git(["--git-dir", repo.commonDir, "branch", branch, startAt]);
 
     const record: BoxRecord = o.resume
-      ? { ...o.resume, objectDirs, ownerPid: process.pid, pruned: false }
+      ? { ...o.resume, objectDirs, made: madeAt(dir), ownerPid: process.pid, pruned: false }
       : {
           id,
           cli: o.cli,
@@ -486,6 +620,7 @@ export async function createRepoFork(o: {
           commonDir: repo.commonDir,
           objectDirs,
           clone: dir,
+          made: madeAt(dir),
           branch,
           userBranch,
           head,
@@ -607,7 +742,7 @@ export async function createFolderFork(o: {
   const id = boxRunId(o.now ?? new Date(), (c) => existsSync(recordPath(c)));
   const branch = o.branch ?? boxBranch(id);
   const dir = folderCopyLocation(folder, branchDirName(branch), stateDir);
-  if (existsSync(dir))
+  if (!(await makeFree(dir)))
     throw new Error(
       `${dir} already exists and is not a box copy of ${branch} — pick another --branch`,
     );
@@ -650,6 +785,7 @@ export async function createFolderFork(o: {
       stateKey: folder,
       objectDirs: [],
       clone: dir,
+      made: madeAt(dir),
       branch,
       userBranch: !!o.branch,
       base,
@@ -815,7 +951,9 @@ export async function handBack(
   opts: { sinceMs?: number } = {},
 ): Promise<HandBack> {
   if (r.mode !== "fork" || !r.clone) return { ok: true };
-  if (!existsSync(r.clone)) return { ok: false, error: `the clone is gone: ${r.clone}` };
+  if (!existsSync(r.clone) || isClone(r) === false)
+    return { ok: false, error: `the clone is gone: ${r.clone}` };
+  if (await isOfClone(r)) return { ok: false, error: `${r.commonDir} is ${NOT_IN_A_CLONE}` };
   const dotGit = path.join(r.clone, ".git");
   const st = lstatSync(dotGit, { throwIfNoEntry: false });
   if (!st || !st.isDirectory() || st.isSymbolicLink())
@@ -1003,6 +1141,7 @@ export async function applyRun(id: string, paths: string[], cwd = process.cwd())
   const root = r.repoRoot!;
   if (!existsSync(root))
     throw new Error(`the checkout ${root} is gone; use \`git merge ${r.branch}\` elsewhere`);
+  if (await isOfClone(r)) throw new Error(`${root} is ${NOT_IN_A_CLONE}`);
   const rels = paths.map((p) => {
     const abs = path.resolve(cwd, p);
     const rel = path.relative(root, abs);
@@ -1033,12 +1172,24 @@ export async function applyRun(id: string, paths: string[], cwd = process.cwd())
   }
 }
 
+/** Whether an older version made the run from the clone of another one, so git must not run there. */
+const isOfClone = async (r: BoxRecord) => !!r.commonDir && !!(await inBoxClone(r.commonDir));
+
 /** Forget a run: delete its branch (or patch), its clone and its record. */
 export async function dropRun(id: string): Promise<string> {
   const r = mustRecord(id);
   if (pidAlive(r.ownerPid)) throw new Error(`${id} is still running (pid ${r.ownerPid})`);
   const done: string[] = [];
-  if (r.kind === "repo" && r.commonDir) {
+  const isFree = !r.clone || (await makeFree(r.clone));
+  // Another run can have its clone there since, and the user anything else.
+  const isIts = !isFree && !r.pruned && findRecordByClone(r.clone!)?.id === id && isClone(r);
+  // Without the record, nothing would keep the host from running git in it.
+  if (isIts === undefined)
+    throw new Error(
+      `ay cannot tell whether ${r.clone} is still the clone of ${id}: delete it, or move it away if it is yours, and then drop the run`,
+    );
+  if (await isOfClone(r)) done.push(`(kept branch ${r.branch}: ${r.repoRoot} is a clone itself)`);
+  else if (r.kind === "repo" && r.commonDir) {
     // A --branch branch is the user's: never deleted here. Ours (ay/box/<id>) are.
     const own = new Set([boxBranch(r.id), ...(r.userBranch ? [] : [r.branch!])]);
     for (const b of own)
@@ -1051,15 +1202,29 @@ export async function dropRun(id: string): Promise<string> {
     );
     if (r.userBranch) done.push(`(kept your branch ${r.branch})`);
   }
-  if (r.clone && existsSync(r.clone)) {
+  if (isIts) {
     removeClone(r);
     done.push(`clone ${r.clone}`);
-  }
+  } else if (!isFree && !r.pruned)
+    done.push(`(kept ${r.clone}: it is not the clone of this run any more)`);
   if (r.patch) rmSync(r.patch, { force: true });
   rmSync(recordPath(id), { force: true });
   done.push("record");
   return `dropped ${id}: ${done.join(", ")}\n`;
 }
+
+/** The runs whose owner died before it could hand them back. */
+export const abandonedRuns = () =>
+  listRecords().filter(
+    (r) =>
+      r.mode === "fork" &&
+      r.clone &&
+      !r.fetched &&
+      !r.pruned &&
+      !pidAlive(r.ownerPid) &&
+      existsSync(r.clone) &&
+      isClone(r),
+  );
 
 /**
  * Remove kept clones whose work is already on their branch: owner gone, handed
@@ -1081,6 +1246,10 @@ export async function pruneClones(
     }
     if (await isBusy(r.clone)) {
       out.push(`kept ${r.clone}: an agent works there`);
+      continue;
+    }
+    if (!isClone(r)) {
+      out.push(`kept ${r.clone}: not the clone of ${r.id} any more, as far as ay can tell`);
       continue;
     }
     if (!backend || !image) {

@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,6 +22,7 @@ use crate::cli_control::{
     ancestor_pids_from_table, pid_ownership_verdict, read_ancestry_table, stay_unreachable,
     PidOwnership,
 };
+use crate::git_look;
 use crate::own_env::own_env;
 use crate::pid_store::{is_process_alive, PidRecord};
 use crate::serve::host_stats;
@@ -1665,22 +1666,37 @@ fn flatten_forest<'a>(records: &'a [EnrichedRecord]) -> Vec<FlatRow<'a>> {
 /// `gitStatusOnce` for each of the directories. Many are asked at the same time
 /// and each git gets 2 s, so that a dead mount does not hold up the table.
 fn git_status(workdirs: HashSet<String>) -> HashMap<String, GitInfo> {
-    let roots = ask_git(workdirs, &["rev-parse", "--show-toplevel"]);
-    let roots: HashMap<String, String> = roots
+    enum Place {
+        BoxClone(GitInfo),
+        Repository(String),
+    }
+    let places = ask_each(workdirs, |dir| {
+        if let Some(known) = git_look::in_box_clone(Path::new(dir)) {
+            return Some(Place::BoxClone(known));
+        }
+        let show_root = ["rev-parse", "--show-toplevel"];
+        let root = git_look::git(&show_root, Path::new(dir), Some(GIT_TIMEOUT))?;
+        let root = js::trim(&root);
+        (!root.is_empty()).then(|| Place::Repository(root.to_string()))
+    });
+    let roots = places.values().filter_map(|place| match place {
+        Place::Repository(root) => Some(root.clone()),
+        Place::BoxClone(_) => None,
+    });
+    let infos = ask_each(roots.collect(), |root| {
+        let status = ["status", "--porcelain=v2", "--branch"];
+        let out = git_look::git(&status, Path::new(root), Some(GIT_TIMEOUT))?;
+        Some(parse_porcelain_v2(&out))
+    });
+    places
         .into_iter()
-        .map(|(dir, root)| (dir, js::trim(&root).to_string()))
-        .filter(|(_, root)| !root.is_empty())
-        .collect();
-    let infos: HashMap<String, GitInfo> = ask_git(
-        roots.values().cloned().collect(),
-        &["status", "--porcelain=v2", "--branch"],
-    )
-    .into_iter()
-    .map(|(root, out)| (root, parse_porcelain_v2(&out)))
-    .collect();
-    roots
-        .into_iter()
-        .filter_map(|(dir, root)| Some((dir, infos.get(&root)?.clone())))
+        .filter_map(|(dir, place)| {
+            let info = match place {
+                Place::BoxClone(info) => info,
+                Place::Repository(root) => infos.get(&root)?.clone(),
+            };
+            Some((dir, info))
+        })
         .collect()
 }
 
@@ -1689,16 +1705,12 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// and a process may be allowed no more than 256 files.
 const MOST_GITS: usize = 16;
 
-/// What a git command prints in each directory, where it succeeds in time.
-fn ask_git(dirs: HashSet<String>, args: &'static [&'static str]) -> HashMap<String, String> {
-    ask_each(dirs, move |dir| run_git(args, dir))
-}
-
 /// The answers for the directories, of a question that takes no longer than a
 /// git does. One that takes longer all the same makes room for the next.
-fn ask_each<F>(dirs: HashSet<String>, ask: F) -> HashMap<String, String>
+fn ask_each<T, F>(dirs: HashSet<String>, ask: F) -> HashMap<String, T>
 where
-    F: Fn(&str) -> Option<String> + Clone + Send + 'static,
+    T: Send + 'static,
+    F: Fn(&str) -> Option<T> + Clone + Send + 'static,
 {
     let limit = GIT_TIMEOUT + Duration::from_millis(200);
     let (tx, answers) = mpsc::channel();
@@ -1737,56 +1749,6 @@ where
     }
 }
 
-fn run_git(args: &[&str], dir: &str) -> Option<String> {
-    printed_in_time(
-        own_env(&mut Command::new("git"))
-            .args(args)
-            .current_dir(dir)
-            // Without a lock on the index: a git that is killed would leave it behind.
-            .env("GIT_OPTIONAL_LOCKS", "0"),
-    )
-}
-
-/// What a command prints, if it succeeds within `GIT_TIMEOUT`. It has ended
-/// afterwards, or was killed; processes it started itself (git by a wrapper
-/// script, say) are left to end by themselves.
-fn printed_in_time(command: &mut Command) -> Option<String> {
-    let deadline = Instant::now() + GIT_TIMEOUT;
-    let mut git = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = git.stdout.take()?;
-    let (tx, printed) = mpsc::channel();
-    // Without a thread nothing is ever sent, which `recv_timeout` says at once.
-    let _ = std::thread::Builder::new().spawn(move || {
-        let mut out = Vec::new();
-        let _ = stdout.read_to_end(&mut out);
-        let _ = tx.send(out);
-    });
-    let left = deadline.saturating_duration_since(Instant::now());
-    let out = printed.recv_timeout(left).ok();
-    loop {
-        match git.try_wait() {
-            Ok(Some(status)) => {
-                let out = out.filter(|_| status.success())?;
-                return Some(String::from_utf8_lossy(&out).into_owned());
-            }
-            Ok(None) if out.is_some() && Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            Ok(None) => {
-                let _ = git.kill();
-                return None;
-            }
-            // Nobody can say whose its pid is by now, so it gets no signal.
-            Err(_) => return None,
-        }
-    }
-}
-
 fn badge_label(id: &str) -> String {
     if let Some((_, cap)) = id.split_once(':') {
         return cap.to_string();
@@ -1804,23 +1766,16 @@ fn git_label(g: Option<&GitInfo>) -> String {
     let Some(g) = g else {
         return String::new();
     };
-    let mut parts = Vec::new();
-    if g.changed > 0 {
-        parts.push(format!("±{}", g.changed));
-    }
-    if g.pins > 0 {
-        parts.push(format!("⑂{}", g.pins));
-    }
-    if g.sub_dirty > 0 {
-        parts.push(format!("⊙{}", g.sub_dirty));
-    }
-    if g.ahead > 0 {
-        parts.push(format!("↑{}", g.ahead));
-    }
-    if g.behind > 0 {
-        parts.push(format!("↓{}", g.behind));
-    }
-    parts.join(" ")
+    let tags = [
+        ("±", g.changed),
+        ("⑂", g.pins),
+        ("⊙", g.sub_dirty),
+        ("↑", g.ahead),
+        ("↓", g.behind),
+    ];
+    let there = tags.into_iter().filter(|(_, n)| *n > Some(0));
+    let there = there.filter_map(|(mark, n)| Some(format!("{mark}{}", n?)));
+    there.collect::<Vec<_>>().join(" ")
 }
 
 fn local_hhmm(ms: i64) -> String {
@@ -4087,7 +4042,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn git_is_not_waited_for_beyond_its_time() {
+    fn git_is_asked_in_every_directory() {
         let dir = tempfile::tempdir().unwrap();
         let here = dir.path().to_string_lossy().into_owned();
         let ok = std::process::Command::new("git")
@@ -4097,57 +4052,6 @@ mod tests {
         let found = git_status([here.clone(), "/no/such/dir".into()].into());
         assert_eq!(found.len(), 1);
         assert_eq!(found[&here].branch.as_deref(), Some("topic"));
-        // An alias of the repository that never ends.
-        let alias = ["-c", "alias.nap=!exec sleep 60", "nap"];
-        let start = Instant::now();
-        assert_eq!(run_git(&alias, &here), None);
-        assert!(start.elapsed() < Duration::from_secs(10));
-    }
-
-    /// A git that is killed would leave its lock on the index behind.
-    #[test]
-    fn git_status_does_not_write_to_the_repository() {
-        let dir = tempfile::tempdir().unwrap();
-        let here = dir.path().to_string_lossy().into_owned();
-        let file = dir.path().join("file");
-        fs::write(&file, "text").unwrap();
-        for args in [&["init", "-q"][..], &["add", "file"]] {
-            let git = Command::new("git").args(args).current_dir(&here).status();
-            assert!(git.unwrap().success());
-        }
-        // The same text with another time: what git writes down when it may.
-        let time = SystemTime::now() - Duration::from_secs(3600);
-        let file = OpenOptions::new().write(true).open(&file).unwrap();
-        file.set_modified(time).unwrap();
-        let index = || fs::read(dir.path().join(".git/index")).unwrap();
-        let before = index();
-        assert!(run_git(&["status", "--porcelain=v2"], &here).is_some());
-        assert!(index() == before);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_git_that_does_not_end_is_killed() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut stubborn = Command::new("sh");
-        stubborn
-            .args([
-                "-c",
-                "trap '' TERM; echo $$ > pid; while :; do sleep 1; done",
-            ])
-            .current_dir(dir.path());
-        assert_eq!(printed_in_time(&mut stubborn), None);
-        let pid = fs::read_to_string(dir.path().join("pid")).unwrap();
-        let pid: libc::pid_t = pid.trim().parse().unwrap();
-        // It is this process's child, so the pid is not another's before this.
-        let end = Instant::now() + Duration::from_secs(10);
-        let mut status = 0;
-        // SAFETY: plain syscall; `status` outlives it.
-        while unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } == 0 {
-            assert!(Instant::now() < end, "still running");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL);
     }
 
     #[test]

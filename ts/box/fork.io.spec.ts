@@ -14,6 +14,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -21,28 +22,38 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContainerBackend, RunSpec } from "./backend.ts";
 import {
+  abandonedRuns,
   applyRun,
+  type BoxRecord,
   claudeProjectDir,
   createFolderFork,
   HANDBACK_SCRIPT,
   createRepoFork,
   dropRun,
+  enterRun,
+  findRecordByAgent,
   findRecordByClone,
   handBack,
   handBackSummary,
+  isClone,
   listRecords,
   pruneClones,
   readRecord,
   recordsDir,
+  removeClone,
   repoInfo,
+  resumeCommand,
   RUN_ENV,
   updateRecord,
   writeRecord,
 } from "./fork.ts";
 import { prepareBoxLaunch } from "./launch.ts";
-import { workPlan } from "./run.ts";
+import { execBoxed, workPlan } from "./run.ts";
 
 const noFlags = { includeDirty: false, include: [] as string[], skipDirtyWarning: false };
+
+/** Whether the file system of the tests knows when a directory was made. */
+const knowsBirths = statSync(os.tmpdir(), { bigint: true }).birthtimeNs > 0n;
 
 let tmp: string;
 const savedEnv = { ...process.env };
@@ -174,7 +185,7 @@ describe.skipIf(process.platform === "win32")("fork: where the clone goes", () =
       color: false,
     });
     expect(existsSync(path.join(record.clone!, ".gitignore"))).toBe(true);
-    expect(workPlan(record, sub)).toMatchObject({
+    expect(workPlan(record)).toMatchObject({
       workdir: "/work/src/sub",
       stateKey: info.commonDir,
       workMounts: [
@@ -354,6 +365,7 @@ describe.skipIf(process.platform === "win32")("fork: hand-back, apply, drop, pru
       await createRepoFork({ cwd: repo, repo: info, cli: "claude", flags: noFlags, color: false })
     ).record;
     for (const r of [a, b]) updateRecord(r.id, (x) => (x.ownerPid = 0x7ffffff0)); // owner gone
+    expect(abandonedRuns().map((r) => r.id)).toEqual([a.id, b.id]);
     await handBack(fakeBackend(), "img", readRecord(a.id)!);
     await handBack(fakeBackend(), "img", readRecord(b.id)!);
     writeFileSync(path.join(b.clone!, "later.txt"), "x\n"); // work after the hand-back
@@ -477,6 +489,342 @@ describe.skipIf(process.platform === "win32")("fork: --branch", () => {
   });
 });
 
+describe.skipIf(process.platform === "win32")("fork: which run it is", () => {
+  const run = { cli: "claude", rel: "", stateKey: "", sessions: [] as string[], ownerPid: 0 };
+  const record = (id: string, more: object) =>
+    writeRecord({ ...run, id, createdAt: id, launchCwd: tmp, ...more } as never);
+  const found = (cwd: string, wrapper_pid = 9) =>
+    findRecordByAgent({ pid: 1, wrapper_pid, cwd: path.join(tmp, cwd) })?.id;
+
+  it("knows an agent by its clone, or by its folder and any of its runners", () => {
+    const [clone, folder] = [path.join(tmp, "clone"), path.join(tmp, "folder")];
+    record("a", { mode: "fork", clone, runners: [4] });
+    record("b", { mode: "fork", clone });
+    record("c", { mode: "rw", launchCwd: folder, ownerPid: 8 });
+    record("d", { mode: "ro", launchCwd: folder, ownerPid: 5, runners: [7, 8, 5] });
+    expect(found("clone/sub")).toBe("b");
+    expect(found("clone/sub", 4)).toBe("a");
+    expect(found("clone-2")).toBeUndefined();
+    expect([5, 7, 8, 9].map((runner) => found("folder", runner))).toEqual([
+      "d",
+      "d",
+      "d",
+      undefined,
+    ]);
+    expect(found("folder/sub", 5)).toBeUndefined();
+    // The later run is gone, and the earlier one has its clone there again.
+    mkdirSync(clone);
+    updateRecord("b", (r) => {
+      r.pruned = true;
+      r.runners = [6, 7];
+    });
+    expect(found("clone/sub")).toBe("a");
+    expect(findRecordByClone(clone)?.id).toBe("a");
+    // Its own agents stay its own.
+    expect([6, 7].map((runner) => found("clone/sub", runner))).toEqual(["b", "b"]);
+    expect(found("clone-2", 7)).toBeUndefined();
+    // From in there a link can be put in the place of a directory, and by the user anywhere.
+    mkdirSync(folder);
+    symlinkSync(folder, path.join(clone, "one"));
+    expect(found("clone/one")).toBe("a");
+    symlinkSync(tmp, path.join(tmp, "link"));
+    expect(found("link/clone")).toBe("a");
+    expect(found("link/folder", 5)).toBe("d");
+  });
+
+  it("does without the records that are none", () => {
+    record("a", { mode: "rw", ownerPid: 9 });
+    for (const [id, odd] of Object.entries({
+      b: { mode: "fork", clone: 1 },
+      c: { mode: "rw", launchCwd: undefined },
+      d: { mode: "rw", sessions: undefined },
+    }))
+      record(id, { ownerPid: 9, ...odd });
+    const { createdAt: _, ...undated } = readRecord("a")!;
+    writeFileSync(path.join(recordsDir(), "e.json"), JSON.stringify(undated));
+    writeFileSync(path.join(recordsDir(), "f.json"), "null");
+    expect(listRecords().map((r) => r.id)).toEqual(["a"]);
+    expect(found(".")).toBe("a");
+  });
+
+  it("names the command that goes on with it", () => {
+    record("a", { mode: "fork", clone: "/x", branch: "ay/box/a", launchCwd: "/repo/al'pha" });
+    record("b", { mode: "ro", launchCwd: "/repo/beta" });
+    const command = (id: string, more = {}) => resumeCommand({ ...readRecord(id)!, ...more });
+    expect(command("a")).toBe(`cd '/repo/al'\\''pha' && ay box --branch 'ay/box/a' claude`);
+    expect(command("b")).toBe("cd '/repo/beta' && ay box --ro claude");
+    const sessions = ["first", "second"];
+    expect(command("a", { sessions })).toBe("ay box claude --resume second");
+    expect(command("b", { sessions, cli: "codex" })).toBe("ay box codex resume second");
+  });
+
+  const SESSION = "0b5f3c1e-1111-4222-8333-944455556666";
+  const checkout = () => makeRepo(path.join(tmp, "ws", "acme", "widget", "tree", "main"));
+  const prune = () => pruneClones(fakeBackend(), "img", async () => false);
+  let day = 1;
+  /** A run that has ended, with its work handed back. */
+  async function ended(cwd: string, branch: string): Promise<BoxRecord> {
+    const { record: r } = await createRepoFork({
+      cwd,
+      repo: (await repoInfo(cwd))!,
+      cli: "claude",
+      flags: { ...noFlags, branch },
+      color: false,
+    });
+    await handBack(fakeBackend(), "img", r);
+    return updateRecord(r.id, (x) => {
+      x.ownerPid = 0x7ffffff0;
+      x.createdAt = `2026-01-0${day++}`;
+      x.sessions.push(`${r.id}-${SESSION}`);
+    })!;
+  }
+  /** The run that `ay box claude --resume <its session>`, or `--branch <branch>`, goes on with. */
+  async function goOn(r: BoxRecord, how: "--resume" | "--branch"): Promise<string> {
+    process.chdir(r.repoRoot!);
+    const ayFlags = how === "--branch" ? [how, r.branch!] : [];
+    const args = how === "--resume" ? [how, r.sessions[0]!] : [];
+    await prepareBoxLaunch([], { cli: "claude", ayFlags, args });
+    process.chdir(savedCwd);
+    return process.env[RUN_ENV]!;
+  }
+  const refusesToGoOn = async (r: BoxRecord) => {
+    for (const how of ["--resume", "--branch"] as const)
+      await expect(goOn(r, how), how).rejects.toThrow(r.clone);
+  };
+
+  it.each([
+    ["the box", "a work tree"],
+    ["the user", "a work tree"],
+    ["the user", "a clone"],
+    ["the user", "a clone, and an older version made the run"],
+  ])("leaves alone what the user has put where %s has removed a clone: %s", async (by, what) => {
+    const repo = checkout();
+    const r = await ended(repo, "one");
+    if (by === "the box") await prune();
+    rmSync(r.clone!, { recursive: true, force: true });
+    expect(findRecordByAgent({ pid: 1, cwd: r.clone! })?.id).toBe(r.id);
+
+    if (what === "a work tree") git(repo, "worktree", "add", "-q", r.clone!, "one");
+    else git(repo, "clone", "-q", "-b", "one", repo, r.clone!);
+    const own = path.join(r.clone!, "own.txt");
+    writeFileSync(own, "mine\n");
+    const isOld = what.endsWith("the run");
+    if (isOld) updateRecord(r.id, (x) => delete x.made);
+    updateRecord(r.id, (x) => delete x.fetched);
+    expect(abandonedRuns()).toEqual([]);
+    updateRecord(r.id, (x) => (x.fetched = r.fetched));
+    // The box knows only of what it has removed itself that it is no agent's of its own.
+    expect(findRecordByAgent({ pid: 1, cwd: r.clone! }) === null).toBe(by === "the box");
+    expect((await prune()).join()).not.toMatch(/^clone/);
+    await refusesToGoOn(r);
+    if (what === "a clone") {
+      // Nor does the agent, when its runner starts it again.
+      expect(() => workPlan(r)).toThrow("is not there any more");
+      expect(await handBack(fakeBackend(), "img", r)).toMatchObject({ ok: false });
+    }
+    if (isOld) {
+      await expect(dropRun(r.id)).rejects.toThrow(`cannot tell whether ${r.clone}`);
+      expect(readRecord(r.id)).not.toBeNull();
+    } else {
+      expect(await dropRun(r.id)).not.toContain("clone /");
+      expect(readRecord(r.id)).toBeNull();
+    }
+    expect(readFileSync(own, "utf8")).toBe("mine\n");
+    expect(git(r.clone!, "status", "--porcelain")).toBe("?? own.txt");
+  });
+
+  const spoils: Record<string, (clone: string) => void> = {
+    "its list of what git ignores": (clone) =>
+      writeFileSync(path.join(clone, ".git", "info", "exclude"), "dist/\n"),
+    "all of its repository": (clone) => {
+      rmSync(path.join(clone, ".git"), { recursive: true });
+      writeFileSync(path.join(clone, ".git"), "gitdir: /x\n");
+    },
+    "that list, to a pipe": (clone) => {
+      const list = path.join(clone, ".git", "info", "exclude");
+      rmSync(list);
+      execFileSync("mkfifo", [list]);
+    },
+  };
+  it.skipIf(!knowsBirths).each(Object.keys(spoils))(
+    "removes a clone though its agent has changed %s",
+    async (what) => {
+      const repo = checkout();
+      const spoiled = async () => {
+        const r = await ended(repo, "one");
+        spoils[what]!(r.clone!);
+        return r;
+      };
+      const r = await spoiled();
+      expect(await dropRun(r.id)).toContain(`clone ${r.clone},`);
+      expect(existsSync(r.clone!)).toBe(false);
+      // The clean-up asks git in a container, too.
+      if (what === "its list of what git ignores")
+        expect(await spoiled().then(prune)).toEqual([`clone ${r.clone}`]);
+    },
+  );
+
+  it.each(Object.keys(spoils))(
+    "does not forget a clone that it cannot tell, by %s",
+    async (what) => {
+      const repo = checkout();
+      const r = await ended(repo, "one");
+      spoils[what]!(r.clone!);
+      // An older version did not note when it was made, and on macOS an agent can change that.
+      for (const made of [undefined, "9".repeat(19)]) {
+        updateRecord(r.id, (x) => (x.made = made));
+        expect((await prune()).join()).toMatch(/^kept .* not the clone of /);
+        await refusesToGoOn(r);
+        await expect(dropRun(r.id)).rejects.toThrow(`cannot tell whether ${r.clone}`);
+        expect(findRecordByClone(r.clone!)?.id).toBe(r.id);
+        expect(git(repo, "rev-parse", `refs/ay-box/${r.id}`)).toBe(r.head);
+      }
+      rmSync(r.clone!, { recursive: true });
+      expect(await dropRun(r.id)).toMatch(/^dropped /);
+    },
+  );
+
+  it("goes on where its runner has written its log since the clone was removed", async () => {
+    const r = await ended(checkout(), "one");
+    const loses = (id: string) => {
+      updateRecord(id, (x) => (x.ownerPid = 0x7ffffff0));
+      removeClone(readRecord(id)!);
+      mkdirSync(path.join(r.clone!, ".agent-yes", "logs"), { recursive: true });
+    };
+    loses(r.id);
+    // Not where an agent of the user works by now.
+    const agent = { pid: process.pid, cli: "claude", cwd: r.clone, status: "active" };
+    const registry = path.join(tmp, "ayhome", "pids.jsonl");
+    writeFileSync(registry, `${JSON.stringify(agent)}\n`);
+    await refusesToGoOn(r);
+    rmSync(registry);
+
+    expect(await goOn(r, "--resume")).toBe(r.id);
+    expect(existsSync(path.join(r.clone!, "src", "sub", "a.txt"))).toBe(true);
+    expect(isClone(readRecord(r.id)!)).toBe(true);
+    loses(r.id);
+    const next = await goOn(r, "--branch");
+    expect(readRecord(next)).toMatchObject({ clone: r.clone, branch: "one" });
+    loses(next);
+    await dropRun(next);
+    expect(existsSync(r.clone!)).toBe(false);
+  });
+
+  it("goes on in the clone that a later run has made for its branch", async () => {
+    const repo = checkout();
+    const first = await ended(path.join(repo, "src", "sub"), "one");
+    await prune();
+    const second = await ended(repo, "one");
+    expect(second.clone).toBe(first.clone);
+    expect(await goOn(first, "--resume")).toBe(second.id);
+    // Where that session was.
+    expect(readRecord(second.id)).toMatchObject({ rel: "src/sub", ownerPid: process.pid });
+    updateRecord(second.id, (x) => (x.ownerPid = process.ppid));
+    await expect(goOn(first, "--resume")).rejects.toThrow(`run ${second.id} is still running`);
+    // The clone stays with the run that has it.
+    await dropRun(first.id);
+    updateRecord(second.id, (x) => (x.ownerPid = 0x7ffffff0));
+    expect(await dropRun(second.id)).toContain(`clone ${second.clone},`);
+  });
+
+  it("drops no clone that a later run has made at the same place", async () => {
+    const repo = checkout();
+    const runs = [await ended(repo, "one")];
+    await prune();
+    runs.push(await ended(repo, "one"));
+    rmSync(runs[1]!.clone!, { recursive: true });
+    runs.push(await ended(repo, "one"));
+    const clone = runs[2]!.clone!;
+    expect(new Set(runs.map((r) => r.clone))).toEqual(new Set([clone]));
+    expect(await dropRun(runs[0]!.id)).not.toContain(clone);
+    expect(await dropRun(runs[1]!.id)).toContain(`(kept ${clone}: `);
+    expect(existsSync(path.join(clone, "src", "sub", "a.txt"))).toBe(true);
+    expect(await dropRun(runs[2]!.id)).toContain(`clone ${clone},`);
+    expect(existsSync(clone)).toBe(false);
+  });
+
+  it.each([
+    ["first", [0, 1]],
+    ["last", [1, 0]],
+  ])("drops a clone with the run that made it again, and that one %s", async (_, order) => {
+    const repo = checkout();
+    const runs = [await ended(repo, "one")];
+    await prune();
+    runs.push(await ended(repo, "one"));
+    const clone = runs[1]!.clone!;
+    rmSync(clone, { recursive: true });
+    expect(await goOn(runs[0]!, "--resume")).toBe(runs[0]!.id);
+    updateRecord(runs[0]!.id, (x) => (x.ownerPid = 0x7ffffff0));
+    // It is found by it, also for the next run of its branch.
+    expect(findRecordByClone(clone)?.id).toBe(runs[0]!.id);
+    for (const how of ["--resume", "--branch"] as const) {
+      expect(await goOn(runs[1]!, how)).toBe(runs[0]!.id);
+      updateRecord(runs[0]!.id, (x) => (x.ownerPid = 0x7ffffff0));
+    }
+    // Rather by one of an older version, which cannot tell, than by one whose it is not.
+    updateRecord(runs[0]!.id, (x) => delete x.made);
+    writeFileSync(path.join(clone, ".git", "info", "exclude"), "");
+    expect(findRecordByClone(clone)?.id).toBe(runs[0]!.id);
+    updateRecord(runs[0]!.id, (x) => (x.made = statSync(clone, { bigint: true }).birthtimeNs + ""));
+    for (const at of order) {
+      expect(existsSync(clone)).toBe(true);
+      const said = await dropRun(runs[at]!.id);
+      expect(said).toContain(at === 0 ? `clone ${clone},` : "record");
+      if (at === 0) break;
+      expect(said).toContain(`(kept ${clone}: `);
+    }
+    expect(existsSync(clone)).toBe(false);
+  });
+
+  it("starts in the clone, whatever its agent has put where it started before", async () => {
+    const repo = checkout();
+    const r = await ended(path.join(repo, "src", "sub"), "one");
+    const clone = realpathSync(r.clone!);
+    const [sub, elsewhere] = [path.join(clone, "src", "sub"), path.join(tmp, "elsewhere")];
+    mkdirSync(elsewhere);
+    const enters = (dir?: string) => {
+      process.chdir(savedCwd);
+      enterRun(r, dir);
+      return process.cwd();
+    };
+    try {
+      expect([enters(), enters(sub), enters(clone)]).toEqual([sub, sub, clone]);
+      expect(enters(elsewhere)).toBe(realpathSync(elsewhere));
+      rmSync(sub, { recursive: true });
+      expect([enters(), enters(sub)]).toEqual([clone, clone]);
+      for (const [to, start] of [
+        [elsewhere, clone],
+        ["gone", clone],
+        ["../.git/HEAD", clone],
+        ["../.git", path.join(clone, ".git")],
+      ] as const) {
+        symlinkSync(to, sub);
+        expect([enters(), enters(sub)], to).toEqual([start, start]);
+        rmSync(sub);
+      }
+    } finally {
+      process.chdir(savedCwd);
+    }
+  });
+
+  it("runs no git where an older version made a run from a clone", async () => {
+    const outer = await ended(checkout(), "one");
+    const inner = await ended(outer.clone!, "two");
+    updateRecord(inner.id, (x) => (x.fetched = { at: "", tip: x.head! }));
+    const ran = path.join(tmp, "ran");
+    const hook = path.join(outer.clone!, ".git", "hooks", "reference-transaction");
+    writeFileSync(hook, `#!/bin/sh\necho > '${ran}'\n`, { mode: 0o755 });
+    git(outer.clone!, "config", "core.fsmonitor", hook);
+    await expect(applyRun(inner.id, [])).rejects.toThrow("git is not run in it");
+    expect(await handBack(fakeBackend(), "img", readRecord(inner.id)!)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("git is not run in it"),
+    });
+    expect(await dropRun(inner.id)).toContain(`clone ${inner.clone},`);
+    expect(existsSync(ran)).toBe(false);
+  });
+});
+
 describe.skipIf(process.platform === "win32")("box launch: modes and resume", () => {
   const launch = (cwd: string, ayFlags: string[], args: string[] = [], cli = "claude") => {
     process.chdir(cwd);
@@ -502,9 +850,73 @@ describe.skipIf(process.platform === "win32")("box launch: modes and resume", ()
       stateKey: realpathSync(path.join(repo, ".git")),
     });
     await launch(sub, ["--ro"]);
-    expect(workPlan(readRecord(process.env[RUN_ENV]!)!, sub).workMounts).toEqual([
-      { src: sub, dst: "/work", readOnly: true },
-    ]);
+    const direct = readRecord(process.env[RUN_ENV]!)!;
+    // Whatever directory this is started in: the record says what is mounted.
+    process.chdir(tmp);
+    expect(workPlan(direct).workMounts).toEqual([{ src: sub, dst: "/work", readOnly: true }]);
+    // And nothing else in its place. A mount would make a missing one.
+    rmSync(sub, { recursive: true });
+    expect(() => workPlan(direct)).toThrow(`the folder of run ${direct.id} is not there any more`);
+    rmSync(r.clone!, { recursive: true });
+    // The runner's log is there again at once.
+    mkdirSync(path.join(r.clone!, ".agent-yes"), { recursive: true });
+    expect(() => workPlan(r)).toThrow(`the folder of run ${r.id} is not there any more`);
+  });
+
+  it("takes a setting for the place that the user named from here", async () => {
+    const repo = makeRepo(path.join(tmp, "plain"));
+    const places = {
+      AGENT_YES_HOME: "state",
+      CLAUDE_CONFIG_DIR: "../cfg",
+      CODEX_HOME: "./codex",
+      DOCKER_CONFIG: "docker",
+      DOCKER_CERT_PATH: "docker/certs",
+    };
+    Object.assign(process.env, places);
+    await launch(repo, []);
+    expect(process.cwd()).not.toBe(repo);
+    for (const [name, place] of Object.entries(places))
+      expect(process.env[name]).toBe(path.join(repo, place));
+  });
+
+  it("makes no clone of a clone, but goes on in it", async () => {
+    const repo = makeRepo(path.join(tmp, "ws", "acme", "widget", "tree", "main"));
+    await launch(repo, []);
+    const run = readRecord(process.env[RUN_ENV]!)!;
+    updateRecord(run.id, (x) => (x.ownerPid = 0x7ffffff0));
+    // What the agent has set there, git would run.
+    const ran = path.join(tmp, "ran");
+    writeFileSync(path.join(tmp, "program"), `#!/bin/sh\necho > '${ran}'\n`, { mode: 0o755 });
+    git(run.clone!, "config", "core.fsmonitor", path.join(tmp, "program"));
+    const sub = path.join(run.clone!, "src", "sub");
+    await expect(launch(sub, [])).rejects.toThrow(
+      `${sub} is a clone of \`ay box\`: git is not run in it on the host\n` +
+        `  its own run goes on with: cd '${repo}' && ay box --branch '${run.branch}' claude`,
+    );
+    await launch(sub, ["--branch", run.branch!]);
+    expect(process.env[RUN_ENV]).toBe(run.id);
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  it("starts no CLI for a run that has no record", async () => {
+    process.env[RUN_ENV] = "20260101-aaaa";
+    await expect(execBoxed("claude", [])).rejects.toThrow("this run has no record");
+    delete process.env[RUN_ENV];
+    await expect(execBoxed("claude", [])).rejects.toThrow("this run has no record");
+  });
+
+  it("remembers every runner of a run, and what one of an older version has noted", async () => {
+    await launch(makeRepo(path.join(tmp, "plain")), ["--rw"]);
+    const id = process.env[RUN_ENV]!;
+    const { ppid } = process;
+    for (const [runners, ownerPid, known] of [
+      [undefined, 7, [7, ppid]],
+      [[5, 6], 6, [5, 6, ppid]],
+    ] as const) {
+      updateRecord(id, (r) => Object.assign(r, { runners, ownerPid }));
+      await expect(execBoxed("nothing", [])).rejects.toThrow("box does not support nothing");
+      expect(readRecord(id)).toMatchObject({ runners: known, ownerPid: ppid });
+    }
   });
 
   it("resume reuses the SAME clone and branch; a pruned clone is re-made from its branch", async () => {

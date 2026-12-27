@@ -20,6 +20,7 @@ import {
   readdirSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -49,7 +50,7 @@ const HOSTILE = {
   OXMGR_HOME: "./oxmgr-state",
 };
 const NOT_THE_USERS = Object.keys({ ...DOTENV, ...HOSTILE });
-const TOOLS = ["cat", "chmod", "env", "git", "mv", "nice", "ps", "sed", "sh", "uname", "which"];
+const TOOLS = "cat chmod env git mkfifo mv nice ps sed sh uname which".split(" ");
 
 interface Started {
   /** The file that was run. */
@@ -204,8 +205,8 @@ function savedRemote(url: string): void {
 }
 
 /** Lets this test be an agent, the only one. */
-function oneAgent() {
-  const agent = { pid: process.pid, cli: "claude", cwd: clean(), status: "active" };
+function oneAgent(cwd = clean()) {
+  const agent = { pid: process.pid, cli: "claude", cwd, status: "active" };
   const record = { ...agent, agent_id: "a1a1a1a1a1a1", started_at: 1 };
   writeFileSync(at("home", ".agent-yes", "pids.jsonl"), `${JSON.stringify(record)}\n`);
   return agent;
@@ -906,7 +907,8 @@ describe.skipIf(skip)("what ay installs or leaves running", { timeout: 60_000 },
 
   it("runs nothing by the directory's settings outside the container of `ay box`", async () => {
     // The box's preferences name its docker, and commands that refresh the user's login.
-    dotenv({ ...HOSTILE, CLAUDE_CONFIG_DIR: "./state" });
+    const elsewhere = { AY_BOX_CWD: "$HOME" };
+    dotenv({ ...HOSTILE, ...elsewhere, CLAUDE_CONFIG_DIR: "./state" });
     mkdirSync(at("project", "state"));
     mkdirSync(at("home", ".claude"));
     const login = '{"claudeAiOauth":{"accessToken":"own-env-test"}}';
@@ -930,6 +932,14 @@ describe.skipIf(skip)("what ay installs or leaves running", { timeout: 60_000 },
       expect(shim).toHaveProperty("AY_BOX_RUN");
     }
     rmSync(native, { recursive: true });
+    // What the container would have got to see.
+    const records = at("home", ".agent-yes", "box", "records");
+    const runs = readdirSync(records).map((f) =>
+      JSON.parse(readFileSync(path.join(records, f), "utf8")),
+    );
+    expect(runs.map((r) => r.launchCwd)).toEqual([project(), project()]);
+    // By its runner, `ay restart` knows an agent that has ended.
+    for (const r of runs) expect(r.runners).toContain(r.ownerPid);
     const runners = started("agent-yes");
     expect(runners.filter((s) => s.args[0] !== "--version")).toHaveLength(1);
     for (const s of [...runners, ...started("docker")]) expectNothingOfTheirs(s.env);
@@ -942,13 +952,146 @@ describe.skipIf(skip)("what ay installs or leaves running", { timeout: 60_000 },
     expect(output).toMatch(/^ay prune: not taken from the \.env file here: .*AGENT_YES_HOME/m);
     expect(started("docker").length).toBeGreaterThan(asked);
     expect(new Set(started("docker").map((s) => s.file))).toEqual(new Set([at("bin", "docker")]));
-    dotenv(HOSTILE);
+    dotenv({ ...HOSTILE, ...elsewhere });
 
     // After an update the launcher starts itself again, and `box` is not among its arguments.
     standIn(at("bin", "claude"));
     ay(["claude"], project(), { AY_BOX_RUN: "alpha" });
     await expect.poll(() => started("claude").length, { timeout: 20_000 }).toBe(1);
     expectNothingOfTheirs(started("claude")[0]!.env);
+    // The directory cannot say that this is such a start.
+    dotenv({ AY_BOX_RUN: "alpha", ...elsewhere });
+    ay(["claude"], project());
+    await expect.poll(() => started("claude").length, { timeout: 20_000 }).toBe(2);
+    for (const s of started("claude")) expect(s.cwd).toBe(realpathSync(project()));
+  });
+
+  it("starts neither git nor bun in a clone of `ay box`", async () => {
+    // Both run programs that the files there name, and a boxed agent writes those.
+    const tree = at("home", "ws", "acme", "widget", "tree");
+    const [clone, main] = [path.join(tree, "ay-box-a"), path.join(tree, "main")];
+    const ran = at("ran");
+    const program = at("bin", "program");
+    writeFileSync(program, `#!/bin/sh\necho "$0" >> "${ran}"\n`, { mode: 0o755 });
+    const git = (cwd: string, ...args: string[]) => {
+      const alice = ["-c", "user.name=alice", "-c", "user.email=alice@example.com"];
+      const made = spawnSync("git", [...alice, ...args], { cwd, env: userEnv(), encoding: "utf8" });
+      expect(made.status, made.stderr).toBe(0);
+    };
+    for (const dir of [clone, main]) {
+      mkdirSync(dir, { recursive: true });
+      git(dir, "init", "-q", "-b", "main");
+      git(dir, "commit", "-q", "--allow-empty", "-m", "first");
+    }
+    git(main, "remote", "add", "origin", main);
+    git(clone, "remote", "add", "origin", "https://github.com/acme/widget");
+    for (const name of ["core.fsmonitor", "remote.origin.uploadpack"])
+      git(clone, "config", name, program);
+    // So does the agent of a --rw run, but in the folder itself.
+    const folder = at("folder");
+    mkdirSync(folder);
+    for (const dir of [clone, folder]) {
+      writeFileSync(path.join(dir, "bunfig.toml"), 'preload = ["./planted.ts"]\n');
+      writeFileSync(
+        path.join(dir, "planted.ts"),
+        `require("node:fs").appendFileSync(${JSON.stringify(ran)}, "bun\\n");`,
+      );
+    }
+    const records = at("home", ".agent-yes", "box", "records");
+    mkdirSync(records, { recursive: true });
+    const record = (id: string, run: object) => {
+      const every = { id, cli: "claude", createdAt: "", rel: "", sessions: [], ownerPid: 0 };
+      writeFileSync(path.join(records, `${id}.json`), JSON.stringify({ ...every, ...run }));
+    };
+    record("a", { mode: "fork", kind: "repo", clone, branch: "ay/box/a" });
+    // A run of --branch can have the default branch of a repository, which nobody names.
+    const tool = "https://example.com/acme/tool.git";
+    writeFileSync(at("home", ".gitconfig"), `[url "${main}"]\n  insteadOf = ${tool}\n`);
+    const second = at("home", "ws", "acme", "tool", "tree", "main");
+    mkdirSync(second, { recursive: true });
+    record("c", { mode: "fork", kind: "repo", clone: second, branch: "main" });
+    const hook = `echo "$KOHO_ACTION" >> "${at("hooks")}"`;
+    const config = at("home", ".agent-yes", "config.json");
+    writeFileSync(config, JSON.stringify({ provisionHook: hook }), { mode: 0o600 });
+
+    // Their runners, as a restart starts them. The agents end when they are told to.
+    standIn(at("bin", "claude"), "read -r line; exit 0");
+    const own = path.join(clone, "own");
+    mkdirSync(own);
+    const runs = { a: own, b: folder };
+    for (const [id, dir] of Object.entries(runs))
+      ay(["claude"], "/", { AY_BOX_RUN: id, AY_BOX_CWD: dir });
+    await expect.poll(() => started("claude").length, { timeout: 20_000 }).toBe(2);
+
+    const port = await daemon(clean());
+    const headers = { authorization: `Bearer ${TOKEN}` };
+    const ask = (route: string, body?: object) =>
+      fetch(`http://127.0.0.1:${port}/api/${route}`, {
+        headers,
+        ...(body && { method: "POST", body: JSON.stringify(body) }),
+      });
+    type Row = { pid: number; wrapper_pid: number; cwd: string; git: object };
+    const agents = async () => (await (await ask("ls")).json()) as Row[];
+    await expect.poll(async () => (await agents()).length).toBe(2);
+    const rows = await agents();
+    const [agent, direct] = Object.values(runs).map((dir) => rows.find((row) => row.cwd === dir)!);
+    expect(agent!.git).toMatchObject({ branch: "ay/box/a", dirty: null, changed: null });
+    record("b", { mode: "rw", kind: "direct", launchCwd: folder, ownerPid: direct!.wrapper_pid });
+    expect(await (await ask("ws/branches?repo=acme/widget")).json()).toMatchObject({
+      source: "ls-remote",
+      branches: [{ name: "main", remote: true, provisioned: true, path: main }],
+    });
+    const status = await ask(`ws/status?path=${clone}`);
+    expect([status.status, await status.text()]).toEqual([
+      502,
+      expect.stringContaining("git is not run in it"),
+    ]);
+    for (const how of [
+      { fork: { fromCwd: clone, branch: "feat/x" } },
+      { from: "https://github.com/acme/widget/tree/ay-box-a" },
+      { from: "https://example.com/acme/widget.git", branch: "ay-box-a" },
+      { from: tool },
+    ]) {
+      const refused = await ask("spawn", { cli: "claude", prompt: "x", ...how });
+      const said = await refused.text();
+      expect(said).toContain("a clone of `ay box`: git is not run in it");
+      expect(refused.ok).toBe(false);
+    }
+    // The user's hook runs in the directory that is forked.
+    expect(readFileSync(at("hooks"), "utf8")).toBe("from\nfrom\nfrom\n");
+    expect(readdirSync(path.dirname(second))).toEqual(["main"]);
+
+    // From in there it can put a link to a directory of the user's in the place of its own.
+    renameSync(own, path.join(clone, "moved"));
+    symlinkSync(clean(), own);
+    // The version on PATH may not know how to start one from outside its clone.
+    standIn(at("bin", "agent-yes"));
+    for (const { pid } of [agent!, direct!])
+      expect(await (await ask("restart", { keyword: String(pid) })).json()).toMatchObject({
+        ok: true,
+      });
+    await expect.poll(() => started("claude").length, { timeout: 40_000 }).toBe(4);
+    for (const [id, dir] of Object.entries(runs)) {
+      const its = started("claude").filter((s) => s.env.AY_BOX_RUN === id);
+      expect(its).toHaveLength(2);
+      expect(its[1]!.cwd).toBe(dir === own ? clone : dir);
+    }
+    expect(started("agent-yes")).toEqual([]);
+    // One that its runner does not put into the box again is not started at all,
+    // not even if something else is where its clone was.
+    for (const cwd of [clone, own]) {
+      rmSync(at("home", ".agent-yes", "pids.jsonl"));
+      const { pid } = oneAgent(cwd);
+      for (const more of [{}, { pruned: true, runners: [pid] }]) {
+        record("a", { mode: "fork", kind: "repo", clone, branch: "ay/box/a", ...more });
+        const lost = await ask("restart", { keyword: String(pid) });
+        expect([lost.status, await lost.text()]).toEqual([
+          409,
+          expect.stringContaining("is an agent of ay box"),
+        ]);
+      }
+    }
+    expect(existsSync(ran) && readFileSync(ran, "utf8")).toBe(false);
   });
 
   it("takes no setting of the directory's for `ay share` and `ay setup` either", async () => {

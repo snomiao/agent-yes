@@ -12,6 +12,7 @@ import {
   installLabel,
   versionOf,
 } from "./globalInstaller.ts";
+import { outside } from "./box/outside.ts";
 import { DOTENV_MARK, ownEnv, ownInstall, runClean, selfEnv } from "./ownEnv.ts";
 
 const CACHE_DIR = path.join(homedir(), ".cache", "agent-yes");
@@ -243,10 +244,12 @@ function reExec(version: string): never {
   const [bin, ...args] = process.argv;
   process.stderr.write(`\x1b[36m[agent-yes] Restarting with v${version}…\x1b[0m\n`);
   try {
+    const { cwd, env } = outside();
     execFileSync(bin, args, {
       stdio: "inherit",
+      cwd,
       // Without a mark it would be taken for one that an older version starts.
-      env: { [DOTENV_MARK]: "", ...selfEnv(), AGENT_YES_UPDATED: version },
+      env: { [DOTENV_MARK]: "", ...selfEnv(), ...env, AGENT_YES_UPDATED: version },
     });
     process.exit(0);
   } catch (err: any) {

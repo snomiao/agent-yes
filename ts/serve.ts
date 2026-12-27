@@ -51,6 +51,7 @@ import {
   renderRawLog,
   renderRawLogLines,
   isPidAlive,
+  lostBox,
   resolveOne,
   snapshotStatus,
   writeToIpc,
@@ -107,6 +108,7 @@ import {
   startedInOwnHome,
   selfEnv,
 } from "./ownEnv.ts";
+import { type GitInfo, gitLook, inBoxClone, NOT_IN_A_CLONE } from "./gitLook.ts";
 import { findSpawnHiddenLauncher } from "./rustBinary.ts";
 import { ayScript, ayScriptOnPath } from "./ayScript.ts";
 import { spawnHiddenDetached } from "./spawnHiddenDetached.ts";
@@ -3662,33 +3664,8 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
   // concurrent fan-out pinned host load (high load-average, low CPU: fork + I/O,
   // not compute). Modeled on VSCode's git extension: watch + debounce, no interval
   // poll (just a slow safety recompute for events a watcher might miss).
-  interface GitInfo {
-    branch: string | null;
-    dirty: boolean;
-    changed: number; // real file changes (excludes submodule pin-bumps & internal dirt)
-    pins: number; // submodule gitlinks pointing at new commit(s) — pin-bump/drift
-    subDirty: number; // submodule has internal changes but its recorded pin is unchanged
-    ahead: number;
-    behind: number;
-  }
   const GIT_DEBOUNCE_MS = 800; // coalesce a burst of edits into one recompute
   const GIT_SAFETY_MS = 60_000; // backstop recompute for any missed watch event
-  const runGit = async (args: string[], cwd: string): Promise<string | null> => {
-    try {
-      const proc = Bun.spawn(["git", ...args], {
-        cwd,
-        env: ownEnv(),
-        stdout: "pipe",
-        stderr: "ignore",
-        signal: AbortSignal.timeout(2000),
-      });
-      const out = await new Response(proc.stdout).text();
-      await proc.exited;
-      return proc.exitCode === 0 ? out : null;
-    } catch {
-      return null; // git missing, not a repo, or timed out
-    }
-  };
   const parseGitStatus = (out: string): GitInfo => {
     // porcelain=v2 --branch: "# branch.*" headers then one line per changed entry.
     let branch: string | null = null;
@@ -3747,7 +3724,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
   const resolveRoot = async (cwd: string): Promise<string> => {
     const cached = rootOfCwd.get(cwd);
     if (cached !== undefined) return cached;
-    const root = ((await runGit(["rev-parse", "--show-toplevel"], cwd)) ?? "").trim();
+    const root = ((await gitLook(["rev-parse", "--show-toplevel"], cwd)) ?? "").trim();
     rootOfCwd.set(cwd, root);
     return root;
   };
@@ -3764,7 +3741,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       if (rw.busy) return void recompute(root, rw); // re-arm if one is in flight
       rw.busy = true;
       try {
-        const out = await runGit(["status", "--porcelain=v2", "--branch"], root);
+        const out = await gitLook(["status", "--porcelain=v2", "--branch"], root);
         if (out != null) rw.val = parseGitStatus(out);
       } finally {
         rw.busy = false;
@@ -3803,6 +3780,8 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
   };
   const gitStatus = async (cwd: string | null | undefined): Promise<GitInfo | null> => {
     if (!cwd) return null;
+    const clone = await inBoxClone(cwd);
+    if (clone) return clone;
     const root = await resolveRoot(cwd);
     if (!root) return null; // not a git repo
     return ensureRepoWatch(root).val; // cached — the request path never spawns `git status`
@@ -4862,6 +4841,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         return new Response(`not a workspace checkout (no .git): ${dir}`, { status: 404 });
       try {
         const workspace = await ws.workspaceStatus(dir);
+        if (workspace.gitError) throw new Error(workspace.gitError);
         return Response.json({ schema: ws.WS_JSON_SCHEMA, workspace });
       } catch (e) {
         return new Response(`git status failed: ${(e as Error).message}`, { status: 502 });
@@ -4969,11 +4949,14 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         return new Response((e as Error).message, { status: 501 });
       }
       const wsRoot = prov.resolveWsRoot(getProvisionRoot());
-      // Provisioned local checkouts of this repo (branch → path).
+      // Provisioned local checkouts of this repo (branch → path). A clone of
+      // `ay box` is none: git is not run in it (ts/gitLook.ts), nor is it a
+      // place for an agent without the box.
       const localByBranch = new Map<string, string>();
       try {
         for (const w of await ws.walkWorkspaces(wsRoot)) {
-          if (w.owner === owner && w.repo === repo) localByBranch.set(w.branch, w.path);
+          if (w.owner === owner && w.repo === repo && !(await inBoxClone(w.path)))
+            localByBranch.set(w.branch, w.path);
         }
       } catch {
         /* no local checkouts is fine */
@@ -5785,6 +5768,17 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         return new Response("missing keyword", { status: 400 });
       try {
         const record = await resolveOne(keyword, defaultOpts({ all: true }));
+        // It would refuse, and nobody would see that.
+        if (await lostBox(record))
+          return new Response(
+            `pid ${record.pid} is an agent of ay box. On a terminal, \`ay restart ${record.pid}\` ` +
+              `names the command that goes on with it in its box.`,
+            { status: 409 },
+          );
+        // By its pid it is the same agent from anywhere. In its own directory,
+        // bun would run what a boxed agent has written there.
+        const boxed = (await import("./box/fork.ts")).findRecordByAgent(record);
+        const cwd = boxed || (await inBoxClone(record.cwd)) ? ownCwd() : record.cwd;
         const args = ["restart", String(record.pid)];
         if (body.fresh) args.push("--fresh");
         // Resolve `ay` to an absolute command — same as the /api/spawn path below.
@@ -5807,11 +5801,11 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         const restartArgv = [...ayCmd, ...args];
         const child = spawnHidden
           ? await spawnHiddenDetached(spawnHidden, restartArgv, {
-              cwd: record.cwd,
+              cwd,
               env: selfEnv(),
             })
           : Bun.spawn(restartArgv, {
-              cwd: record.cwd,
+              cwd,
               env: selfEnv(),
               detached: true,
               stdio: ["ignore", "ignore", "ignore"],
@@ -6079,6 +6073,8 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       // the fork. An empty/garbled fork object is a client bug; surface it as 400.
       if (body.fork != null && !fork)
         return new Response("fork requires a non-empty fromCwd and branch", { status: 400 });
+      if (fork && (await inBoxClone(fork.fromCwd)))
+        return new Response(`cannot fork ${fork.fromCwd}: ${NOT_IN_A_CLONE}`, { status: 409 });
       const from = typeof body.from === "string" ? body.from.trim() : "";
       if (fork) {
         // Fork the anchor agent's branch into a new sibling worktree via
@@ -6373,6 +6369,9 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
           return new Response(`cannot create cwd ${cwd}: ${(e as Error).message}`, { status: 500 });
         }
       }
+      // Whoever names a repository only does not know what is at its default branch.
+      if (provisioned && (await inBoxClone(cwd)))
+        return new Response(`${cwd} is ${NOT_IN_A_CLONE}`, { status: 409 });
       process.stderr.write(
         `→ console spawned:  ay ${cli}${prompt ? ` -- "${prompt.slice(0, 60)}"` : ""}  (cwd: ${cwd}${provisioned ? `, ${provisioned.action}` : ""})\n`,
       );

@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, realpath, appendFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { lock } from "proper-lockfile";
+import { inBoxClone, NOT_IN_A_CLONE } from "./gitLook.ts";
 import { getGlobalPidIndexPath } from "./globalPidIndex.ts";
 import { resolveWorkDir } from "./workDir.ts";
 import { ownEnv } from "./ownEnv.ts";
@@ -186,6 +187,7 @@ async function registered(cwd: string, target: string, name: string) {
 
 /** Create once from the invoking HEAD; never reset or switch an existing branch. */
 export async function prepareManagedWorktree(cwd: string, name: string) {
+  if (await inBoxClone(cwd)) throw new Error(`${cwd} is ${NOT_IN_A_CLONE}`);
   const c = await context(cwd, name);
   const release = await lock(c.parent, {
     realpath: true,

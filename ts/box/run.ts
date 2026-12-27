@@ -4,7 +4,7 @@
  * `ay box <cli> …` puts a shim named `<cli>` first on PATH and hands off to the
  * normal `ay <cli> …` launch, so the runner (pid index, logs, `ay ls/tail/
  * status/send/notify`, auto-yes, restarts) drives the boxed CLI exactly like a
- * local one. The shim runs `box-exec.js <cli> <args>`, which lands here:
+ * local one. The shim runs `box-exec.js run <cli> <args>`, which lands here:
  *
  *   staged, stripped credentials → network per run → container → wait →
  *   remove container, network and staging dir.
@@ -13,7 +13,7 @@
  * via a detached janitor — even a SIGKILL of this process.
  */
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { BOX_LABEL, type ContainerBackend } from "./backend.ts";
@@ -48,6 +48,7 @@ import {
   forkMounts,
   handBack,
   handBackSummary,
+  isClone,
   readRecord,
   removeClone,
   RUN_ENV,
@@ -88,6 +89,19 @@ export async function resolveCli(prefs: BoxPrefs, cli: string): Promise<Resolved
 /** Run one boxed CLI to completion (the shim's entry). Returns its exit code. */
 export async function execBoxed(cli: string, args: string[]): Promise<number> {
   const log = (m: string) => process.stderr.write(`${m}\n`);
+  const record = readRecord(process.env[RUN_ENV] ?? "");
+  if (!record) throw new Error("this run has no record; start it with `ay box`");
+  const work = workPlan(record);
+  // The run's owner is the ay runner that spawned this shim: in a detached
+  // launch the launching process exits at once, and gc must not take a live
+  // run for a dead one.
+  const runner = process.ppid;
+  if (runner > 1 && pidAlive(runner))
+    updateRecord(record.id, (r) => {
+      const before = r.ownerPid;
+      r.ownerPid = runner;
+      r.runners = [...new Set([...(r.runners ?? [before]), runner])];
+    });
   const shimDir = process.env[SHIM_ENV];
   // For the CLI on the host that refreshes the user's login: not at an address
   // that a .env file here gives.
@@ -108,13 +122,6 @@ export async function execBoxed(cli: string, args: string[]): Promise<number> {
   const { tag } = await ensureBoxImage(backend, prefs.image, enabledSpecs, log);
 
   const startedAt = Date.now();
-  const record = process.env[RUN_ENV] ? readRecord(process.env[RUN_ENV]!) : null;
-  // The run's owner is the ay runner that spawned this shim: in a detached
-  // launch the launching process exits at once, and gc must not take a live
-  // run for a dead one.
-  if (record && process.ppid > 1 && pidAlive(process.ppid))
-    updateRecord(record.id, (r) => (r.ownerPid = process.ppid));
-  const work = workPlan(record, process.cwd());
   const runId = newRunId();
   const runDir = path.join(runsDir(), runId);
   const name = `ay-box-${runId}`;
@@ -133,7 +140,7 @@ export async function execBoxed(cli: string, args: string[]): Promise<number> {
   const finish = () =>
     (handingBack ??= (async () => {
       await cleanup();
-      if (record?.mode === "fork") await handBackAndReport(backend, tag, record.id, log, startedAt);
+      if (record.mode === "fork") await handBackAndReport(backend, tag, record.id, log, startedAt);
     })());
   const onSignal = (sig: NodeJS.Signals) =>
     void finish().finally(() => process.exit(128 + (os.constants.signals[sig] ?? 1)));
@@ -167,7 +174,7 @@ export async function execBoxed(cli: string, args: string[]): Promise<number> {
       prefs,
       spec: resolved.spec,
       args,
-      cwd: process.cwd(),
+      cwd: record.launchCwd,
       runId,
       image: tag,
       runDir,
@@ -180,13 +187,11 @@ export async function execBoxed(cli: string, args: string[]): Promise<number> {
       ...work,
     });
     const rewriter = new ResumeHintRewriter({
-      command: (c) =>
-        `ay box${record && record.mode !== prefs.mode ? ` --${record.mode}` : ""} ${c}`,
+      command: (c) => `ay box${record.mode !== prefs.mode ? ` --${record.mode}` : ""} ${c}`,
       onSession: (_c, sid) => {
-        if (record)
-          updateRecord(record.id, (r) => {
-            if (!r.sessions.includes(sid)) r.sessions.push(sid);
-          });
+        updateRecord(record.id, (r) => {
+          if (!r.sessions.includes(sid)) r.sessions.push(sid);
+        });
       },
     });
     await backend.createNetwork(spec.network, runLabels(runId, process.pid));
@@ -205,27 +210,33 @@ export async function execBoxed(cli: string, args: string[]): Promise<number> {
   }
 }
 
-/** /work for this run: a fork's clone (start in /work/<rel>), or the folder itself (--rw / --ro). */
-export function workPlan(
-  record: BoxRecord | null,
-  cwd: string,
-): {
+/**
+ * /work for this run: a fork's clone (start in /work/<rel>), or the folder itself
+ * (--rw / --ro). By its record alone. The runner starts the CLI again when it
+ * has ended, and where that happens can be another folder than at the launch.
+ */
+export function workPlan(record: BoxRecord): {
   workMounts: RunSpec["mounts"];
   workdir: string;
   stateKey: string;
   env: Record<string, string>;
 } {
-  if (record?.mode === "fork" && record.clone)
-    return {
-      workMounts: forkMounts(record),
-      workdir: path.posix.join("/work", ...record.rel.split(path.sep).filter(Boolean)),
-      stateKey: record.stateKey,
-      env: BOX_GIT_ENV,
-    };
+  const fork = record.mode === "fork";
+  const folder = fork ? record.clone : record.launchCwd;
+  // The runner's log can have made a deleted one again, with nothing else in it.
+  const sign = folder && path.join(folder, fork ? ".git" : "");
+  if (
+    !sign ||
+    !statSync(sign, { throwIfNoEntry: false })?.isDirectory() ||
+    (fork && isClone(record) === false)
+  )
+    throw new Error(`the folder of run ${record.id} is not there any more: ${folder}`);
   return {
-    workMounts: [{ src: cwd, dst: "/work", readOnly: record?.mode === "ro" }],
-    workdir: "/work",
-    stateKey: record?.stateKey ?? cwd,
+    workMounts: fork
+      ? forkMounts(record)
+      : [{ src: folder, dst: "/work", readOnly: record.mode === "ro" }],
+    workdir: path.posix.join("/work", ...record.rel.split(path.sep).filter(Boolean)),
+    stateKey: record.stateKey,
     env: BOX_GIT_ENV,
   };
 }
@@ -381,16 +392,8 @@ export async function gcBoxFull(
   const healthy = (await backend.health()).ok;
   if (healthy && opts.leftovers !== false)
     out.push(...(await gcBox(backend)).map((r) => `removed ${r}`));
-  const { listRecords, pruneClones } = await import("./fork.ts");
-  const pending = listRecords().filter(
-    (r) =>
-      r.mode === "fork" &&
-      r.clone &&
-      !r.fetched &&
-      !r.pruned &&
-      !pidAlive(r.ownerPid) &&
-      existsSync(r.clone),
-  );
+  const { abandonedRuns, listRecords, pruneClones } = await import("./fork.ts");
+  const pending = abandonedRuns();
   let image: string | null = null;
   if (
     healthy &&

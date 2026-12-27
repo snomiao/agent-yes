@@ -6,13 +6,13 @@
 // Response shapes mirror ts/serve.ts exactly (see that file for the source of
 // truth); data comes from the same files the TS daemon uses: pids.jsonl,
 // <cwd>/.agent-yes/<pid>.raw.log, and the per-pid stdin FIFOs.
-use crate::own_env::own_env;
+use crate::git_look;
 use crate::pid_store::{is_process_alive, PidRecord};
 use crate::serve::host_stats;
 use crate::serve::log_cache::{LogCache, Version};
 use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -448,13 +448,8 @@ fn git_root(cwd: &str) -> Option<String> {
     if let Some(v) = ROOTS.get(cwd, (0, 0)) {
         return v;
     }
-    let root = own_env(&mut std::process::Command::new("git"))
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    let root = git_look::git(&["rev-parse", "--show-toplevel"], Path::new(cwd), None)
+        .map(|out| out.trim().to_string())
         .filter(|s| !s.is_empty());
     ROOTS.put(cwd, (0, 0), root.clone());
     root
@@ -462,6 +457,9 @@ fn git_root(cwd: &str) -> Option<String> {
 
 fn git_status(cwd: Option<&str>) -> Value {
     let Some(cwd) = cwd else { return Value::Null };
+    if let Some(known) = git_look::in_box_clone(Path::new(cwd)) {
+        return serde_json::to_value(known).unwrap_or(Value::Null);
+    }
     let Some(cwd) = git_root(cwd) else {
         return Value::Null;
     }; // not a repo
@@ -490,18 +488,13 @@ fn git_status(cwd: Option<&str>) -> Value {
     if claimed {
         let cwd = cwd.to_string();
         std::thread::spawn(move || {
-            let out = own_env(&mut std::process::Command::new("git"))
-                .args(["status", "--porcelain=v2", "--branch"])
-                .current_dir(&cwd)
-                .output();
-            let v = match out {
-                Ok(o) if o.status.success() => serde_json::to_value(
-                    crate::serve::meta::parse_porcelain_v2(&String::from_utf8_lossy(&o.stdout)),
-                )
-                .unwrap_or(Value::Null),
-                // Not a repo / git missing: null, same as the TS daemon.
-                _ => Value::Null,
-            };
+            let status = ["status", "--porcelain=v2", "--branch"];
+            // Not a repo / git missing: null, same as the TS daemon.
+            let v = git_look::git(&status, Path::new(&cwd), None)
+                .and_then(|out| {
+                    serde_json::to_value(crate::serve::meta::parse_porcelain_v2(&out)).ok()
+                })
+                .unwrap_or(Value::Null);
             CACHE.put(&cwd, (0, 0), (now_ms(), v));
             if let Ok(mut s) = INFLIGHT.lock() {
                 s.remove(&cwd);

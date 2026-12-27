@@ -206,22 +206,22 @@ pub fn classify_needs_input(
 
 // ── git snapshot (ts/serve.ts gitStatus) ─────────────────────────────────────
 
-/// Wire-identical to the TS `GitInfo` (ts/subcommands.ts / ts/serve.ts) — the
-/// console's gitLabel() reads every one of these fields, so a missing key
-/// silently drops a tag from the left rail.
+/// Wire-identical to the TS `GitInfo` (ts/gitLook.ts) — the console's
+/// gitLabel() reads every one of these fields, so a missing key silently drops
+/// a tag from the left rail. `None`: not looked at.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
 pub struct GitInfo {
     pub branch: Option<String>,
-    pub dirty: bool,
+    pub dirty: Option<bool>,
     /// Real file changes — excludes submodule pin-bumps and internal dirt.
-    pub changed: u32,
+    pub changed: Option<u32>,
     /// Submodule gitlinks pointing at a new commit — pin-bump/drift.
-    pub pins: u32,
+    pub pins: Option<u32>,
     /// Submodule has internal changes but its recorded pin is unchanged.
     #[serde(rename = "subDirty")]
-    pub sub_dirty: u32,
-    pub ahead: u32,
-    pub behind: u32,
+    pub sub_dirty: Option<u32>,
+    pub ahead: Option<u32>,
+    pub behind: Option<u32>,
 }
 
 /// Parse `git status --porcelain=v2 --branch`, mirroring parseGitStatus in
@@ -231,7 +231,8 @@ pub struct GitInfo {
 /// churn out of `changed`: in a superproject with many submodules the constant
 /// pin drift would otherwise bury the real edits and read as "dirty".
 pub fn parse_porcelain_v2(out: &str) -> GitInfo {
-    let mut g = GitInfo::default();
+    let mut branch = None;
+    let (mut changed, mut pins, mut sub_dirty, mut ahead, mut behind) = (0, 0, 0, 0, 0);
     for line in out.split('\n') {
         if line.is_empty() {
             continue;
@@ -239,39 +240,46 @@ pub fn parse_porcelain_v2(out: &str) -> GitInfo {
         if let Some(rest) = line.strip_prefix("# branch.head ") {
             // A detached HEAD reports "(detached)" — surfaced as a null branch,
             // exactly like the TS parser.
-            g.branch = if rest == "(detached)" {
+            branch = if rest == "(detached)" {
                 None
             } else {
                 Some(rest.to_string())
             };
         } else if let Some(rest) = line.strip_prefix("# branch.ab ") {
             let mut it = rest.split_whitespace();
-            g.ahead = it
+            ahead = it
                 .next()
                 .and_then(|v| v.trim_start_matches('+').parse().ok())
                 .unwrap_or(0);
-            g.behind = it
+            behind = it
                 .next()
                 .and_then(|v| v.trim_start_matches('-').parse().ok())
                 .unwrap_or(0);
         } else if line.starts_with('#') {
             continue;
         } else if line.starts_with('?') || line.starts_with('u') {
-            g.changed += 1;
+            changed += 1;
         } else if line.starts_with('1') || line.starts_with('2') {
             // `<kind> <XY> <sub> …` — the third field is the submodule state.
             // "S C.." = the recorded commit changed (a pin bump); any other
             // "S..." is internal dirt; "N..." is an ordinary file.
             let sub: Vec<char> = line.split(' ').nth(2).unwrap_or("N...").chars().collect();
             match (sub.first(), sub.get(1)) {
-                (Some('S'), Some('C')) => g.pins += 1,
-                (Some('S'), _) => g.sub_dirty += 1,
-                _ => g.changed += 1,
+                (Some('S'), Some('C')) => pins += 1,
+                (Some('S'), _) => sub_dirty += 1,
+                _ => changed += 1,
             }
         }
     }
-    g.dirty = g.changed > 0;
-    g
+    GitInfo {
+        branch,
+        dirty: Some(changed > 0),
+        changed: Some(changed),
+        pins: Some(pins),
+        sub_dirty: Some(sub_dirty),
+        ahead: Some(ahead),
+        behind: Some(behind),
+    }
 }
 
 #[cfg(test)]
@@ -379,7 +387,8 @@ mod tests {
                    ? tmp/scratch.txt\n";
         let g = parse_porcelain_v2(out);
         assert_eq!(g.branch.as_deref(), Some("rsserve"));
-        assert_eq!((g.ahead, g.behind, g.changed, g.dirty), (2, 1, 2, true));
+        assert_eq!((g.ahead, g.behind, g.changed), (Some(2), Some(1), Some(2)));
+        assert_eq!(g.dirty, Some(true));
     }
 
     #[test]
@@ -389,7 +398,10 @@ mod tests {
                    1 .M S..U 160000 160000 160000 aaa bbb lib/rgui\n\
                    1 .M N... 100644 100644 100644 aaa bbb a.ts\n";
         let g = parse_porcelain_v2(out);
-        assert_eq!((g.changed, g.pins, g.sub_dirty), (1, 1, 1));
+        assert_eq!(
+            (g.changed, g.pins, g.sub_dirty),
+            (Some(1), Some(1), Some(1))
+        );
     }
 
     #[test]

@@ -22,7 +22,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { type BoxCliSpec, hostUser } from "./clis.ts";
 import type { CredentialSource } from "./prefs.ts";
-import { ownEnv } from "../ownEnv.ts";
+import { ownCwd, ownEnv } from "../ownEnv.ts";
 
 const execFileP = promisify(execFile);
 
@@ -191,7 +191,9 @@ export function watchCredential(o: WatcherOptions): () => void {
       ) {
         lastAttempt = now;
         const [cmd, ...args] = o.refreshCommand;
-        await execFileP(cmd!, args, { env: o.env, timeout: 120_000 }).catch(() => undefined);
+        // Not in the clone: the CLI would go by settings that the agent can write.
+        const cwd = ownCwd();
+        await execFileP(cmd!, args, { cwd, env: o.env, timeout: 120_000 }).catch(() => undefined);
       }
       const s = await credentialStamp(o.src);
       if (s && s !== stamp) {

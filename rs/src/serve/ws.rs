@@ -9,6 +9,7 @@
 // admission gates apply: the koho provision hook when configured (its exit
 // code decides), otherwise the provisionAllowlist (empty = deny all).
 
+use crate::git_look::{in_box_clone, NOT_IN_A_CLONE};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -409,6 +410,9 @@ fn live_agents_in(records: &[crate::pid_store::PidRecord], ws_path: &Path) -> us
 /// One `git status --porcelain=v2 --branch` call → the TS GitStatus shape
 /// (branch, short head, ahead/behind, dirty, hasUpstream).
 pub fn git_status(dir: &Path) -> Result<Value, String> {
+    if in_box_clone(dir).is_some() {
+        return Err(NOT_IN_A_CLONE.into());
+    }
     let r = git(
         &["status", "--porcelain=v2", "--branch"],
         Some(dir),
@@ -630,6 +634,9 @@ pub fn branches_json(repo_param: &str) -> Result<Value, (u16, String)> {
     let mut local: Vec<(String, PathBuf)> = walk_workspaces(&root)
         .into_iter()
         .filter(|w| w.owner == owner && w.repo == repo)
+        // A clone of `ay box` is none of them: git is not run in it, nor is it
+        // a place for an agent without the box.
+        .filter(|w| in_box_clone(&w.path).is_none())
         .map(|w| (w.branch, w.path))
         .collect();
     local.sort();
