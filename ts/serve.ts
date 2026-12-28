@@ -107,6 +107,7 @@ import {
   startedInOwnHome,
   selfEnv,
 } from "./ownEnv.ts";
+import { createRepoGitStatus } from "./repoGitStatus.ts";
 import { findSpawnHiddenLauncher } from "./rustBinary.ts";
 import { ayScript, ayScriptOnPath } from "./ayScript.ts";
 import { spawnHiddenDetached } from "./spawnHiddenDetached.ts";
@@ -3650,163 +3651,16 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     }
   };
 
-  // Per-repo git snapshot for the list (branch + dirty/changed + ahead/behind, from
-  // one `git status --porcelain=v2 --branch`). v2 (not v1) so the submodule field
-  // lets us split real file changes from submodule pin-drift, which would otherwise
-  // inflate `changed` — in a superproject with many submodules the constant gitlink
-  // drift buries the real edits. WATCHER-INVALIDATED, not polled: a read
-  // returns the cached snapshot instantly and NEVER spawns `git status` on the
-  // request path. A per-repo-root fs watcher recomputes (debounced) only when the
-  // repo actually changes, so an idle fleet costs ~0 git processes. The old design
-  // forked one `git status` per agent every poll tick — with dozens of agents that
-  // concurrent fan-out pinned host load (high load-average, low CPU: fork + I/O,
-  // not compute). Modeled on VSCode's git extension: watch + debounce, no interval
-  // poll (just a slow safety recompute for events a watcher might miss).
-  interface GitInfo {
-    branch: string | null;
-    dirty: boolean;
-    changed: number; // real file changes (excludes submodule pin-bumps & internal dirt)
-    pins: number; // submodule gitlinks pointing at new commit(s) — pin-bump/drift
-    subDirty: number; // submodule has internal changes but its recorded pin is unchanged
-    ahead: number;
-    behind: number;
-  }
-  const GIT_DEBOUNCE_MS = 800; // coalesce a burst of edits into one recompute
-  const GIT_SAFETY_MS = 60_000; // backstop recompute for any missed watch event
-  const runGit = async (args: string[], cwd: string): Promise<string | null> => {
-    try {
-      const proc = Bun.spawn(["git", ...args], {
-        cwd,
-        env: ownEnv(),
-        stdout: "pipe",
-        stderr: "ignore",
-        signal: AbortSignal.timeout(2000),
-      });
-      const out = await new Response(proc.stdout).text();
-      await proc.exited;
-      return proc.exitCode === 0 ? out : null;
-    } catch {
-      return null; // git missing, not a repo, or timed out
-    }
-  };
-  const parseGitStatus = (out: string): GitInfo => {
-    // porcelain=v2 --branch: "# branch.*" headers then one line per changed entry.
-    let branch: string | null = null;
-    let ahead = 0;
-    let behind = 0;
-    let changed = 0; // real file changes
-    let pins = 0; // submodule pin-bumps (gitlink → new commit)
-    let subDirty = 0; // submodule internal dirt, recorded pin unchanged
-    for (const line of out.split("\n")) {
-      if (line.length === 0) continue;
-      if (line[0] === "#") {
-        // "# branch.head <name|(detached)>" and "# branch.ab +A -B" (ab absent
-        // when there's no upstream). branch.head carries the name even on an
-        // unborn branch, so no special-casing needed.
-        const head = /^# branch\.head (.+)$/.exec(line);
-        if (head) {
-          branch = head[1] === "(detached)" ? null : head[1]!;
-          continue;
-        }
-        const ab = /^# branch\.ab \+(\d+) -(\d+)/.exec(line);
-        if (ab) {
-          ahead = Number(ab[1]);
-          behind = Number(ab[2]);
-        }
-        continue;
-      }
-      // Changed-entry lines. Untracked ("?") and unmerged ("u") are always real
-      // work; ignored ("!") never appears (we don't pass --ignored). For ordinary
-      // ("1") / renamed ("2") entries the 3rd space-delimited token is the
-      // submodule field <sub>: "N..." for a normal path, or "S<c><m><u>" for a
-      // submodule where c=C means its gitlink moved to new commit(s) (pin-bump),
-      // and m/u flag internal dirty/untracked with the recorded pin unchanged.
-      // Paths (which may contain spaces) come after token 2, so counting by token
-      // index is robust without -z.
-      const type = line[0];
-      if (type === "?") {
-        changed++;
-      } else if (type === "u") {
-        changed++;
-      } else if (type === "1" || type === "2") {
-        const sub = line.split(" ")[2] ?? "N...";
-        if (sub[0] === "S") {
-          if (sub[1] === "C") pins++;
-          else subDirty++;
-        } else {
-          changed++;
-        }
-      }
-    }
-    return { branch, dirty: changed > 0, changed, pins, subDirty, ahead, behind };
-  };
-  // cwd -> repo root ("" = resolved, not a repo). Resolved once per cwd via a cheap
-  // `git rev-parse --show-toplevel` (no tree scan) and cached, so many agents in the
-  // same repo (or its submodules/subdirs) share one watcher + snapshot.
-  const rootOfCwd = new Map<string, string>();
-  const resolveRoot = async (cwd: string): Promise<string> => {
-    const cached = rootOfCwd.get(cwd);
-    if (cached !== undefined) return cached;
-    const root = ((await runGit(["rev-parse", "--show-toplevel"], cwd)) ?? "").trim();
-    rootOfCwd.set(cwd, root);
-    return root;
-  };
-  interface RepoWatch {
-    val: GitInfo | null;
-    busy: boolean;
-    timer: ReturnType<typeof setTimeout> | null;
-  }
-  const repoWatch = new Map<string, RepoWatch>();
-  const recompute = (root: string, rw: RepoWatch) => {
-    if (rw.timer) return; // a recompute is already queued (debounce + throttle)
-    rw.timer = setTimeout(async () => {
-      rw.timer = null;
-      if (rw.busy) return void recompute(root, rw); // re-arm if one is in flight
-      rw.busy = true;
-      try {
-        const out = await runGit(["status", "--porcelain=v2", "--branch"], root);
-        if (out != null) rw.val = parseGitStatus(out);
-      } finally {
-        rw.busy = false;
-      }
-    }, GIT_DEBOUNCE_MS);
-  };
-  const ensureRepoWatch = (root: string): RepoWatch => {
-    const existing = repoWatch.get(root);
-    if (existing) return existing;
-    const rw: RepoWatch = { val: null, busy: false, timer: null };
-    repoWatch.set(root, rw);
-    recompute(root, rw); // initial snapshot
-    // Ignore high-churn paths that never change `git status` output: our own log
-    // dir (.agent-yes, written on every PTY byte — would re-trigger forever),
-    // gitignored deps (node_modules), and git's own lock files.
-    const onChange = (file: string) => {
-      if (file.includes(".agent-yes") || file.includes("node_modules") || file.endsWith(".lock"))
-        return;
-      recompute(root, rw);
-    };
-    try {
-      // macOS/Windows: one recursive watcher (FSEvents/ReadDirectoryChanges) covers
-      // the working tree (dirty) AND .git (branch/ahead-behind) cheaply.
-      watch(root, { recursive: true }, (_e, f) => onChange(String(f ?? "")));
-    } catch {
-      // Recursive watch unsupported (some Linux/Bun builds): watch .git only —
-      // catches commit/branch/stage instantly; dirty count rides the safety tick.
-      try {
-        watch(path.join(root, ".git"), (_e, f) => onChange(".git/" + String(f ?? "")));
-      } catch {
-        /* no watcher available — rely solely on the safety recompute */
-      }
-    }
-    setInterval(() => recompute(root, rw), GIT_SAFETY_MS);
-    return rw;
-  };
-  const gitStatus = async (cwd: string | null | undefined): Promise<GitInfo | null> => {
-    if (!cwd) return null;
-    const root = await resolveRoot(cwd);
-    if (!root) return null; // not a git repo
-    return ensureRepoWatch(root).val; // cached — the request path never spawns `git status`
-  };
+  // Per-repo git snapshot for the list, served from cache and refreshed in the
+  // background while a client is connected, soonest for the repo of an agent some
+  // viewer has open. See repoGitStatus.ts.
+  const gitStatus = createRepoGitStatus({
+    isOpen: (pid) => {
+      const since = Date.now() - PRESENCE_TTL_MS;
+      for (const v of presence.values()) if (v.agent === String(pid) && v.ts >= since) return true;
+      return false;
+    },
+  });
 
   // Denoised "last meaningful stdin" tracking — drives the console's stdin flash
   // and the `stdin` sort order. The FIFO's mtime alone is too noisy: xterm forwards
@@ -3922,7 +3776,14 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       question,
       title: await logTitle(r.log_file),
       status_text: status === "exited" ? null : await logStatusText(r.log_file),
-      git: status === "exited" ? null : await gitStatus(where.workdir),
+      git:
+        status === "exited"
+          ? null
+          : gitStatus.ask(where.workdir, {
+              pid: r.pid,
+              log: r.mode === "stream" ? eventFile(r) : r.log_file,
+              outputAt,
+            }),
       // Task progress from the rendered todo block (null when none detected → no
       // badge). Skipped for exited agents — their screen is no longer live.
       tasks: status === "exited" ? null : await logTasks(r.log_file),
@@ -4497,6 +4358,9 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
             else if (upsert.length || remove.length) send({ upsert, remove });
           };
 
+          const disconnectGit = gitStatus.connect();
+          req.signal.addEventListener("abort", disconnectGit);
+          if (req.signal.aborted) disconnectGit();
           await tick(true);
           const timer = setInterval(() => void tick(false), 1000);
           const heartbeat = setInterval(() => {

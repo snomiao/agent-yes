@@ -6,8 +6,8 @@
 // Response shapes mirror ts/serve.ts exactly (see that file for the source of
 // truth); data comes from the same files the TS daemon uses: pids.jsonl,
 // <cwd>/.agent-yes/<pid>.raw.log, and the per-pid stdin FIFOs.
-use crate::own_env::own_env;
 use crate::pid_store::{is_process_alive, PidRecord};
+use crate::serve::git_refresh::GIT;
 use crate::serve::host_stats;
 use crate::serve::log_cache::{LogCache, Version};
 use serde_json::{json, Value};
@@ -430,87 +430,6 @@ fn log_needs_input(log_file: Option<&str>, cli: &str) -> Value {
     v
 }
 
-/// Git snapshot for the list — served ONLY from cache. A miss returns the stale
-/// value (null the first time) and schedules a background refresh.
-///
-/// Forking `git status` on the request path is what the TS daemon calls out as
-/// the old design that "pinned host load": one fork per agent per poll tick. It
-/// really does — a first uncached /api/ls over ~40 agents in submodule-heavy
-/// superprojects took **1m48s** before this. The console reads a slightly stale
-/// branch/dirty count instead, which is what the TS watcher-invalidated cache
-/// effectively gives it too.
-/// Repo root for a cwd, cached forever (a checkout doesn't move). Keying the
-/// status cache by ROOT — as the TS daemon does — collapses the N agents that
-/// share a worktree into ONE `git status` instead of N racing forks.
-fn git_root(cwd: &str) -> Option<String> {
-    // Version-less: a cwd's root never changes, only idle cwds are dropped.
-    static ROOTS: LogCache<Option<String>> = LogCache::new();
-    if let Some(v) = ROOTS.get(cwd, (0, 0)) {
-        return v;
-    }
-    let root = own_env(&mut std::process::Command::new("git"))
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty());
-    ROOTS.put(cwd, (0, 0), root.clone());
-    root
-}
-
-fn git_status(cwd: Option<&str>) -> Value {
-    let Some(cwd) = cwd else { return Value::Null };
-    let Some(cwd) = git_root(cwd) else {
-        return Value::Null;
-    }; // not a repo
-    let cwd = cwd.as_str();
-    const GIT_TTL_MS: i64 = 10_000;
-    // (when it was taken, snapshot) per repo root.
-    static CACHE: LogCache<(i64, Value)> = LogCache::new();
-    // Repo roots already being refreshed, so N agents sharing a root fork once.
-    type Flight = std::sync::Mutex<std::collections::HashSet<String>>;
-    static INFLIGHT: once_cell::sync::Lazy<Flight> = once_cell::sync::Lazy::new(Default::default);
-
-    let now = now_ms();
-    let mut stale = Value::Null;
-    let mut fresh = false;
-    if let Some((ts, v)) = CACHE.get_any(cwd) {
-        stale = v;
-        fresh = now - ts < GIT_TTL_MS;
-    }
-    if fresh {
-        return stale;
-    }
-    let claimed = INFLIGHT
-        .lock()
-        .map(|mut s| s.insert(cwd.to_string()))
-        .unwrap_or(false);
-    if claimed {
-        let cwd = cwd.to_string();
-        std::thread::spawn(move || {
-            let out = own_env(&mut std::process::Command::new("git"))
-                .args(["status", "--porcelain=v2", "--branch"])
-                .current_dir(&cwd)
-                .output();
-            let v = match out {
-                Ok(o) if o.status.success() => serde_json::to_value(
-                    crate::serve::meta::parse_porcelain_v2(&String::from_utf8_lossy(&o.stdout)),
-                )
-                .unwrap_or(Value::Null),
-                // Not a repo / git missing: null, same as the TS daemon.
-                _ => Value::Null,
-            };
-            CACHE.put(&cwd, (0, 0), (now_ms(), v));
-            if let Ok(mut s) = INFLIGHT.lock() {
-                s.remove(&cwd);
-            }
-        });
-    }
-    stale
-}
-
 /// One /api/ls entry: the raw record plus the derived fields the console reads.
 fn with_meta(r: &PidRecord) -> Value {
     let alive = is_process_alive(r.pid);
@@ -608,7 +527,22 @@ fn with_meta(r: &PidRecord) -> Value {
         if exited {
             Value::Null
         } else {
-            git_status(Some(&workdir))
+            // Only what is known: this never waits for git. See git_refresh.rs.
+            let log = if is_stream {
+                Some(crate::stream::state::event_file_for(
+                    r.log_file.as_deref(),
+                    &r.cwd,
+                    r.pid,
+                ))
+            } else {
+                r.log_file.as_deref().map(PathBuf::from)
+            };
+            json!(GIT.ask(
+                &workdir,
+                r.pid,
+                log.as_ref().and_then(|l| l.to_str()),
+                last_active
+            ))
         },
     );
     o.insert("workdir".into(), json!(workdir));
@@ -965,15 +899,46 @@ fn ls_row_change_key(row: &Value) -> String {
     }
 }
 
+/// Bring the rows a client last got up to date with what git says now, and return
+/// those that changed. All else in a row stays as the client has it, and `known`
+/// follows, so the next full tick neither repeats nor reverts the change.
+fn refresh_git_in_rows(
+    rows: &mut [Value],
+    known: &mut std::collections::HashMap<i64, String>,
+    git_of: impl Fn(&str) -> Option<crate::serve::meta::GitInfo>,
+) -> Vec<Value> {
+    let mut changed = Vec::new();
+    for row in rows {
+        // An exited agent has no repo state, and a repo not looked at yet none to show.
+        let Some(git) = row["workdir"]
+            .as_str()
+            .filter(|_| row["status"] != "exited")
+            .and_then(&git_of)
+        else {
+            continue;
+        };
+        let git = json!(git);
+        if row["git"] == git {
+            continue;
+        }
+        row["git"] = git;
+        known.insert(row["pid"].as_i64().unwrap_or(0), ls_row_change_key(row));
+        changed.push(row.clone());
+    }
+    changed
+}
+
 fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
     tokio::spawn(async move {
         let mut known: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
         let mut first = true;
         let mut last_ping = std::time::Instant::now();
+        let _client = GIT.connect();
+        let mut git_changes = GIT.changes();
         loop {
             let kw = keyword.clone();
-            let entries = tokio::task::spawn_blocking(move || ls_json(all, active, &kw))
+            let mut entries = tokio::task::spawn_blocking(move || ls_json(all, active, &kw))
                 .await
                 .unwrap_or_default();
             let mut upsert: Vec<Value> = Vec::new();
@@ -1015,7 +980,22 @@ fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receive
                     return; // client went away
                 }
             }
-            tokio::time::sleep(Duration::from_millis(LS_TICK_MS)).await;
+            // Until the next tick, pass on what git says as soon as it does: a full
+            // tick is too dear to come any sooner (see LS_TICK_MS).
+            let next = tokio::time::Instant::now() + Duration::from_millis(LS_TICK_MS);
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(next) => break,
+                    _ = tx.closed() => return, // client went away: git may rest
+                    Ok(()) = git_changes.changed() => {
+                        let rows = refresh_git_in_rows(&mut entries, &mut known, |d| GIT.peek(d));
+                        let frame = json!({"upsert": rows, "remove": []});
+                        if !rows.is_empty() && tx.send(sse_frame(&frame)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
         }
     });
     rx
@@ -3042,6 +3022,46 @@ mod tests {
             Some(v) => std::env::set_var("AGENT_YES_HOME", v),
             None => std::env::remove_var("AGENT_YES_HOME"),
         }
+    }
+
+    #[test]
+    fn a_git_change_resends_only_its_rows_and_the_next_tick_repeats_nothing() {
+        let git = |changed| crate::serve::meta::GitInfo {
+            branch: Some("main".into()),
+            changed,
+            dirty: changed > 0,
+            ..Default::default()
+        };
+        let row = |pid, dir, status, changed| {
+            json!({"pid": pid, "workdir": dir, "status": status, "observed_at": 1,
+                   "last_active_at": 7, "title": "newest", "git": git(changed)})
+        };
+        let mut rows = vec![
+            row(1, "/repo/alpha", "active", 0),
+            row(2, "/repo/beta", "idle", 0),
+            row(3, "/repo/alpha", "exited", 0),
+            row(4, "/unknown", "idle", 0),
+        ];
+        let mut known = std::collections::HashMap::new();
+        for r in &rows {
+            known.insert(r["pid"].as_i64().unwrap(), ls_row_change_key(r));
+        }
+        let git_of = |dir: &str| match dir {
+            "/repo/alpha" => Some(git(2)),
+            "/repo/beta" => Some(git(0)),
+            _ => None,
+        };
+        // Only the row of a live agent whose repo changed, and in it only `git`:
+        // everything else is what this client was last sent.
+        let want = row(1, "/repo/alpha", "active", 2);
+        assert_eq!(
+            refresh_git_in_rows(&mut rows, &mut known, git_of),
+            std::slice::from_ref(&want)
+        );
+        assert_eq!(rows[0], want);
+        // The next full tick reads the same status, so it has nothing to send.
+        assert_eq!(known[&1], ls_row_change_key(&want));
+        assert!(refresh_git_in_rows(&mut rows, &mut known, git_of).is_empty());
     }
 
     #[test]

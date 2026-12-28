@@ -221,6 +221,7 @@ import {
 } from "./composerGuard.ts";
 import { ownFetch } from "./ownFetch.ts";
 import { ownEnv, selfEnv, selfEnvOf } from "./ownEnv.ts";
+import { type GitInfo, parseGitStatus } from "./repoGitStatus.ts";
 
 // ---------------------------------------------------------------------------
 // notes store  (~/.agent-yes/notes.jsonl)
@@ -4068,21 +4069,9 @@ async function deriveLastActiveAt(r: GlobalPidRecord): Promise<number> {
   return pickLastActive(r.started_at, outputAt, stdinAt);
 }
 
-// Git dirty/sync counts for one repo, in the shape serve.ts's /api/ls returns
-// (so `ay ls` can format LOCAL agents' git the same way it formats remote ones,
-// whose `git` field already arrives in this shape).
-interface GitInfo {
-  branch: string | null;
-  dirty: boolean;
-  changed: number; // real file changes (excludes submodule pin-bumps & internal dirt)
-  pins: number; // submodule gitlinks pointing at new commit(s) — pin-bump/drift
-  subDirty: number; // submodule has internal changes but its recorded pin is unchanged
-  ahead: number;
-  behind: number;
-}
-
 /**
- * Format a GitInfo into the console's compact tag: "±3" changed files, "⑂2"
+ * Format a GitInfo (the shape of `git` in serve.ts's /api/ls, so local and remote
+ * agents read the same) into the console's compact tag: "±3" changed files, "⑂2"
  * submodule pin-bumps, "⊙1" submodule internal dirt, "↑1" ahead, "↓2" behind.
  * Mirrors gitLabel() in lab/ui/console-logic.js so `ay ls` and the web panel's
  * left rail read identically. "" when clean / in sync / not a repo.
@@ -4120,48 +4109,6 @@ function badgeLabels(ids: string[] | null | undefined): string {
   return ids.map((id) => badgeLabel(id)).join(" ");
 }
 
-// porcelain=v2 --branch parser — mirrors parseGitStatus in serve.ts (that copy
-// lives inside the serve closure and is watcher-driven, so it can't be shared
-// without a refactor; keep the two in sync). Submodule pin-bumps/internal dirt
-// are split out of `changed` so a submodule-heavy repo doesn't read as dirty.
-function parseGitStatus(out: string): GitInfo {
-  let branch: string | null = null;
-  let ahead = 0;
-  let behind = 0;
-  let changed = 0;
-  let pins = 0;
-  let subDirty = 0;
-  for (const line of out.split("\n")) {
-    if (line.length === 0) continue;
-    if (line[0] === "#") {
-      const head = /^# branch\.head (.+)$/.exec(line);
-      if (head) {
-        branch = head[1] === "(detached)" ? null : head[1]!;
-        continue;
-      }
-      const ab = /^# branch\.ab \+(\d+) -(\d+)/.exec(line);
-      if (ab) {
-        ahead = Number(ab[1]);
-        behind = Number(ab[2]);
-      }
-      continue;
-    }
-    const type = line[0];
-    if (type === "?" || type === "u") {
-      changed++;
-    } else if (type === "1" || type === "2") {
-      const sub = line.split(" ")[2] ?? "N...";
-      if (sub[0] === "S") {
-        if (sub[1] === "C") pins++;
-        else subDirty++;
-      } else {
-        changed++;
-      }
-    }
-  }
-  return { branch, dirty: changed > 0, changed, pins, subDirty, ahead, behind };
-}
-
 async function runGitCli(args: string[], cwd: string): Promise<string | null> {
   try {
     const proc = Bun.spawn(["git", ...args], {
@@ -4181,10 +4128,10 @@ async function runGitCli(args: string[], cwd: string): Promise<string | null> {
 }
 
 /**
- * One-shot git status for the `ay ls` CLI. serve.ts keeps a per-repo watcher so
- * its request path never spawns git; a one-shot CLI has no watcher, so it spawns
- * `git status` directly — but deduped per repo root via the two caches, so N
- * agents sharing a repo (or its submodules/subdirs) cost ONE `git status`.
+ * One-shot git status for the `ay ls` CLI. serve.ts answers from a cache it
+ * refreshes in the background; a one-shot CLI has no later read to show that
+ * refresh, so it waits for `git status` — but deduped per repo root via the two
+ * caches, so N agents sharing a repo (or its submodules/subdirs) cost ONE run.
  */
 async function gitStatusOnce(
   cwd: string | null | undefined,

@@ -1738,20 +1738,26 @@ where
 }
 
 fn run_git(args: &[&str], dir: &str) -> Option<String> {
+    run_git_within(args, dir, GIT_TIMEOUT)
+}
+
+/// What a git command prints in `dir`, if it succeeds within `limit`.
+pub(crate) fn run_git_within(args: &[&str], dir: &str, limit: Duration) -> Option<String> {
     printed_in_time(
         own_env(&mut Command::new("git"))
             .args(args)
             .current_dir(dir)
             // Without a lock on the index: a git that is killed would leave it behind.
             .env("GIT_OPTIONAL_LOCKS", "0"),
+        limit,
     )
 }
 
-/// What a command prints, if it succeeds within `GIT_TIMEOUT`. It has ended
+/// What a command prints, if it succeeds within `limit`. It has ended
 /// afterwards, or was killed; processes it started itself (git by a wrapper
 /// script, say) are left to end by themselves.
-fn printed_in_time(command: &mut Command) -> Option<String> {
-    let deadline = Instant::now() + GIT_TIMEOUT;
+fn printed_in_time(command: &mut Command, limit: Duration) -> Option<String> {
+    let deadline = Instant::now() + limit;
     let mut git = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -4136,7 +4142,7 @@ mod tests {
                 "trap '' TERM; echo $$ > pid; while :; do sleep 1; done",
             ])
             .current_dir(dir.path());
-        assert_eq!(printed_in_time(&mut stubborn), None);
+        assert_eq!(printed_in_time(&mut stubborn, GIT_TIMEOUT), None);
         let pid = fs::read_to_string(dir.path().join("pid")).unwrap();
         let pid: libc::pid_t = pid.trim().parse().unwrap();
         // It is this process's child, so the pid is not another's before this.
