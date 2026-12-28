@@ -1910,7 +1910,7 @@ let rguiFilter = ((): string => {
 let lastRawRecords: AgentRecord[] = [];
 // Space-separated tokens AND-match (case-insensitive substrings) over the same
 // fields the ⌘K rows show — title, cwd, cli, status, branch, source — plus the
-// source machine's hostname (from its /api/host env info), so "taka" narrows to
+// source machine's hostname (from its /api/host env info), so "laptop" narrows to
 // one machine even when the wire id is a room name.
 function matchesFilter(r: AgentRecord): boolean {
   if (!rguiFilter) return true;
@@ -2631,7 +2631,7 @@ function focusNode(id: string, overlay = false) {
   const ch = canvas.clientHeight || innerHeight;
   const pad = 90;
   const k = Math.min((cw - 2 * pad) / n.w, (ch - 2 * pad) / h, 2.6); // fit node, cap zoom-in
-  // glide, don't hard-switch — the camera travel keeps spatial context (taku)
+  // glide, don't hard-switch — the camera travel keeps spatial context
   viewer.setView(
     { k, x: cw / 2 - (n.x + n.w / 2) * k, y: ch / 2 - (n.y + h / 2) * k },
     { animate: true },

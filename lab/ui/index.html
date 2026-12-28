@@ -3663,7 +3663,7 @@
       // Resolve the live RTCPeerConnection that carries a source. A codehost room
       // holds one peer per machine (room.rtcs keyed by peerId) and a source pins
       // exactly one of them, so each agent resolves to ITS machine's connection —
-      // a VPS agent reads wan while a tak.local agent in the same room reads lan.
+      // a VPS agent reads wan while a laptop.local agent in the same room reads lan.
       function pcForAgent(s) {
         if (!s) return null;
         if (s.kind === "rtc") return s.client?.pc || null; // share room: one host

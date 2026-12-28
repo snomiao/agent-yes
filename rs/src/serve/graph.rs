@@ -226,7 +226,7 @@ mod tests {
     fn build_with(records: &[PidRecord], reads: Vec<Value>) -> Value {
         build(GraphInput {
             records,
-            hostname: "tak".into(),
+            hostname: "laptop".into(),
             reads,
             sizes: Default::default(),
         })
@@ -308,7 +308,7 @@ mod tests {
         sizes.insert(1u32, (80u16, 24u16));
         let g = build(GraphInput {
             records: &[rec(1, "claude", None, None)],
-            hostname: "tak".into(),
+            hostname: "laptop".into(),
             reads: vec![],
             sizes,
         });

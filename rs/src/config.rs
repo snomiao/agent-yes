@@ -317,7 +317,7 @@ mod tests {
         let config = get_cli_config("opencode").unwrap();
         // Real screen excerpt from OpenCode 1.18.15's permission dialog (wide
         // TUI rows collapsed): Enter accepts because focus defaults to Confirm.
-        let dialog = "△ Always allow\n\nThis will allow the following patterns until OpenCode is restarted\n\n- /Users/sno/*\n\n Confirm   Cancel                                  ⇆ select  enter confirm";
+        let dialog = "△ Always allow\n\nThis will allow the following patterns until OpenCode is restarted\n\n- /Users/dev/*\n\n Confirm   Cancel                                  ⇆ select  enter confirm";
         assert!(config.enter.iter().any(|rx| rx.is_match(dialog)));
         // Prose merely mentioning the buttons must NOT trigger an Enter.
         assert!(!config

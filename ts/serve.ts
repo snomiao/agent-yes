@@ -2168,7 +2168,7 @@ async function cmdServeDaemon(
   // EVERY present manager, not just the currently-preferred one. After a
   // manager switch (pm2 → oxmgr via the --trust fix) the old manager still
   // holds a live daemon, and asking only the new one leaves that orphan
-  // running — two processes then grab the same WebRTC room (seen on sym003).
+  // running — two processes then grab the same WebRTC room.
   // It also must never bootstrap-install a manager just to uninstall.
   if (sub === "uninstall") {
     const present: DaemonManager[] = [];

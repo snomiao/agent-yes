@@ -124,7 +124,7 @@ mod tests {
     /// assertions stay machine-independent — see `build_init_msg`'s `identity`.
     const ID: &str = "u@h:~/ws/repo:main#4242";
     /// The identity pinned by tests/fixtures/ay-init-msg.golden.txt.
-    const GOLDEN_ID: &str = "sno@Mac:~/ws/repo:main#4242";
+    const GOLDEN_ID: &str = "alice@Mac:~/ws/repo:main#4242";
 
     fn rec(pid: u32, wrapper: Option<u32>, status: &str, agent_id: Option<&str>) -> PidRecord {
         PidRecord {
