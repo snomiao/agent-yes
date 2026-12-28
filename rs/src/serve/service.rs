@@ -395,6 +395,16 @@ fn receipt_is_current(
 /// service args and room — the condition under which `install` is a no-op. Minus the TS
 /// boot-autostart re-assert, which native launchd/systemd units already guarantee.
 fn already_current(desired_args: &[String], desired_room: &Option<String>) -> bool {
+    // A daemon run by hand has no unit; installing over it is as before.
+    #[cfg(target_os = "macos")]
+    if let Some(unit) = unit_path()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+    {
+        if !unit_is_current(&unit) {
+            return false;
+        }
+    }
     read_run_receipt().is_some_and(|r| receipt_is_current(&r, desired_args, desired_room))
 }
 
@@ -440,6 +450,20 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// `Background` makes macOS throttle the daemon's CPU and I/O, and what it starts.
+/// On a busy host a viewer's handshake then runs out of time: the room is hosted,
+/// but the console never connects. A person waits for this daemon, so it runs like
+/// an app.
+#[cfg(target_os = "macos")]
+const PROCESS_TYPE: &str = "  <key>ProcessType</key><string>Interactive</string>";
+
+/// Whether the installed unit can stay as it is when nothing else changed: a unit
+/// from before [`PROCESS_TYPE`] cannot, or `install` would call it up to date.
+#[cfg(target_os = "macos")]
+fn unit_is_current(unit: &str) -> bool {
+    unit.contains(PROCESS_TYPE.trim_start())
+}
+
 #[cfg(target_os = "macos")]
 fn render_unit(
     exe: &str,
@@ -475,7 +499,7 @@ fn render_unit(
 {prog}  </array>
 {vars}  <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>ProcessType</key><string>Background</string>
+{PROCESS_TYPE}
   <key>SoftResourceLimits</key>
   <dict><key>NumberOfFiles</key><integer>{nofile}</integer></dict>
   <key>StandardOutPath</key><string>{out}</string>
@@ -1815,6 +1839,15 @@ mod tests {
         assert!(after >= 10_240.min(lim.rlim_max as u64));
         // Idempotent: a second call is a no-op that reports the raised value.
         assert_eq!(raise_fd_limit(), Some((after, after)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_does_not_throttle_the_service_and_replaces_a_unit_that_does() {
+        let unit = render_unit("/bin/ayrs", &service_args("h"), &[], "/o", "/e");
+        assert!(unit.contains("<key>ProcessType</key><string>Interactive</string>"));
+        assert!(unit_is_current(&unit));
+        assert!(!unit_is_current(&unit.replace("Interactive", "Background")));
     }
 
     #[cfg(target_os = "macos")]
