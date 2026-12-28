@@ -27,8 +27,29 @@ import {
   TICK_MS,
 } from "./repoGitStatus.ts";
 
+/** The file reads under way in the code under test. */
+const reads = vi.hoisted(() => ({ pending: 0 }));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  const counted =
+    (read: (...args: any[]) => Promise<unknown>) =>
+    (...args: unknown[]) => {
+      reads.pending++;
+      return read(...args).finally(() => reads.pending--);
+    };
+  return {
+    ...fs,
+    stat: counted(fs.stat),
+    readFile: counted(fs.readFile),
+    realpath: counted(fs.realpath),
+  };
+});
+
 let dir = "";
-beforeEach(() => void (dir = realpathSync(mkdtempSync(path.join(tmpdir(), "repo-git-status-")))));
+// `.native`, as only that spells out a short Windows name (`RUNNER~1`), like git does.
+beforeEach(
+  () => void (dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "repo-git-status-")))),
+);
 afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
 
 describe("createRepoGitStatus", () => {
@@ -38,7 +59,10 @@ describe("createRepoGitStatus", () => {
 
   /** Let the file reads and git runs that are under way finish. */
   const settle = async () => {
-    for (let i = 0; i < 15; i++) await new Promise((r) => setTimeout(r, 1));
+    // Not a fixed time, which a busy host makes too short: until no file read is
+    // left, and none follows from the last one.
+    for (let quiet = 0; quiet < 5; quiet = reads.pending ? 0 : quiet + 1)
+      await new Promise((r) => setImmediate(r));
   };
 
   /** Something that looks enough like a repo, in `<dir>/<name>`. */
