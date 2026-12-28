@@ -18,6 +18,7 @@ pub mod control;
 pub mod discover;
 pub mod e2e;
 pub mod expose;
+pub mod git_refresh;
 pub mod graph;
 pub mod heap_trim;
 pub mod heartbeat;
