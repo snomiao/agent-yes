@@ -16,7 +16,29 @@ import {
 } from "./fleetRemote.ts";
 import { fleetSlug, localFleetCwd, parseFleet, type Fleet, type FleetRole } from "./fleetSchema.ts";
 
+const laneState = z.object({
+  held: z.boolean().optional(),
+  failures: z.number().int().nonnegative().optional(),
+  due: z.number().optional(),
+  // Remember the wrapper too when a transport registers its child.
+  wrapper: z.number().int().positive().optional(),
+  birth: z.number().optional(),
+  receipts: z
+    .array(
+      z.object({
+        key: z.string(),
+        body: z.string(),
+        at: z.number(),
+        result: z.string(),
+      }),
+    )
+    .max(64)
+    .optional(),
+});
+export type LaneState = z.infer<typeof laneState>;
+
 const record = z.object({
+  lane: laneState.optional(),
   role: fleetSlug,
   // A display label for the destination, never a credential.
   host: z.string(),

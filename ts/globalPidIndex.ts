@@ -166,13 +166,21 @@ export async function updateGlobalPidStatus(
   }
 }
 
-/**
- * Read the file once without merge logic — internal helper for status updates.
- */
-async function readGlobalPidsRaw(file: string = resolveGlobalFile()): Promise<GlobalPidRecord[]> {
+/** For ownership decisions a partial or corrupt index cannot imply absence. */
+export function readGlobalPidsStrict() {
+  return readGlobalPidsRaw(resolveGlobalFile(), true);
+}
+
+async function readGlobalPidsRaw(
+  file: string = resolveGlobalFile(),
+  strict = false,
+): Promise<GlobalPidRecord[]> {
   let raw: string;
   try {
-    raw = await readFile(file, "utf-8");
+    raw = strict
+      ? new TextDecoder("utf-8", { fatal: true }).decode(await readFile(file))
+      : await readFile(file, "utf-8");
+    if (strict && raw && !raw.endsWith("\n")) throw new Error("Incomplete PID registry");
   } catch (err: any) {
     if (err.code === "ENOENT") return [];
     throw err;
@@ -183,10 +191,33 @@ async function readGlobalPidsRaw(file: string = resolveGlobalFile()): Promise<Gl
     if (!trimmed) continue;
     try {
       const doc = JSON.parse(trimmed) as GlobalPidRecord;
+      if (strict && (!Number.isSafeInteger(doc.pid) || doc.pid <= 0 || doc.pid > 0x7fffffff))
+        throw new Error();
       if (typeof doc.pid !== "number") continue;
       const prev = merged.get(doc.pid);
-      merged.set(doc.pid, prev ? { ...prev, ...doc } : doc);
+      // A reused PID must not inherit an earlier occupant's identity.
+      const same =
+        prev && (!strict || doc.started_at === undefined || prev.started_at === doc.started_at);
+      const row = same ? { ...prev, ...doc } : doc;
+      if (
+        strict &&
+        (!Number.isSafeInteger(row.started_at) ||
+          row.started_at <= 0 ||
+          typeof row.cli !== "string" ||
+          !row.cli ||
+          typeof row.cwd !== "string" ||
+          !path.isAbsolute(row.cwd) ||
+          !["active", "idle", "exited"].includes(row.status) ||
+          (row.agent_id != null && typeof row.agent_id !== "string") ||
+          (row.wrapper_pid != null &&
+            (!Number.isSafeInteger(row.wrapper_pid) ||
+              row.wrapper_pid <= 0 ||
+              row.wrapper_pid > 0x7fffffff)))
+      )
+        throw new Error();
+      merged.set(doc.pid, row);
     } catch {
+      if (strict) throw new Error("Invalid PID registry. Check the index before retrying");
       // skip corrupt
     }
   }

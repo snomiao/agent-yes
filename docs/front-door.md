@@ -682,7 +682,7 @@ that cannot be closed, the rule for `.yml` and `.yaml` becomes "exists: `config-
 the reference and in Rust alike; that only narrows.
 
 **A live agent in this directory** (S12), an upper bound of `AY:ts/cwdConflictWarn.ts:108-114`
-with `AY:ts/globalPidIndex.ts:172-233`:
+with the default reader in `AY:ts/globalPidIndex.ts:174-266`. Fleet lane ownership checks use a separate strict mode after command dispatch.
 
 1. `AGENT_YES_NO_CWD_WARN` is exactly `1`: no.
 2. `<ay_home>/pids.jsonl` does not exist: no. Any other failure to read it as UTF-8: yes.

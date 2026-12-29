@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { launchFleetRole } from "./fleetLaunch.ts";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -16,8 +16,8 @@ import {
   type Fleet,
   type FleetRole,
 } from "./fleetSchema.ts";
-import { buildRoleBootstrapPrompt, formatBroadcastMessage } from "./fleetPrompt.ts";
-import { fleetRuntime, LaunchRejected, type FleetDeps, type FleetRuntime } from "./fleetRuntime.ts";
+import { formatBroadcastMessage } from "./fleetPrompt.ts";
+import { fleetRuntime, type FleetDeps, type FleetRuntime } from "./fleetRuntime.ts";
 import {
   migrateRegistry,
   newRecord,
@@ -46,6 +46,7 @@ const help = `Usage: ay fleet <command> [file] [-f <file|->]
   ps [file] [--json]
   send <role[,role...]> <message> [file] [--only] [--dry-run] [--json]
   send --all|--cwd <dir> <message> [file] [--dry-run] [--json]
+  lane [plan|status|wake|stop|release] --help
   down [file] [--role <role>] [--force] [--dry-run] [--json]
 
 Defaults to ./fleet.yaml, then ./.fleet.yaml. Shared working directories broadcast by default.
@@ -233,39 +234,6 @@ async function observe(views: Map<string, View>, runtime: FleetRuntime) {
 
 function location(view: View) {
   return (view.status !== "offline" && view.row) || view.spec;
-}
-
-async function startRole(
-  fleet: Fleet,
-  view: View,
-  task: string | undefined,
-  runtime: FleetRuntime,
-  state: FleetState,
-  stateFile: string,
-) {
-  const role = view.spec;
-  const reservation = newRecord(role, fleet.fleetPath);
-  if (!role.remoteSpec) reservation.agentId = randomBytes(6).toString("hex");
-  state.set(role.name, reservation);
-  await saveState(stateFile, state);
-  try {
-    const identity = await runtime.spawn(
-      role,
-      buildRoleBootstrapPrompt(fleet, role, task),
-      fleet.sharedCwdGroups.some((group) => group.roles.includes(role.name)),
-      reservation.agentId,
-    );
-    view.row = { ...reservation, ...identity };
-    view.status = "starting";
-    state.set(role.name, view.row);
-  } catch (error) {
-    if (error instanceof LaunchRejected) {
-      state.delete(role.name);
-      await saveState(stateFile, state);
-    }
-    throw error;
-  }
-  await saveState(stateFile, state);
 }
 
 async function execute(
@@ -487,8 +455,15 @@ async function execute(
         }
         add(name, dry ? "would-send" : ((await runtime.send(v.row!, result.message!)) ?? "sent"));
       } else if (command === "down") {
+        // Commit an intentional stop before signaling, even during backoff.
+        const lane = state.get(name)?.lane;
+        if (lane && !dry) {
+          lane.held = true;
+          delete lane.due;
+          await saveState(stateFile, state);
+        }
         if (v.status !== "live") {
-          if (!dry && v.status === "offline" && state.delete(name))
+          if (!dry && !lane && v.status === "offline" && state.delete(name))
             await saveState(stateFile, state);
           add(
             name,
@@ -519,14 +494,16 @@ async function execute(
           } else add(name, v.status === "live" ? "reused" : "starting");
           continue;
         }
+        if (previous?.lane)
+          throw new Error("Lane reservation exists. Use lane wake --resume or release it first");
         if (dry) {
           await runtime.preflight(r);
           add(name, "would-spawn");
           continue;
         }
-        await startRole(
+        await launchFleetRole(
           { ...fleet, sharedCwdGroups: groups },
-          v,
+          r,
           values.task,
           runtime,
           state,
@@ -545,6 +522,10 @@ function print(json: boolean | undefined, value: unknown, lines: string[]) {
   process.stdout.write((json ? JSON.stringify(value, null, 2) : lines.join("\n")) + "\n");
 }
 export async function runFleet(argv: string[], deps: FleetDeps, runtime = fleetRuntime(deps)) {
+  if (argv[0] === "lane") {
+    const { runFleetLane } = await import("./fleetLane.ts");
+    return runFleetLane(argv.slice(1), runtime);
+  }
   const cmd = parseCommand(argv);
   if (!cmd) {
     process.stdout.write(help);

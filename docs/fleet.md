@@ -12,6 +12,15 @@ ay fleet ps
 
 The other presets are `voice-3tier` and `research-fanout`. Initialization creates a file exclusively unless you pass `--force`. Commands look for `fleet.yaml`, then `.fleet.yaml`. Use a positional filename or `-f <file>` to select another file. Use `-f -` for standard input. Starting an agent from standard input saves the input as a private YAML copy alongside the registry, so its briefing can name a readable file. See [Remote credentials](#remote-credentials) for what the copy keeps.
 
+## Local supervision
+
+Run `ay fleet lane plan --json` to inspect local ownership without writing
+state. `ay fleet lane wake <role> --dry-run` previews a launch or reuse.
+`ay fleet lane stop <role>` requests a graceful stop and holds the role.
+The [optional native watcher](../modules/lane/README.md) adds `ay lane run`
+for selected roles on macOS. Use the same fleet file with both commands.
+Review the handover instructions before switching an existing supervisor.
+
 ## Example topology
 
 ```yaml
