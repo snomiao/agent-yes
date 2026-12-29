@@ -57,6 +57,35 @@ The large gains came from outside the renderer choice, and both clients got them
 So measure where the time goes before replacing a client. On Windows most of the
 typing delay was in the daemon, where no client could have removed it.
 
+## Binary output: not worth building
+
+The daemon sends terminal output as JSON in an event stream, and a room wraps
+that in JSON again before encrypting it. Measured 2026-12-29 on Windows:
+the same synthetic output replayed as JSON and as raw bytes, in visible Chrome
+with the console's own xterm.js and encryption code. Medians of four rounds in
+alternating order; every run ended on the same screen.
+
+|                                              | JSON (today) | Binary  |
+| -------------------------------------------- | ------------ | ------- |
+| Key to screen, local, p50                    | 2.7 ms       | 2.6 ms  |
+| Key to screen, WebRTC, p50                   | 1.7 ms       | 1.7 ms  |
+| Nonstop full-screen repaints, local          | 13.6 MB/s    | 25 MB/s |
+| Bulk scrolling, local                        | 33 MB/s      | 55 MB/s |
+| Bytes sent over WebRTC, full-screen repaints | 1.55x raw    | 1.0x    |
+| Bytes sent over WebRTC, bulk scrolling       | 1.22x raw    | 1.0x    |
+
+- **Typing does not change.** Per key, decoding the JSON takes the browser
+  0.01–0.02 ms and encoding it takes the daemon about 0.001 ms.
+- **Heavy output gets faster, but it is already fast enough.** A colorful
+  full-screen repaint is about 20 KB, and binary saves roughly 0.6 ms of the
+  16.7 ms a frame has at 60 fps.
+- **Slow remote links gain the most.** By calculation, not measurement, opening
+  an agent over 10 Mbps could be up to about 30 ms quicker.
+
+This used a replay server, not the daemon, and the WebRTC runs connected two
+windows on one machine. They show data size and browser work, not network speed.
+Look at this again if rooms feel slow on poor connections.
+
 ## Windows findings
 
 - **Opening a file can be expensive.** On the test machine an open by the
@@ -69,7 +98,7 @@ typing delay was in the daemon, where no client could have removed it.
 
 ## Not measured
 
-- Sending terminal output as binary frames instead of JSON in an event stream.
+- Binary output with the real daemon, or over a real network.
 - Typing through a room (WebRTC) rather than a daemon on the same machine.
 - The web console on Linux and on phones.
 - Japanese and Chinese input methods in the prototype.
