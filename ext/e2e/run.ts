@@ -820,6 +820,46 @@ check(
 }
 await np.close();
 
+// another program holds the hub's port: it isn't taken for a hub, and never gets the token
+{
+  const seen: { path: string; token: string | null }[] = [];
+  const foreign = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(req) {
+      seen.push({ path: new URL(req.url).pathname, token: req.headers.get("x-ay-ext-token") });
+      return Response.json({ error: "not yours" }, { status: 403 });
+    },
+  });
+  const visit = async (token: string) => {
+    const p = await ctx.newPage();
+    await p.goto("https://site.example/ext/");
+    await p.evaluate((gm) => localStorage.setItem("__gm", JSON.stringify(gm)), {
+      origin: `http://127.0.0.1:${foreign.port}`,
+      token,
+    });
+    await p.evaluate(hosted);
+    await p.waitForSelector("#ay-ext-hint:not([hidden])", { timeout: 8_000 }).catch(() => {});
+    const gm = await p.evaluate(() => JSON.parse(localStorage.getItem("__gm") || "{}"));
+    const pill = await p.locator("#ay-ext-status").textContent();
+    await p.close();
+    return { gm, pill };
+  };
+  const fresh = await visit("");
+  check(
+    "another program on the hub's port: a new browser uses the console instead",
+    fresh.gm.token === "bridge" && (fresh.pill ?? "").includes("no console tab yet"),
+    { token: fresh.gm.token, pill: fresh.pill },
+  );
+  await visit("a-real-hub-token");
+  check(
+    "it is asked only who it is, and never gets the hub token",
+    seen.length > 0 && seen.every((r) => r.path.endsWith("/version") && !r.token),
+    seen.map((r) => ({ path: r.path, token: !!r.token })),
+  );
+  foreign.stop(true);
+}
+
 // settings show the hub as a full base URL, not just the host
 if (!(await sh(".panel").isVisible())) await sh(".fab").click();
 await sh('[data-k="gear"]').click();

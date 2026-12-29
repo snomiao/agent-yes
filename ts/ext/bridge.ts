@@ -133,6 +133,17 @@ export class SeenIds {
   }
 }
 
+/**
+ * Is this the answer of an ay hub's `version` route? Any program can hold the hub's
+ * port, so this is asked (without the token) before a server gets the token or its
+ * errors are taken for the hub's. It tells programs apart; it doesn't authenticate.
+ */
+export function isHubVersion(status: number, data: unknown): boolean {
+  if (status !== 200 || !data || typeof data !== "object") return false;
+  const v = data as { pid?: unknown; mtime?: unknown };
+  return typeof v.pid === "number" && (v.mtime === null || typeof v.mtime === "number");
+}
+
 /** Origins the user let use the console's agents, with when they said so. */
 export type Consent = Record<string, number>;
 
