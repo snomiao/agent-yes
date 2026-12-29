@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -379,6 +379,16 @@ describe("classifying stdin and deciding the mode", () => {
     expect(plan({ interactive: false, graceMs: 700 })).toMatchObject({ graceMs: 700 });
     // off and raw win over a null stdin only when stdin is a pipe or file.
     expect(plan({ kind: "null", env: "off" })).toMatchObject({ mode: "legacy" });
+  });
+  it("a nested spawn has the text of a file from the start", async () => {
+    const file = fileURLToPath(new URL("../package.json", import.meta.url));
+    const plan = decideStdin({ ...base, kind: "file", nested: true });
+    if (plan.mode !== "message") throw new Error(plan.mode);
+    const source = new PipeSource(decodeStdin(createReadStream(file)));
+    const { reason, batch } = await collectFirstBatch(source, plan);
+    // A checkout on Windows has CRLF.
+    const text = readFileSync(file, "utf8").replaceAll("\r\n", "\n");
+    expect([reason, batch]).toEqual(["eof", text]);
   });
   it("parses AGENT_YES_STDIN", () => {
     expect(parseStdinEnv(undefined)).toBe("auto");

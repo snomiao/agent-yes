@@ -482,7 +482,11 @@ mod tests {
         assert_eq!(config.system_prompt, Some("--append-system-prompt".into()));
         assert!(config.system.is_none());
         assert!(config.bunx);
-        assert!(config.enter_exclude.is_empty());
+        // A question of the agent's own is left to the user.
+        assert!(config
+            .enter_exclude
+            .iter()
+            .any(|rx| rx.is_match("❯ 1. Yes, proceed\n  2. Later\n  3. Chat about this")));
         assert!(config.update_available.is_empty());
         assert!(config.install.single.is_none());
         assert!(config.install.bash.is_some());
@@ -520,7 +524,7 @@ mod tests {
         assert!(!config.fatal.is_empty());
         assert!(!config.update_available.is_empty());
         assert!(config.update_available[0].is_match("✨⬆️ Update available!"));
-        assert!(config.restore_args.is_empty());
+        assert_eq!(config.restore_args, vec!["resume", "--last"]);
         assert!(config.restart_without_continue.is_empty());
         assert!(config.exit_command.is_empty());
         assert_eq!(config.default_args, vec!["--search"]);

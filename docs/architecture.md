@@ -215,8 +215,9 @@ and lives in `ts/pipeInput.ts` (`rs/src/pipe_input.rs` in the Rust runtime):
 - **First batch.** A pure state machine (`FirstBatch`, injected time, no sleeps in
   its tests) collects whole lines before the agent is spawned: it ends at EOF,
   300 ms of quiet after a whole line, 2 s after the first byte, 16 KiB, or when
-  no byte arrived within the 1 s grace period (0 for a nested spawn, and when
-  neither stdout nor stderr is a terminal: nobody is watching). The text is
+  no byte arrived within the 1 s grace period (0 for the pipe of a nested spawn,
+  and when neither stdout nor stderr is a terminal: nobody is watching; a file
+  always ends, so it is waited for in any case). The text is
   decoded as UTF-8 (CRLF to LF), sanitised, escaped and composed into the
   command-line prompt as `<prompt>\n\n<ay-msg-…>…</ay-msg-…>`. The registry keeps
   the raw command-line prompt only.
