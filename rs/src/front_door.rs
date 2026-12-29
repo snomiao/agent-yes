@@ -263,7 +263,9 @@ pub enum ConfigVerdict {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StdoutKind {
     Terminal,
+    #[cfg_attr(not(any(unix, test)), expect(dead_code))]
     Fifo,
+    #[cfg_attr(not(any(unix, test)), expect(dead_code))]
     Socket,
     Other,
 }

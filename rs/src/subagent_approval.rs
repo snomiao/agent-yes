@@ -32,10 +32,12 @@ pub struct SubagentApproval {
 }
 
 impl SubagentApproval {
+    #[cfg(unix)]
     pub fn last_card(&self) -> Option<&str> {
         self.last_card.as_deref()
     }
 
+    #[cfg(unix)]
     pub fn restore_last_card(&mut self, card: Option<String>) {
         self.last_card = card;
     }

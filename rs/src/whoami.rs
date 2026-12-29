@@ -52,6 +52,7 @@ struct ProcRow {
 }
 
 /// Parse POSIX `ps -o etime=` (`[[dd-]hh:]mm:ss`) into seconds.
+#[cfg(any(unix, test))]
 fn parse_etime(s: &str) -> Option<u64> {
     let s = s.trim();
     if s.is_empty() {

@@ -1,7 +1,9 @@
+#[cfg(unix)]
+use agent_yes::hot_upgrade;
 use agent_yes::{
-    agent_permissions, build_info, cli_control, cli_read, config_loader, fifo, hot_upgrade,
-    identity, live_output, log_files, pid_store, reaper, running_lock, serve, stream,
-    supported_clis, usage, utils, vterm, whoami, workdir_sampler,
+    agent_permissions, build_info, cli_control, cli_read, config_loader, fifo, identity,
+    live_output, log_files, pid_store, reaper, running_lock, serve, stream, supported_clis, usage,
+    utils, vterm, whoami, workdir_sampler,
 };
 
 mod cli;

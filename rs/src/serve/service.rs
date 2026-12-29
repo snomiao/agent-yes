@@ -300,7 +300,9 @@ fn service_unit_env(
     exe: &str,
     path_env: Option<&std::ffi::OsStr>,
 ) -> Vec<(String, String)> {
-    let mut env = service_env(webrtc);
+    let env = service_env(webrtc);
+    #[cfg(unix)]
+    let mut env = env;
     #[cfg(unix)]
     if let Some(path) = build_service_path(exe, path_env) {
         env.push(("PATH".to_string(), path));

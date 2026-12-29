@@ -15,7 +15,9 @@ use crate::vterm::VTermProxy;
 use anyhow::Result;
 use crossterm::terminal;
 use std::io::Write;
+#[cfg(unix)]
 use std::sync::atomic::AtomicBool;
+#[cfg(unix)]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -469,6 +471,7 @@ pub struct AgentContext {
     spawner_pid: Option<u32>,
     parent_pid: Option<u32>,
     parent_agent_id: Option<String>,
+    #[cfg(unix)]
     fifo_keepalive_fd: Option<i32>,
     restored_quota_wait_until_ms: Option<i64>,
     /// Runtime first-line NDJSON auto-detector for every PTY-launched agent.
@@ -669,6 +672,7 @@ impl AgentContext {
             spawner_pid: None,
             parent_pid: None,
             parent_agent_id: None,
+            #[cfg(unix)]
             fifo_keepalive_fd: None,
             restored_quota_wait_until_ms: None,
             ndjson_sniffer: crate::stream::detect::NdjsonSniffer::new(),
@@ -712,6 +716,7 @@ impl AgentContext {
 
     /// Restore runtime state, identity, append-mode log writer, and rehydrated
     /// vterm screen from a [`crate::hot_upgrade::HandoffState`] after `execve()`.
+    #[cfg(unix)]
     pub async fn restore_from_handoff(&mut self, state: &crate::hot_upgrade::HandoffState) {
         self.agent_id = state.agent_id.clone();
         self.idle_hooks.set_agent_id(state.agent_id.clone());

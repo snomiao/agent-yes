@@ -27,6 +27,7 @@ use crate::cli_read::{
     ResolveError,
 };
 use crate::config_loader;
+#[cfg(unix)]
 use crate::fifo::fifo_path;
 use crate::own_env::own_env;
 use crate::pid_store::{is_process_alive, PidRecord, PidStore};
@@ -37,6 +38,7 @@ use crate::reaper::ReapEntry;
 // ---------------------------------------------------------------------------
 
 const KEY_PACE_MS: u64 = 40;
+#[cfg(unix)]
 const IPC_WRITE_TIMEOUT_MS: u64 = 10_000;
 const IPC_LOCK_ACQUIRE_BUDGET_MS: u64 = 12_000;
 const IPC_LOCK_STALE_MS: u64 = 30_000;
@@ -143,6 +145,7 @@ pub enum StdinReachability {
     Unknown,
 }
 
+#[cfg(unix)]
 fn default_fifo_path(pid: u32) -> PathBuf {
     fifo_path(pid).unwrap_or_else(|| global_dir().join("fifo").join(format!("{pid}.stdin")))
 }
@@ -3652,6 +3655,7 @@ fn try_native_stream_send(args: &[String]) -> Option<CliOutcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::log_files::ENV_LOCK;
 
     fn sv(items: &[&str]) -> Vec<String> {
