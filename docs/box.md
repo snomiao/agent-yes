@@ -209,6 +209,14 @@ container. So the pid index, logs, `ay ls / tail / status / send / notify`,
 auto-yes, idle timeouts and restarts work unchanged. The agent inside cannot
 reach the host, so `ay send` from inside a box to other agents does not work.
 
+After a run its log stays readable: the hand-back summary ends with
+`log  ay cat --all <pid>` (`ay tail` is for live agents; for an exited one it
+says so and points there). ay writes that log in the clone's `.agent-yes/`;
+when the clone is pruned (`--prune-on-exit`, `ay box gc`) the logs move to
+`~/.agent-yes/box/logs/<id>/` first and `ay cat --all <pid>` follows them.
+`ay result` has nothing for a box run: the agent cannot reach the host's ay
+to `ay result set` one, so read the log or the branch instead.
+
 ## Engine
 
 `ay box` uses the `docker` CLI you already have, in its **current context**

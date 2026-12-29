@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { VERB_USAGE, verbArgs } from "./cmd.ts";
-import { describeDrop, type BoxRecord } from "./fork.ts";
+import { describeDrop, indexedAgentPid, type BoxRecord } from "./fork.ts";
 import { pullBoxFlags, takeBoxFlags } from "./forkPlan.ts";
 import { ONE_SHOT_IDLE, oneShotPlan } from "./launch.ts";
 
@@ -141,5 +141,28 @@ describe("box verb flags", () => {
         fetched: { at: "", tip: "" },
       }),
     ).toBe("20261218-a1b2 (fork): your branch feat/x is kept, record");
+  });
+});
+
+describe("readable after the run", () => {
+  it("points an exited agent's lookup at its log", async () => {
+    const { exitedAgentHint } = await import("../subcommands.ts");
+    expect(exitedAgentHint("1111", [{ pid: 1111, cli: "claude" }])).toBe(
+      'no agent matched "1111" among live agents: pid 1111 (claude) has exited. Its log is still readable: ay cat --all 1111',
+    );
+    expect(
+      exitedAgentHint("alpha", [
+        { pid: 1111, cli: "claude" },
+        { pid: 2222, cli: "codex" },
+      ]),
+    ).toContain("(and 1 more; see `ay ls --all`)");
+  });
+});
+
+describe("the pid a hand-back summary names", () => {
+  it("is the shim under the TypeScript runner, the runner under Rust", () => {
+    expect(indexedAgentPid(new Set([1111, 2222]), 2222, 1111)).toBe(2222);
+    expect(indexedAgentPid(new Set([1111]), 2222, 1111)).toBe(1111);
+    expect(indexedAgentPid(new Set(), 2222, undefined)).toBeUndefined();
   });
 });

@@ -889,7 +889,13 @@ export async function handBack(
 }
 
 /** The end-of-run text: what came back and how to merge / apply / drop it. */
-export function handBackSummary(r: BoxRecord, h: HandBack, pruned: boolean): string {
+export function handBackSummary(
+  r: BoxRecord,
+  h: HandBack,
+  pruned: boolean,
+  /** The agent's pid in ay's index (`ay cat --all <pid>`). */
+  logPid: number | undefined = r.ownerPid,
+): string {
   const lines = [`ay box: run ${r.id} finished`];
   if (!h.ok) {
     lines.push(`  hand-back FAILED: ${h.error}`);
@@ -929,11 +935,82 @@ export function handBackSummary(r: BoxRecord, h: HandBack, pruned: boolean): str
   }
   if (r.clone)
     lines.push(pruned ? `  clone   removed (--prune-on-exit)` : `  clone   kept at ${r.clone}`);
+  if (logPid) lines.push(`  log     ay cat --all ${logPid}`);
   if (r.leftOut)
     lines.push(
       `  note    your uncommitted changes (${r.leftOut.staged} staged, ${r.leftOut.unstaged} unstaged, ${r.leftOut.untracked} untracked) were NOT in the box`,
     );
   return `${lines.join("\n")}\n`;
+}
+
+/**
+ * The pid ay's index knows this boxed agent by: the Rust runner records itself
+ * (the shim's parent), the TypeScript runner records the CLI it spawned (the
+ * shim). Pure — unit-tested.
+ */
+export function indexedAgentPid(
+  indexed: ReadonlySet<number>,
+  shimPid: number,
+  ownerPid: number | undefined,
+): number | undefined {
+  if (indexed.has(shimPid)) return shimPid;
+  return ownerPid;
+}
+
+/** Where a pruned run's ay session logs are kept: `<box state>/logs/<id>/`. */
+export const runLogsDir = (id: string) => path.join(boxStateDir(), "logs", id);
+
+type PidLog = { pid: number; log_file: string | null };
+
+/**
+ * Before a clone is removed, move the ay session logs inside it (the runner
+ * writes them to `<cwd>/.agent-yes/`, and a fork run's cwd is the clone) to
+ * `runLogsDir(id)`, and point the agents' records there, so `ay cat --all
+ * <pid>` still reads a pruned run. Returns how many agents' logs moved.
+ */
+export async function preserveRunLogs(
+  r: BoxRecord,
+  index?: {
+    read: () => Promise<PidLog[]>;
+    update: (pid: number, logFile: string) => Promise<void>;
+  },
+): Promise<number> {
+  if (!r.clone) return 0;
+  const idx = index ?? (await globalIndex());
+  const inside = (f: string) => f.startsWith(path.resolve(r.clone!) + path.sep);
+  const records = (await idx.read()).filter(
+    (x): x is { pid: number; log_file: string } => !!x.log_file && inside(path.resolve(x.log_file)),
+  );
+  if (!records.length) return 0;
+  const dest = runLogsDir(r.id);
+  mkdirSync(dest, { recursive: true, mode: 0o700 });
+  const moved = new Map<string, string>(); // source dir → its folder under dest
+  for (const rec of records) {
+    const src = path.dirname(path.resolve(rec.log_file));
+    let to = moved.get(src);
+    if (!to) {
+      to = path.join(dest, path.relative(r.clone, src).replace(/[/\\]+/g, "-") || "root");
+      if (existsSync(src)) {
+        try {
+          renameSync(src, to);
+        } catch {
+          cpSync(src, to, { recursive: true }); // another file system
+          rmSync(src, { recursive: true, force: true });
+        }
+      }
+      moved.set(src, to);
+    }
+    await idx.update(rec.pid, path.join(to, path.basename(rec.log_file)));
+  }
+  return records.length;
+}
+
+async function globalIndex() {
+  const { readGlobalPids, updateGlobalPidStatus } = await import("../globalPidIndex.ts");
+  return {
+    read: () => readGlobalPids(),
+    update: (pid: number, logFile: string) => updateGlobalPidStatus(pid, { log_file: logFile }),
+  };
 }
 
 /** Remove a run's clone (only ever the recorded path, only a real directory). */
@@ -1109,6 +1186,7 @@ export async function pruneClones(
       out.push(`kept ${r.clone}: changed since hand-back`);
       continue;
     }
+    await preserveRunLogs(r);
     removeClone(r);
     out.push(`clone ${r.clone}`);
   }

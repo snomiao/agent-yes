@@ -2018,6 +2018,19 @@ export function suggestAgents(
   return scored.slice(0, max).map((x) => x.r);
 }
 
+/** The error for a keyword that matches only exited agents. Pure — unit-tested. */
+export function exitedAgentHint(
+  keyword: string,
+  gone: readonly Pick<GlobalPidRecord, "pid" | "cli">[],
+): string {
+  const [first] = gone;
+  const more = gone.length > 1 ? ` (and ${gone.length - 1} more; see \`ay ls --all\`)` : "";
+  return (
+    `no agent matched "${keyword}" among live agents: pid ${first!.pid} (${first!.cli}) has exited${more}. ` +
+    `Its log is still readable: ay cat --all ${first!.pid}`
+  );
+}
+
 export async function resolveOne(
   keyword: string | undefined,
   opts: CommonOpts,
@@ -2034,6 +2047,12 @@ export async function resolveOne(
           `it is unknown or stale: an agent whose wrapper restarted gets a new id. ` +
           `Find the current one with \`ay ls\`; nothing was sent.`,
       );
+    }
+    // Live-only lookups (`ay tail`) miss an agent that has exited: name it and
+    // where its log is still readable, instead of only "no agent matched".
+    if (!opts.all) {
+      const gone = await listRecords(keyword, { ...opts, all: true, active: false });
+      if (gone.length) throw new Error(exitedAgentHint(keyword, gone));
     }
     const near = suggestAgents(await listRecords(undefined, opts), keyword);
     throw new Error(
