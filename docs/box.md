@@ -30,13 +30,14 @@ goes for `ay prune --worktrees`.
 ay box setup          # one-time, interactive (or: ay box setup --yes)
 ay box doctor         # verify engine, image, credentials, the mode, isolation
 ay box claude -- "fix the failing test"      # fork: result on branch ay/box/<id>
-ay box --timeout 5m claude -p "do todo.md"   # ay/box flags before the CLI name
+ay box claude -p "do todo.md"                # ends by itself when done, then hands back
 ay box --branch feat/parser codex            # work on (or continue) a named branch
+ay box codex --branch feat/parser            # same: box flags work on either side
 ay box --ro claude -p "explain the build"    # read-only, nothing comes back
 ay box --rw claude                           # edit the real folder (old behaviour)
 ay box ls             # runs and where their work went
 ay box apply <id>     # a run's changes onto your working copy, uncommitted
-ay box drop <id>      # discard a run (its ay/box branch, clone, record)
+ay box drop <id>      # discard a run (its ay/box branch, clone, record); asks first, --yes skips
 ay box config         # show prefs; `config set limits.memory 8g`, `config edit`
 ay box gc             # finish interrupted hand-backs, prune handed-back clones, leftovers
 ```
@@ -96,6 +97,25 @@ are never written; nothing reaches them until you merge or apply.
 2. Otherwise `~/.agent-yes/box/wt/<repo>-<hash>/<branch with / → ->` — never
    inside the repo.
 
+### Box flags
+
+`--fork`, `--rw`, `--ro`, `--branch <name>`, `--include-dirty`,
+`--include <path>`, `--skip-dirty-warning`, `--prune-on-exit` and `--keep` are
+ay's on **either side of the CLI name**: `ay box claude --branch feat/x -p "…"`
+is the same run as `ay box --branch feat/x claude -p "…"`. A literal `--` ends
+them: everything after it goes to the CLI untouched (`ay box claude -- --keep`
+gives claude the text `--keep`). None of these names is a claude or codex flag
+today; if a CLI ever gains one, ay still takes it and prints a one-line note.
+
+### One-shot runs
+
+A run with `-p`/`--prompt` (on either side of the CLI name), or one whose stdin
+is not a terminal, ends by itself once the agent is done: after 30 s idle with
+no working marker on screen ay types the CLI's exit command, waits for the run
+to hand its work back, and exits. Pick another idle time with `--timeout 2m`,
+or keep the session open with `--timeout 0`. `ay box codex exec "…"` exits on
+its own and is left alone. Interactive runs are unchanged.
+
 ### Branches
 
 - Without `--branch`: a new branch `ay/box/<yyyymmdd>-<rand4>` from HEAD.
@@ -130,6 +150,11 @@ ay box: run 20261218-a1b2 finished
   drop    ay box drop 20261218-a1b2
   clone   kept at /x/ws/acme/widget/tree/ay-box-20261218-a1b2
 ```
+
+`ay box drop <id>…` asks before it removes anything when it runs on a
+terminal; `--yes` (`-y`) skips the question, and without a terminal it does not
+ask. `drop`, `apply`, `ls` and `gc` reject flags they do not know instead of
+reading them as run names.
 
 `ay box apply <id> [path…]` applies all of a run's changes, or only the given
 paths, as uncommitted changes (3-way if a plain apply does not fit). For a

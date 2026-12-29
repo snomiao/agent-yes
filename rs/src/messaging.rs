@@ -98,6 +98,15 @@ pub async fn send_enter(ctx: &mut MessageContext, _wait_ms: u64) -> Result<()> {
     Ok(())
 }
 
+/// Type a line and press Enter ("\r": a "\n" leaves it typed but unsent in a
+/// TUI such as claude's). The short pause keeps the Enter from arriving inside
+/// the same paste as the text.
+pub async fn submit_text(ctx: &MessageContext, text: &str) -> Result<()> {
+    send_text(ctx, text).await?;
+    crate::utils::sleep_ms(100).await;
+    send_text(ctx, "\r").await
+}
+
 /// Send raw text (no Enter)
 pub async fn send_text(ctx: &MessageContext, text: &str) -> Result<()> {
     debug!("Sending text: {}", text);
@@ -198,6 +207,21 @@ mod tests {
         let ctx = MessageContext::new(writer, idle_waiter, stdin_ready, next_stdout);
         send_text(&ctx, "hello").await.unwrap();
         assert_eq!(*buf.lock().unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn test_submit_text_presses_enter_as_carriage_return() {
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let writer: Arc<Mutex<Box<dyn Write + Send>>> =
+            Arc::new(Mutex::new(Box::new(BufWriter(buf.clone()))));
+        let ctx = MessageContext::new(
+            writer,
+            IdleWaiter::new(),
+            ReadyManager::new(),
+            ReadyManager::new(),
+        );
+        submit_text(&ctx, "/exit").await.unwrap();
+        assert_eq!(*buf.lock().unwrap(), b"/exit\r");
     }
 
     #[tokio::test]
