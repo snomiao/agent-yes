@@ -757,6 +757,7 @@ const SUBCOMMANDS = new Set([
   "usage",
   "status",
   "whoami",
+  "on-idle",
   "result",
   "notify",
   "notifyd",
@@ -1238,6 +1239,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         return await (await import("./authCli.ts")).cmdAuth(rest);
       case "status":
         return await cmdStatus(rest);
+      case "on-idle":
+        return await (await import("./onIdle.ts")).cmdOnIdle(rest, computeSenderVia);
       case "whoami":
         return await cmdWhoami(rest);
       case "result":
@@ -1654,6 +1657,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `  ay notify watch --unread            get notified when sub-agents finish/stuck/crash (writes to inbox)\n` +
       `  ay my login|logout|auth              manage this machine's account token (ay my help)\n` +
       `  ay my webhooks <command>             manage account webhooks and durable agent routes\n` +
+      `  ay on-idle 3m "Check CI"            send yourself one message after work stops (no args lists hooks)\n` +
       `  ay whoami [--json]                  (inside an agent) your own registry identity + reply address\n` +
       `  ay result <keyword> [--wait]        pull an agent's structured result envelope\n` +
       `  ay result set '<json>'              (inside an agent) deposit your result envelope\n` +

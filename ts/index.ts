@@ -44,6 +44,8 @@ import { logger } from "./logger.ts";
 import { createFifoStream } from "./beta/fifo.ts";
 import { withIpcLock } from "./ipcLock.ts";
 import { listPending } from "./composerGuard.ts";
+import { IdleHooks, idleClients } from "./idleHooks.ts";
+import { listenIdle } from "./idleSocket.ts";
 import { PidStore } from "./pidStore.ts";
 import { StdinReplyTracker } from "./terminalReply.ts";
 import { TitlePublisher, TitleScanner } from "./titleScanner.ts";
@@ -813,9 +815,17 @@ export default async function agentYes({
   }
   shell.onData(onData);
 
+  let hooks: IdleHooks | undefined;
+  let maintaining = false;
+  const register = async (options: Parameters<typeof pidStore.registerProcess>[0]) => {
+    const registration = await pidStore.registerProcess(options);
+    if (registration.agentId && idleClients.has(cli) && process.platform !== "win32")
+      hooks = new IdleHooks(registration.agentId, cli);
+  };
+
   // Register process in pidStore (non-blocking - failures should not prevent agent from running)
   try {
-    await pidStore.registerProcess({
+    await register({
       pid: shell.pid,
       cli,
       args: registryCliArgs,
@@ -909,7 +919,14 @@ export default async function agentYes({
   let exiting: { shell: typeof shell; done: Promise<void> } | undefined;
   const pendingExitCode = Promise.withResolvers<number | null>();
 
+  if (hooks) {
+    void listenIdle(() => hooks)
+      .then((close) => pendingExitCode.promise.then(close))
+      .catch((error) => logger.warn(`[on-idle] listener unavailable: ${error}`));
+  }
   shell.onExit(async function onExit({ exitCode }) {
+    hooks = undefined;
+    maintaining = false;
     onData("", true); // Flush an incomplete final control sequence before a restart.
     const exitedPid = shell.pid; // Capture PID immediately before any shell reassignment
     // Reap the exited agent's process group. The PTY child is a session/group
@@ -1015,7 +1032,7 @@ export default async function agentYes({
       shell.onExit(onExit);
       // Register process in pidStore (non-blocking)
       try {
-        await pidStore.registerProcess({
+        await register({
           pid: shell.pid,
           cli,
           args: exactResume
@@ -1137,10 +1154,12 @@ export default async function agentYes({
       shellWrite = (data: string) => shell.write(data);
       // Register process in pidStore (non-blocking)
       try {
-        await pidStore.registerProcess({
+        await register({
           pid: shell.pid,
           cli,
           args: restoreArgs,
+          wrapperPid: process.pid,
+          parentPid,
           prompt: originalPrompt,
           cwd: workingDir,
         });
@@ -1464,6 +1483,104 @@ export default async function agentYes({
       );
     }
   });
+  // Use the same lock and keyboard/FIFO exclusion as piped messages. The
+  // composer and the specific registration are rechecked *inside* the lock.
+  let deliveringIdle = false;
+  let idleGuardUntil = 0;
+  let nextDeliveryCheck = 0;
+  function hookBusy() {
+    return (
+      isStillWorkingQ() ||
+      (cli === "opencode" &&
+        /esc\s+(?:again\s+)?(?:to\s+)?(?:cancel|interrupt|stop)/i.test(xtermProxy.visibleScreen()))
+    );
+  }
+  function canDeliverIdle() {
+    if (
+      exiting ||
+      !ctx.stdinReady.isReady ||
+      pipeTx ||
+      retryNextAt !== null ||
+      ctx.menuOnScreen.isReady ||
+      !autoResponseAllowed() ||
+      hookBusy() ||
+      Date.now() - lastLocalKeystrokeAt < 1500 ||
+      (exitOnIdle && ctx.idleWaiter.idleTimeMs() >= exitOnIdle)
+    )
+      return false;
+    const screen = xtermProxy.visibleScreen();
+    if (
+      /permission required|esc to dismiss/i.test(screen) ||
+      conf.scrolledUp?.some((rx) => rx.test(screen))
+    )
+      return false;
+    return xtermProxy.emptyComposer(cli);
+  }
+  async function checkHooks(current: IdleHooks) {
+    if (deliveringIdle) return;
+    const active = hookBusy() || performance.now() < idleGuardUntil;
+    if (!active) maintaining = false;
+    current.observe(active);
+    if (performance.now() < nextDeliveryCheck) return;
+    const hook = current.due();
+    if (!hook) return;
+    // Let an imminent exit win over maintenance.
+    if (
+      hook.name === "compact" &&
+      exitOnIdle &&
+      !idleAction &&
+      ctx.idleWaiter.idleTimeMs() + 60_000 >= exitOnIdle
+    )
+      return;
+    nextDeliveryCheck = performance.now() + 500;
+    if (!canDeliverIdle()) return;
+    const child = shell;
+    deliveringIdle = true;
+    let endTx = () => {};
+    try {
+      const maintenance = hook.name === "compact";
+      await pasteAndSubmit({
+        payload: !maintenance && cliConf.bracketedPaste ? frameAsPaste(hook.message) : hook.message,
+        signal: pumpStop.signal,
+        settleMs: maintenance ? 500 : 250,
+        lock: (fn) =>
+          withIpcLock(child.pid, fn, () => {
+            // A delayed action can wait for another heartbeat. Never write it
+            // unlocked between another sender's text and Enter.
+            throw new Error("Idle delivery needs an exclusive send lock");
+          }),
+        ready: async () =>
+          !(await listPending(child.pid)).length &&
+          hooks === current &&
+          child === shell &&
+          canDeliverIdle() &&
+          current.consume(hook),
+        begin: () => {
+          pipeTx = new Promise<void>((resolve) => {
+            endTx = resolve;
+          });
+        },
+        end: () => {
+          pipeTx = undefined;
+          endTx();
+        },
+        write: (data) => {
+          if (hooks !== current || child !== shell) return;
+          if (
+            data === "\r" &&
+            (hookBusy() || !autoResponseAllowed() || (ctx.menuOnScreen.isReady && !maintenance))
+          )
+            return;
+          maintaining = maintenance;
+          child.write(data);
+          if (!maintenance) ctx.idleWaiter.ping();
+          idleGuardUntil = performance.now() + 1000;
+        },
+      });
+    } finally {
+      deliveringIdle = false;
+    }
+  }
   const heartbeatInterval = setInterval(async () => {
     try {
       const rendered = removeControlCharacters(xtermProxy.tail(12));
@@ -1473,6 +1590,7 @@ export default async function agentYes({
       if (queueScreen.trim()) sendQueuedImmediately(queueScreen);
       if (conf.needsInput?.some((rx: RegExp) => rx.test(queueScreen))) ctx.menuOnScreen.ready();
       else ctx.menuOnScreen.unready();
+      if (hooks) await checkHooks(hooks);
 
       if (conf.scrolledUp?.length && scrollBottomLimitMs > 0) {
         // The full visible screen (matches the Rust runtime), not the 24-line tail.
@@ -1585,6 +1703,7 @@ export default async function agentYes({
   const parentPingLoop = startParentPingLoop({
     parentPid,
     selfWrapperPid: process.pid,
+    maintaining: () => maintaining,
     self: { cli, pid: shell.pid, cwd: workingDir, prompt: originalPrompt ?? null },
     patterns: { ready: conf.ready, working: conf.working, needsInput: conf.needsInput },
     // 48 lines: enough to carry a menu plus the question above it, matching what
@@ -1596,6 +1715,12 @@ export default async function agentYes({
     (async () => {
       while (true) {
         await ctx.idleWaiter.wait(exitOnIdle);
+        // A running /compact cannot extend the exit deadline or be interrupted
+        // by a timeout command in the middle of its own input.
+        if (maintaining || deliveringIdle) {
+          await sleep(100);
+          continue;
+        }
         await pidStore.updateStatus(shell.pid, "idle").catch(() => null);
         if (isStillWorkingQ()) {
           logger.warn(`[${cli}-yes] ${cli} is idle, but seems still working, not exiting yet`);
@@ -1831,6 +1956,10 @@ export default async function agentYes({
             },
             write: (data) => {
               ctx.nextStdout.unready();
+              if (data === "\r") {
+                maintaining = false;
+                hooks?.submitted();
+              }
               shell.write(data);
               ctx.idleWaiter.ping();
             },
@@ -1921,6 +2050,9 @@ export default async function agentYes({
                   // oxlint-disable-next-line no-control-regex -- intentional: strip ANSI/control chars
                   .replace(/[\x00-\x1f]|\x1b\[[0-9;]*[A-Za-z]|\[[A-Z]/g, "")
                   .trim();
+                if (cleanLine === "/clear" || cleanLine === "/new") {
+                  hooks?.request({ op: "cancel", name: "all" });
+                }
                 if (cleanLine === "/auto") {
                   out += "\x15"; // Ctrl+U to clear the /auto text from shell input
                   toggleAutoYes();
@@ -1982,6 +2114,10 @@ export default async function agentYes({
             await Promise.race([ctx.stdinReady.wait(), ctx.menuOnScreen.wait()]);
           // Hold keyboard/FIFO bytes while a piped paste + Enter is in flight.
           while (pipeTx) await pipeTx;
+          if (/[\r\n]$/.test(data)) {
+            maintaining = false;
+            hooks?.submitted();
+          }
           shell.write(data);
           // Forwarded user input counts as activity too (mirrors the Rust
           // runtime's ping on stdin forward) — the auto-retry idle gate below
@@ -1998,7 +2134,7 @@ export default async function agentYes({
       // Without this, periodic control-only chatter (e.g. cursor position
       // queries) would keep resetting the auto-retry idle clock and the
       // scheduled retry could defer indefinitely without ever firing.
-      if (removeControlCharacters(chunk).trim()) ctx.idleWaiter.ping();
+      if (!maintaining && removeControlCharacters(chunk).trim()) ctx.idleWaiter.ping();
       pidStore.updateStatus(shell.pid, "active").catch(() => null);
       ctx.nextStdout.ready();
     })

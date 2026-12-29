@@ -1,3 +1,4 @@
+import { classifyComposer, rowsFromXterm } from "./composerGuard.ts";
 import xterm from "@xterm/headless";
 const { Terminal } = xterm;
 import { logger } from "./logger.ts";
@@ -116,6 +117,21 @@ export class XtermProxy {
       lines.pop();
     }
     return lines.join("\n");
+  }
+
+  emptyComposer(cli: string) {
+    if (cli === "opencode") {
+      // OpenCode has no prompt glyph. Match the placeholder just above the
+      // footer, even when the rest of the viewport consists of blank rows.
+      const bottom = this.visibleScreen().split("\n").slice(-8).join("\n");
+      return (
+        /^\s*[┃│]?\s*Ask anything\b/m.test(bottom) &&
+        /tab\s+agents\s+ctrl\+p\s+commands/i.test(bottom)
+      );
+    }
+    return (
+      classifyComposer(rowsFromXterm(this.term, this.term.rows, "viewport"), cli).kind === "empty"
+    );
   }
 
   /** Resize the virtual terminal */
