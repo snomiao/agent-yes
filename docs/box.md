@@ -116,6 +116,19 @@ to hand its work back, and exits. Pick another idle time with `--timeout 2m`,
 or keep the session open with `--timeout 0`. `ay box codex exec "…"` exits on
 its own and is left alone. Interactive runs are unchanged.
 
+With stdout not a terminal (`ay box claude -p "…" > out.log`, a script, an
+agent's shell tool), ay starts the run in the background as it does for any
+`ay <cli>` and returns at once with its pid; `out.log` gets that notice. The
+run still ends, hands its branch back and writes its summary to its own log:
+follow it with `ay tail <pid>`, read it afterwards with `ay cat --all <pid>`,
+and `ay box ls` shows it as running until then. Add `--attach` to wait for it
+in the foreground instead, with the agent's output in `out.log`.
+
+If the box cannot start (the container engine does not answer, the image
+cannot be built, a login is missing), the run stops with
+`ay box: cannot start: …` and the reason, instead of being restarted as if
+the CLI had crashed.
+
 ### Branches
 
 - Without `--branch`: a new branch `ay/box/<yyyymmdd>-<rand4>` from HEAD.

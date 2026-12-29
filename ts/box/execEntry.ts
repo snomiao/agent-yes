@@ -24,6 +24,10 @@ if (!cli) {
 try {
   process.exit(await execBoxed(cli, args));
 } catch (e) {
-  process.stderr.write(`ay box: ${e instanceof Error ? e.message : String(e)}\n`);
+  // "cannot start:" is a fatal pattern of the boxed CLIs (rs/default.config.yaml):
+  // the runner then ends the run instead of restarting a box that cannot start.
+  // It must be read before the exit is seen, or the runner takes it for a crash.
+  process.stderr.write(`ay box: cannot start: ${e instanceof Error ? e.message : String(e)}\n`);
+  await new Promise((r) => setTimeout(r, 1500));
   process.exit(1);
 }

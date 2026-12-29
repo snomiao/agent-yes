@@ -404,6 +404,12 @@ if (config.useRust) {
         console.error("Failed to spawn agent: no pid.");
         process.exit(1);
       }
+      // A box run's owner is now the forked runner, not this launcher, which
+      // exits in a moment: `ay box ls` and gc must see the run as running.
+      if (process.env.AY_BOX_RUN) {
+        const { updateRecord } = await import("./box/fork.ts");
+        updateRecord(process.env.AY_BOX_RUN, (r) => (r.ownerPid = forkedPid));
+      }
       // Race a fast startup failure against registration becoming visible in the
       // global pid registry — the actual contract `ay tail`/`ay send` need — so we
       // never print a success tutorial for a pid that's dead OR still unaddressable.

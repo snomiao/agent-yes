@@ -166,3 +166,19 @@ describe("the pid a hand-back summary names", () => {
     expect(indexedAgentPid(new Set(), 2222, undefined)).toBeUndefined();
   });
 });
+
+describe("a box that cannot start", () => {
+  it("is fatal for the boxed CLIs, so the runner does not restart it", async () => {
+    const { loadSharedCliDefaults } = await import("../configShared.ts");
+    const clis = await loadSharedCliDefaults(import.meta.url);
+    const out =
+      "2026-12-18 info starting\nay box: cannot start: container engine not usable: docker info failed\n";
+    for (const cli of ["claude", "codex"]) {
+      expect(clis[cli]!.fatal!.some((re) => re.test(out))).toBe(true);
+      // Ordinary box notes are not fatal.
+      expect(
+        clis[cli]!.fatal!.some((re) => re.test("ay box: fork — the agent works in a clone\n")),
+      ).toBe(false);
+    }
+  });
+});
