@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, rm, writeFile } from "fs/promises";
+import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
 import { cmdHist, renderRecord, snippet } from "./hist.ts";
-import { encodeProjectSlug, type HistRecord } from "./histStore.ts";
+import {
+  createHistFollower,
+  encodeProjectSlug,
+  readLinesBackward,
+  type HistRecord,
+} from "./histStore.ts";
 
 let testHome: string;
 
@@ -97,6 +102,13 @@ describe("renderRecord", () => {
     expect(out).not.toContain("ff1f38ee-78aa");
   });
 
+  it("distinguishes Codex sessions by ID instead of showing the common filename prefix", () => {
+    const sessionId = "rollout-2026-01-02T03-04-05-aaaa1111-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const out = renderRecord({ ...rec, source: "codex", sessionId }, { color: false, max: 0 });
+    expect(out).toContain("aaaa1111");
+    expect(out).not.toContain("rollout-");
+  });
+
   it("survives a missing timestamp", () => {
     expect(renderRecord({ ...rec, ts: null }, { color: false, max: 0 })).toContain("??:??");
   });
@@ -110,6 +122,118 @@ describe("renderRecord", () => {
     expect(today).not.toMatch(/\d{2}-\d{2} \d{2}:\d{2}/);
     const old = renderRecord({ ...rec, ts: "2020-01-02T03:04:05.000Z" }, { color: false, max: 0 });
     expect(old).toMatch(/\d{2}-\d{2} \d{2}:\d{2}/);
+  });
+});
+
+describe("following transcripts", () => {
+  const cwd = "/repo/alpha";
+  const ts = "2026-01-01T00:00:00Z";
+  const line = (record: object) => JSON.stringify({ timestamp: ts, ...record }) + "\n";
+  const meta = (dir = cwd) => line({ type: "session_meta", payload: { cwd: dir } });
+  const agent = (text: string) =>
+    line({
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: { type: "AgentMessage", content: [{ type: "Text", text }] },
+      },
+    });
+  const claude = (text: string, isSidechain = false) =>
+    line({ type: "user", isSidechain, message: { role: "user", content: text } });
+  async function transcript(name: string, body: string) {
+    const file = path.join(testHome, name);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return file;
+  }
+
+  it("prints an initial page, then every newly terminated line once across chunk boundaries", async () => {
+    const prefix = meta() + agent("old") + agent("initial");
+    const partial = agent("🦊".repeat(100));
+    const file = await transcript(".codex/sessions/rollout-a.jsonl", prefix + partial.trimEnd());
+    const poll = createHistFollower({ home: testHome, cwd, limit: 1, chunkSize: 17 });
+    expect((await poll()).map((r) => r.text)).toEqual(["initial"]);
+    expect(await poll()).toEqual([]);
+    await appendFile(file, "\n" + agent("same") + agent("same"));
+    const turns = await poll();
+    expect(turns.map((r) => r.text)).toEqual(["🦊".repeat(100), "same", "same"]);
+    expect(turns.map((r) => r.offset)).toEqual([
+      Buffer.byteLength(prefix),
+      Buffer.byteLength(prefix + partial),
+      Buffer.byteLength(prefix + partial + agent("same")),
+    ]);
+    expect(await poll()).toEqual([]);
+  });
+
+  it("starts empty, discovers sessions and keeps source, project and role filters", async () => {
+    const poll = createHistFollower({
+      home: testHome,
+      cwd,
+      limit: 6,
+      role: "assistant",
+      sources: ["codex"],
+    });
+    expect(await poll()).toEqual([]);
+    await transcript(".codex/sessions/rollout-other.jsonl", meta("/repo/other") + agent("other"));
+    const file = await transcript(
+      ".codex/sessions/2026/01/01/rollout-b.jsonl",
+      meta().slice(0, 15),
+    );
+    expect(await poll()).toEqual([]);
+    const user = line({ type: "event_msg", payload: { type: "user_message", message: "hello" } });
+    const raw = line({
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "new" }],
+      },
+    });
+    await appendFile(file, meta().slice(15) + user + raw + agent("new"));
+    await transcript(
+      ".claude/projects/-repo-alpha/c.jsonl",
+      line({ type: "assistant", message: { role: "assistant", content: "other source" } }),
+    );
+    expect((await poll()).map((r) => r.text)).toEqual(["new"]);
+    expect(await poll()).toEqual([]);
+  });
+
+  it("tracks sessions beyond the page cap without replay and notices replacements and truncation", async () => {
+    const file = await transcript(".claude/projects/-repo-alpha/a.jsonl", claude("past"));
+    const poll = createHistFollower({ home: testHome, limit: 6, maxFiles: 0 });
+    expect(await poll()).toEqual([]);
+    await appendFile(file, claude("resumed") + claude("side", true));
+    await transcript(".codex/sessions/rollout-a.jsonl", agent("new project"));
+    expect((await poll()).map((r) => r.text)).toEqual(["resumed", "new project"]);
+    await writeFile(file, claude("short"));
+    expect((await poll()).map((r) => r.text)).toEqual(["short"]);
+    await rename(file, file + ".old");
+    await writeFile(file, claude("replacement"));
+    expect((await poll()).map((r) => r.text)).toEqual(["replacement"]);
+    await rm(file);
+    expect(await poll()).toEqual([]);
+  });
+
+  it("can start at EOF and include sidechain turns emitted later", async () => {
+    const file = await transcript(".claude/projects/-repo-alpha/a.jsonl", claude("before"));
+    const poll = createHistFollower({ home: testHome, cwd, limit: 0, includeSidechains: true });
+    expect(await poll()).toEqual([]);
+    await appendFile(file, claude("after", true));
+    expect((await poll()).map((r) => r.text)).toEqual(["after"]);
+  });
+
+  it("bounds a snapshot by byte position and skips oversized lines without losing neighbors", async () => {
+    const contents = "first\n" + "a".repeat(30) + "\nlast\n";
+    const file = await transcript("bounded.jsonl", contents + "later\n");
+    const lines = [];
+    for await (const row of readLinesBackward(file, {
+      end: contents.length,
+      chunkSize: 3,
+      maxRecordBytes: 5,
+    })) {
+      lines.push(row.text);
+    }
+    expect(lines).toEqual(["last", "first"]);
   });
 });
 
@@ -159,6 +283,37 @@ describe("cmdHist", () => {
     } finally {
       cap.restore();
     }
+  });
+
+  it("rejects paging backwards while following", async () => {
+    const cap = capture();
+    try {
+      expect(await cmdHist(["--follow", "--before", "2026-01-01"])).toBe(2);
+      expect(cap.err.join("")).toContain("--before");
+    } finally {
+      cap.restore();
+    }
+  });
+
+  it("follows as JSONL until interrupted and removes signal handlers", async () => {
+    await writeClaudeFixture(process.cwd());
+    const cap = capture();
+    const before = process.listeners("SIGINT");
+    const run = cmdHist(["-f", "--cwd", ".", "--json", "-n", "1"]);
+    try {
+      await vi.waitFor(() => expect(cap.out).toHaveLength(1));
+      expect(JSON.parse(cap.out[0]!)).toMatchObject({
+        role: "assistant",
+        text: "done, tests pass",
+      });
+      expect(cap.err).toEqual([]);
+    } finally {
+      const handler = process.listeners("SIGINT").find((fn) => !before.includes(fn));
+      handler?.("SIGINT");
+      cap.restore();
+    }
+    expect(await run).toBe(0);
+    expect(process.listeners("SIGINT")).toEqual(before);
   });
 
   it("exits 1 without the --all hint when already unscoped", async () => {

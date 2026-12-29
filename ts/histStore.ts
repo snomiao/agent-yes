@@ -38,6 +38,8 @@ export interface TranscriptFile {
   sessionId: string;
   mtimeMs: number;
   size: number;
+  /** Identifies a replacement at the same path while following. */
+  identity?: string;
   /**
    * Working directory the session ran in, when known without reading the file.
    * Claude encodes it in the parent directory name; Codex only stores it inside
@@ -104,76 +106,61 @@ export interface DiscoverOpts {
   sources?: readonly HistSource[];
 }
 
-/**
- * Locate transcripts, newest first. Only stats files — never opens them — so
- * this stays cheap even with thousands of sessions on disk.
- */
+/** Locate transcripts, newest first. Only a scoped Codex query reads headers. */
 export async function discoverTranscripts(opts: DiscoverOpts = {}): Promise<TranscriptFile[]> {
+  return (await scanTranscripts(opts)).files;
+}
+
+async function scanTranscripts(opts: DiscoverOpts, previous?: Map<string, TranscriptFile>) {
   const home = opts.home ?? homedir();
   const sources = opts.sources ?? (["claude", "codex"] as const);
-  const found: TranscriptFile[] = [];
+  const files: TranscriptFile[] = [];
+  // Keep the stat for every path, even sessions outside the current project.
+  // An idle follower need not reopen every Codex rollout to check its cwd.
+  const byPath = new Map<string, TranscriptFile>();
+  async function add(file: string, source: HistSource) {
+    const st = await stat(file).catch(() => null);
+    if (!st?.isFile() || st.size === 0) return;
+    const f: TranscriptFile = {
+      path: file,
+      source,
+      sessionId: path.basename(file, ".jsonl"),
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      identity: `${st.dev}:${st.ino}`,
+    };
+    byPath.set(file, f);
+    if (source === "codex" && opts.cwd) {
+      const old = previous?.get(file);
+      f.cwd =
+        old && old.identity === f.identity && old.size === f.size && old.mtimeMs === f.mtimeMs
+          ? old.cwd
+          : await readCodexCwd(file);
+      if (f.cwd !== opts.cwd) return;
+    }
+    files.push(f);
+  }
 
   if (sources.includes("claude")) {
     const root = claudeProjectsDir(home);
     const wanted = opts.cwd ? encodeProjectSlug(opts.cwd) : null;
-    let projects: string[] = [];
-    try {
-      projects = (await readdir(root, { withFileTypes: true }))
-        .filter((e) => e.isDirectory())
-        .map((e) => e.name);
-    } catch {
-      projects = [];
-    }
-    for (const slug of projects) {
-      if (wanted && slug !== wanted) continue;
-      for (const file of await listJsonlDeep(path.join(root, slug))) {
-        const st = await stat(file).catch(() => null);
-        if (!st?.isFile() || st.size === 0) continue;
-        found.push({
-          path: file,
-          source: "claude",
-          sessionId: path.basename(file, ".jsonl"),
-          mtimeMs: st.mtimeMs,
-          size: st.size,
-        });
+    const projects = await readdir(root, { withFileTypes: true }).catch(() => []);
+    for (const project of projects) {
+      if (!project.isDirectory() || (wanted && project.name !== wanted)) continue;
+      for (const file of await listJsonlDeep(path.join(root, project.name))) {
+        await add(file, "claude");
       }
     }
   }
 
   if (sources.includes("codex")) {
     for (const file of await listJsonlDeep(codexSessionsDir(home))) {
-      if (!path.basename(file).startsWith("rollout-")) continue; // skip history.jsonl
-      const st = await stat(file).catch(() => null);
-      if (!st?.isFile() || st.size === 0) continue;
-      found.push({
-        path: file,
-        source: "codex",
-        sessionId: path.basename(file, ".jsonl"),
-        mtimeMs: st.mtimeMs,
-        size: st.size,
-      });
+      if (path.basename(file).startsWith("rollout-")) await add(file, "codex");
     }
   }
 
-  found.sort((a, b) => b.mtimeMs - a.mtimeMs);
-
-  if (opts.cwd && sources.includes("codex")) {
-    // Codex hides cwd inside the file, so it can only be filtered by peeking at
-    // the head record. Done after sorting and only for Codex files, so the
-    // common `--cwd` case reads at most a few KB per candidate session.
-    const kept: TranscriptFile[] = [];
-    for (const f of found) {
-      if (f.source !== "codex") {
-        kept.push(f);
-        continue;
-      }
-      const cwd = await readCodexCwd(f.path);
-      if (cwd === opts.cwd) kept.push({ ...f, cwd });
-    }
-    return kept;
-  }
-
-  return found;
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return { files, byPath };
 }
 
 /** Read the leading `session_meta` record of a Codex rollout to learn its cwd. */
@@ -199,6 +186,9 @@ export async function readCodexCwd(file: string): Promise<string | undefined> {
 export interface BackwardOpts {
   chunkSize?: number;
   maxRecordBytes?: number;
+  /** Only emit lines whose terminating newline is in [since, end). */
+  since?: number;
+  end?: number;
 }
 
 /**
@@ -219,57 +209,41 @@ export async function* readLinesBackward(
 
   const fh = await open(file, "r");
   try {
-    const st = await fh.stat();
-    let pos = st.size;
-    if (pos === 0) return;
-
-    // `pending` holds bytes to the LEFT of everything already yielded, whose
-    // owning line has not been closed by a newline yet. `base` is its offset.
-    let pending = Buffer.alloc(0);
-    let base = pos;
-    let first = true;
-
+    let pos = opts.end ?? (await fh.stat()).size;
+    let lineEnd: number | undefined;
+    let parts: Buffer[] = [];
     while (pos > 0) {
       const len = Math.min(chunkSize, pos);
       pos -= len;
       const buf = Buffer.alloc(len);
-      await fh.read(buf, 0, len, pos);
+      const { bytesRead } = await fh.read(buf, 0, len, pos);
+      if (bytesRead !== len) return; // truncated during the scan
 
-      const combined = pending.length ? Buffer.concat([buf, pending]) : buf;
-      base = pos;
-
-      let end = combined.length;
-      if (first) {
-        first = false;
-        // Drop anything after the final newline: either the empty string from a
-        // well-formed trailing "\n", or a half-written record.
-        const last = combined.lastIndexOf(NEWLINE);
-        end = last === -1 ? 0 : last;
-      }
-
+      let end = len;
       while (end > 0) {
-        const nl = combined.lastIndexOf(NEWLINE, end - 1);
-        if (nl === -1) break; // line starts before this chunk — carry it over
-        const text = combined.subarray(nl + 1, end).toString("utf8");
-        if (text.trim()) yield { offset: base + nl + 1, text };
+        const nl = buf.lastIndexOf(NEWLINE, end - 1);
+        const offset = pos + nl + 1;
+        // Skip the unfinished tail even if it spans many chunks. Join the
+        // fragments only once, before decoding UTF-8 at a complete boundary.
+        if (lineEnd !== undefined && lineEnd - offset <= maxRecordBytes) {
+          const part = buf.subarray(nl + 1, end);
+          if (nl === -1 && pos > 0) {
+            parts.push(part);
+          } else {
+            const bytes = parts.length ? Buffer.concat([...parts, part].reverse()) : part;
+            const text = bytes.toString("utf8");
+            if (text.trim()) yield { offset, text };
+          }
+        }
+        if (nl === -1) break;
+        // A record can start before the previous EOF and finish after it.
+        // Its newline, not its first byte or timestamp, decides when to emit.
+        lineEnd = pos + nl;
+        if (lineEnd < (opts.since ?? 0)) return;
+        parts = [];
         end = nl;
       }
-
-      pending = combined.subarray(0, end);
-      if (pending.length > maxRecordBytes) {
-        // A single record larger than the cap means a corrupt or pathological
-        // transcript (the largest legitimate record seen in practice is ~1.3MB).
-        // Drop the partial buffer and resync at this chunk edge rather than
-        // buffering without bound — losing one unreadable record is preferable
-        // to holding the whole file in memory.
-        pending = Buffer.alloc(0);
-      }
     }
-
-    // Whatever remains starts at byte 0 — the file's first line, unterminated
-    // on its left by definition.
-    const head = pending.toString("utf8");
-    if (head.trim()) yield { offset: 0, text: head };
   } finally {
     await fh.close();
   }
@@ -334,19 +308,33 @@ export function projectRecord(
     return { ts: typeof rec.timestamp === "string" ? rec.timestamp : null, role, text };
   }
 
-  // Codex writes each turn twice: as a raw `response_item` and as a rendered
-  // `event_msg`. The event stream is the clean one, so we read only that and
-  // avoid emitting every turn twice.
+  // Read only rendered events. Raw response_items duplicate the messages
+  // and can also contain injected context that the user never typed.
   if (rec.type !== "event_msg") return null;
-  const kind = rec.payload?.type;
-  if (kind !== "user_message" && kind !== "agent_message") return null;
-  const text = typeof rec.payload?.message === "string" ? rec.payload.message.trim() : "";
+  const event = rec.payload;
+  let role: HistRecord["role"];
+  let text: string;
+  if (event?.type === "item_completed") {
+    const item = event.item;
+    if (item?.type !== "UserMessage" && item?.type !== "AgentMessage") return null;
+    if (!Array.isArray(item.content)) return null;
+    role = item.type === "UserMessage" ? "user" : "assistant";
+    // User input uses `text`, while agent output uses `Text`.
+    text = item.content
+      .filter(
+        (part: { type?: string; text?: unknown }) =>
+          (part?.type === "text" || part?.type === "Text") && typeof part.text === "string",
+      )
+      .map((part: { text: string }) => part.text)
+      .join("\n")
+      .trim();
+  } else {
+    if (event?.type !== "user_message" && event?.type !== "agent_message") return null;
+    role = event.type === "user_message" ? "user" : "assistant";
+    text = typeof event.message === "string" ? event.message.trim() : "";
+  }
   if (!text) return null;
-  return {
-    ts: typeof rec.timestamp === "string" ? rec.timestamp : null,
-    role: kind === "user_message" ? "user" : "assistant",
-    text,
-  };
+  return { ts: typeof rec.timestamp === "string" ? rec.timestamp : null, role, text };
 }
 
 /**
@@ -458,7 +446,21 @@ export interface HistQuery extends TailOpts {
  * chronological page — "what have my agents been saying", across sessions.
  */
 export async function histPage(q: HistQuery): Promise<HistPage> {
-  const files = await discoverTranscripts({ home: q.home, cwd: q.cwd, sources: q.sources });
+  return pageFromFiles(q, await discoverTranscripts(q));
+}
+
+/** Bound the read to the same EOF we will use as the next poll's starting point. */
+async function readSnapshot(file: TranscriptFile, opts: TailOpts) {
+  try {
+    return await tailTranscript(file, { ...opts, end: file.size });
+  } catch (error) {
+    // A CLI can remove or rotate a session between discovery and open.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+async function pageFromFiles(q: HistQuery, files: TranscriptFile[]): Promise<HistPage> {
   const considered = files.slice(0, q.maxFiles ?? 40);
 
   // Over-read by one per transcript. Without it, a page filled entirely by a
@@ -469,7 +471,7 @@ export async function histPage(q: HistQuery): Promise<HistPage> {
   // hand; only the former can page without losing timestamp ties.
   const cursor = q.cursor ?? (q.before ? decodeCursor(q.before) : null);
   const tails = await Promise.all(
-    considered.map((f) => tailTranscript(f, { ...q, limit: perFile, cursor: cursor ?? undefined })),
+    considered.map((f) => readSnapshot(f, { ...q, limit: perFile, cursor: cursor ?? undefined })),
   );
   const merged = tails.flat();
 
@@ -485,5 +487,35 @@ export async function histPage(q: HistQuery): Promise<HistPage> {
     records,
     cursor: more && oldest ? encodeCursor(oldest) : null,
     scanned: considered.length,
+  };
+}
+
+/**
+ * Poll serially. The first call establishes a position for every transcript,
+ * including those outside the initial page. Each later call returns all newly
+ * completed turns, even for a resumed old session or a newly created project.
+ */
+export function createHistFollower(q: HistQuery) {
+  let previous: Map<string, TranscriptFile> | undefined;
+  return async (): Promise<HistRecord[]> => {
+    const { files, byPath } = await scanTranscripts(q, previous);
+    if (!previous) {
+      previous = byPath;
+      return q.limit === 0 ? [] : (await pageFromFiles(q, files)).records;
+    }
+
+    const records: HistRecord[] = [];
+    for (const file of files) {
+      const old = previous.get(file.path);
+      const since =
+        old && old.identity === file.identity && old.cwd === file.cwd && old.size <= file.size
+          ? old.size
+          : 0;
+      if (since === file.size) continue;
+      const turns = await readSnapshot(file, { ...q, since, limit: Infinity });
+      for (const turn of turns) records.push(turn);
+    }
+    previous = byPath;
+    return records.sort(compareRecords);
   };
 }

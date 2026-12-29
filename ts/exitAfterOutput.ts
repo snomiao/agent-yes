@@ -44,3 +44,42 @@ export async function exitAfterOutput(code: number): Promise<never> {
   }
   process.exit(code);
 }
+
+/**
+ * Exit cleanly when stdout's downstream closes (EPIPE). Node ignores SIGPIPE and
+ * surfaces a broken pipe as a stream 'error'; with no listener it throws, and in
+ * follow mode the watch loop would otherwise hang. Idempotent — one listener for
+ * the life of the process, tagged on stdout so repeated calls (and module
+ * reloads in tests) don't pile up listeners.
+ */
+export function ensureEpipeExit(): void {
+  const TAG = "__ayEpipeExit";
+  if ((process.stdout as unknown as Record<string, boolean>)[TAG]) return;
+  (process.stdout as unknown as Record<string, boolean>)[TAG] = true;
+  process.stdout.on("error", (e: NodeJS.ErrnoException) => {
+    if (e?.code === "EPIPE") process.exit(0);
+  });
+}
+
+/**
+ * Install signal handlers for a streaming follower so it terminates promptly
+ * under automation, not just on an interactive Ctrl-C. SIGINT/SIGTERM/SIGHUP all
+ * run `stop` (so `timeout … ay tail -f` and `kill` both work); a closed stdout
+ * (EPIPE) exits cleanly via ensureEpipeExit. Returns a disposer that removes the
+ * signal listeners.
+ */
+export function installStreamSignals(stop: () => void): () => void {
+  ensureEpipeExit();
+  const onSig = () => {
+    stopOutput();
+    stop();
+  };
+  process.on("SIGINT", onSig);
+  process.on("SIGTERM", onSig);
+  process.on("SIGHUP", onSig);
+  return () => {
+    process.off("SIGINT", onSig);
+    process.off("SIGTERM", onSig);
+    process.off("SIGHUP", onSig);
+  };
+}

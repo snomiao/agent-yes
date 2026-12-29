@@ -7,8 +7,12 @@
  * still works for sessions that already exited.
  */
 
+import { once } from "node:events";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import yargs from "yargs";
-import { histPage, type HistRecord, type HistSource } from "./histStore.ts";
+import { installStreamSignals } from "./exitAfterOutput.ts";
+import { createHistFollower, histPage, type HistQuery, type HistRecord } from "./histStore.ts";
 
 const DEFAULT_LIMIT = 6;
 const DEFAULT_SNIPPET = 600;
@@ -55,22 +59,56 @@ export function renderRecord(r: HistRecord, opts: { color: boolean; max: number 
     .split("\n")
     .map((l) => `  ${l}`)
     .join("\n");
-  const head = `${tint}${who}${off} ${dim}${shortTime(r.ts)} ${r.sessionId.slice(0, 8)}${off}`;
+  // Every Codex filename starts with "rollout-". Show the ID after its
+  // timestamp so simultaneous sessions can be distinguished in a terminal.
+  const id =
+    r.source === "codex"
+      ? r.sessionId.replace(/^rollout-(?:\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-)?/, "")
+      : r.sessionId;
+  const head = `${tint}${who}${off} ${dim}${shortTime(r.ts)} ${id.slice(0, 8)}${off}`;
   return `${head}\n${body}\n`;
+}
+
+async function follow(query: HistQuery, format: (r: HistRecord) => string): Promise<number> {
+  const poll = createHistFollower(query);
+  const controller = new AbortController();
+  const { signal } = controller;
+  const dispose = installStreamSignals(() => controller.abort());
+  try {
+    while (!signal.aborted) {
+      for (const record of await poll()) {
+        if (signal.aborted) break;
+        if (process.stdout.write(format(record)) === false) {
+          await once(process.stdout, "drain", { signal });
+        }
+      }
+      await sleep(1000, undefined, { signal });
+    }
+  } catch (error) {
+    if (!signal.aborted || (error as Error).name !== "AbortError") throw error;
+  } finally {
+    dispose();
+  }
+  return 0;
 }
 
 export async function cmdHist(rest: string[]): Promise<number> {
   const y = yargs(rest)
     .usage(
       "Usage: ay hist [options]\n\n" +
-        "Tail past coding-agent conversations (Claude Code, Codex) from this machine.\n" +
+        "Read Claude Code and Codex transcripts, including sessions started outside ay.\n" +
         "Defaults to sessions for the current directory, newest last.\n\n" +
         "Pagination: rerun with --before <cursor> using the cursor printed at the end.",
     )
     .option("n", {
       type: "number",
       default: DEFAULT_LIMIT,
-      description: `Number of turns (default ${DEFAULT_LIMIT}; 0 = no cap)`,
+      description: "Initial turns (0 shows all on the page, or only new turns with -f)",
+    })
+    .option("follow", {
+      alias: "f",
+      type: "boolean",
+      description: "Keep reading new turns from existing and new sessions",
     })
     .option("all", {
       type: "boolean",
@@ -106,23 +144,31 @@ export async function cmdHist(rest: string[]): Promise<number> {
 
   const argv = await y.parse();
 
-  const cwd = argv.all ? undefined : ((argv.cwd as string | undefined) ?? process.cwd());
-  const page = await histPage({
-    cwd,
-    limit: Number(argv.n),
-    before: argv.before as string | undefined,
-    role: argv.role as "user" | "assistant" | undefined,
-    sources: argv.source ? ([argv.source] as HistSource[]) : undefined,
-    includeTools: Boolean(argv.tools),
-    includeSidechains: Boolean(argv.sidechains),
-  });
-
-  if (argv.json) {
-    for (const r of page.records) process.stdout.write(JSON.stringify(r) + "\n");
-    return page.records.length ? 0 : 1;
+  if (argv.follow && argv.before !== undefined) {
+    process.stderr.write("ay hist: --before is for paging and cannot be used with --follow\n");
+    return 2;
   }
+  const dir = argv.cwd || process.cwd();
+  const cwd = argv.all ? undefined : path.isAbsolute(dir) ? dir : path.resolve(dir);
+  const query: HistQuery = {
+    cwd,
+    limit: argv.n,
+    before: argv.before,
+    role: argv.role,
+    sources: argv.source ? [argv.source] : undefined,
+    includeTools: argv.tools,
+    includeSidechains: argv.sidechains,
+  };
 
+  const color = process.stdout.isTTY === true;
+  const max = argv.full ? 0 : DEFAULT_SNIPPET;
+  const format = (r: HistRecord) =>
+    argv.json ? JSON.stringify(r) + "\n" : renderRecord(r, { color, max }) + "\n";
+  if (argv.follow) return follow(query, format);
+
+  const page = await histPage(query);
   if (!page.records.length) {
+    if (argv.json) return 1;
     const where = cwd ? `for ${cwd}` : "on this machine";
     process.stderr.write(
       `no agent conversation history ${where} (scanned ${page.scanned} transcript${
@@ -132,11 +178,9 @@ export async function cmdHist(rest: string[]): Promise<number> {
     return 1;
   }
 
-  const color = process.stdout.isTTY === true;
-  const max = argv.full ? 0 : DEFAULT_SNIPPET;
-  for (const r of page.records) process.stdout.write(renderRecord(r, { color, max }) + "\n");
+  for (const r of page.records) process.stdout.write(format(r));
 
-  if (page.cursor) {
+  if (!argv.json && page.cursor) {
     const dim = color ? DIM : "";
     const off = color ? RESET : "";
     process.stderr.write(`${dim}older: ay hist --before ${page.cursor}${off}\n`);

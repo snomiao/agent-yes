@@ -181,6 +181,37 @@ describe("projectRecord", () => {
     expect(projectRecord(dup, "codex")).toBeNull();
   });
 
+  it("reads the rendered text of completed Codex messages only", () => {
+    const ts = "2026-01-01T00:00:00Z";
+    const completed = (type: string, content: unknown) =>
+      projectRecord(
+        JSON.stringify({
+          timestamp: ts,
+          type: "event_msg",
+          payload: { type: "item_completed", item: { type, content } },
+        }),
+        "codex",
+      );
+    expect(
+      completed("UserMessage", [
+        { type: "text", text: "first" },
+        { type: "image", text: "ignored" },
+        null,
+        { type: "text", text: "second" },
+      ]),
+    ).toEqual({ ts, role: "user", text: "first\nsecond" });
+    expect(completed("AgentMessage", [{ type: "Text", text: " done " }])).toEqual({
+      ts,
+      role: "assistant",
+      text: "done",
+    });
+    for (const kind of ["Reasoning", "CommandExecution", "Unknown"]) {
+      expect(completed(kind, [{ type: "Text", text: "ignored" }])).toBeNull();
+    }
+    expect(completed("UserMessage", [{ type: "text", text: 1 }])).toBeNull();
+    expect(completed("AgentMessage", null)).toBeNull();
+  });
+
   it("ignores metadata and malformed lines rather than throwing", () => {
     expect(projectRecord("{not json", "claude")).toBeNull();
     expect(projectRecord(JSON.stringify({ type: "ai-title" }), "claude")).toBeNull();

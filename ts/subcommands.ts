@@ -126,7 +126,7 @@ import { readWindowsAgentProcesses, recoveredWindowsCli } from "./recoverWindows
 import { invokedCliName } from "./invokedCli.ts";
 import type { AgentCliConfig } from "./index.ts";
 import { framePaste as frameAsPaste, shouldFramePaste } from "./bracketedPaste.ts";
-import { stopOutput } from "./exitAfterOutput.ts";
+import { ensureEpipeExit, installStreamSignals, stopOutput } from "./exitAfterOutput.ts";
 import {
   ageMatchesRegistration,
   findAgentAncestor,
@@ -1636,9 +1636,8 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       readAliasNote +
       `  ay cat <keyword>                    full log\n` +
       `  ay head <keyword>                   first N lines\n` +
-      `  ay hist [-n 6] [--all] [--json]     past agent conversations (claude/codex\n` +
-      `                                        transcripts, incl. exited sessions);\n` +
-      `                                        this cwd unless --all\n` +
+      `  ay hist [-f] [-n 6] [--all] [--json]  Claude and Codex transcripts, even outside ay\n` +
+      `                                        -f to follow, --all for all projects\n` +
       `  ay send <keyword> <msg>             send a message (keyword '.' = agent in this cwd)\n` +
       `  ay msgs [keyword] [--in|--out]      inter-agent message log (sent + received)\n` +
       `  ay reply <nonce> <msg|->            answer the <ay-msg-NONCE> you received (route from your inbox)\n` +
@@ -5170,45 +5169,6 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
     process.stderr.write(hints.join(""));
     return 0;
   }
-}
-
-/**
- * Exit cleanly when stdout's downstream closes (EPIPE). Node ignores SIGPIPE and
- * surfaces a broken pipe as a stream 'error'; with no listener it throws, and in
- * follow mode the watch loop would otherwise hang. Idempotent — one listener for
- * the life of the process, tagged on stdout so repeated calls (and module
- * reloads in tests) don't pile up listeners.
- */
-function ensureEpipeExit(): void {
-  const TAG = "__ayEpipeExit";
-  if ((process.stdout as unknown as Record<string, boolean>)[TAG]) return;
-  (process.stdout as unknown as Record<string, boolean>)[TAG] = true;
-  process.stdout.on("error", (e: NodeJS.ErrnoException) => {
-    if (e?.code === "EPIPE") process.exit(0);
-  });
-}
-
-/**
- * Install signal handlers for a streaming follower so it terminates promptly
- * under automation, not just on an interactive Ctrl-C. SIGINT/SIGTERM/SIGHUP all
- * run `stop` (so `timeout … ay tail -f` and `kill` both work); a closed stdout
- * (EPIPE) exits cleanly via ensureEpipeExit. Returns a disposer that removes the
- * signal listeners.
- */
-function installStreamSignals(stop: () => void): () => void {
-  ensureEpipeExit();
-  const onSig = () => {
-    stopOutput();
-    stop();
-  };
-  process.on("SIGINT", onSig);
-  process.on("SIGTERM", onSig);
-  process.on("SIGHUP", onSig);
-  return () => {
-    process.off("SIGINT", onSig);
-    process.off("SIGTERM", onSig);
-    process.off("SIGHUP", onSig);
-  };
 }
 
 /**

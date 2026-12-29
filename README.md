@@ -406,6 +406,26 @@ ay claude "optimize performance"
 ay --timeout 60s claude "run all tests and commit current changes"
 ```
 
+### Read and follow local conversations (`ay hist`)
+
+`ay hist` reads Claude Code and Codex transcripts from `~/.claude/projects`
+and `~/.codex/sessions`. It works for sessions started outside `ay` and for
+sessions that have ended. It never sends input to the agents.
+
+```sh
+ay hist                              # last six turns in this directory
+ay hist --source codex --role user   # recent prompts to Codex
+ay hist --follow                     # recent turns, then new messages
+ay hist --all -f -n 0 --json         # only new messages across all projects
+```
+
+The initial page uses the 40 most recently modified matching transcripts.
+`--follow` checks all matching sessions about once a second, including older
+sessions that resume and new ones that start while you wait. Each complete
+message appears after the agent writes it to disk. Press Ctrl-C to stop.
+Use `--cwd <dir>` for another project or `--all` for every project.
+JSONL output includes the full message, session ID, file and byte offset.
+
 ### Inspect and message running agents (`ay ls / tail / send`)
 
 From any terminal you can list and interact with agents that are already
