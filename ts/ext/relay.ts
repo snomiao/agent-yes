@@ -1,32 +1,35 @@
 // When may a page open the console tab the ext keeps in the background? The pure
-// part of ensureRelay (ext/src/main.ts). A heartbeat can't tell a closed tab from a
-// slow, frozen or discarded one, so a mistake here piles up tabs: err on waiting.
+// part of ensureRelay (ext/src/main.ts). On a busy computer a hidden tab can be silent
+// for many minutes: its timers, and even its answers, run late. So a console tab counts
+// as open until it says it closed, or stays silent far longer than a slow one would.
+// A mistake here piles up tabs: err on waiting.
 
 /** How often the console tab stamps its heartbeat (when its timers aren't throttled). */
 export const RELAY_BEAT_MS = 5_000;
-/**
- * A heartbeat older than this is worth asking about. It proves nothing alone: Chrome
- * runs a hidden tab's timers once a minute, or minutes late on a busy computer.
- */
+/** A heartbeat older than this is worth asking about; it proves nothing alone. */
 export const RELAY_STALE_MS = 3 * 60_000;
+/** How long an unanswered ping takes to mean "gone" when no tab said it closed. */
+export const RELAY_SILENT_MS = 15 * 60_000;
+/** After a tab said it closed, another may still be open: time for that one to answer. */
+export const RELAY_CLOSED_MS = 60_000;
+/** The same when the user just opened the panel and is waiting for the console. */
+export const RELAY_CLOSED_ASKED_MS = 15_000;
+/** An unanswered ping older than this is from another time: ask again. */
+const PING_OLD_MS = 30 * 60_000;
 /** Pages loading together, or the user opening the panel twice, open one tab. */
 export const RELAY_LOCK_MS = 60_000;
-/**
- * So a page asks first (a ping in the script's storage) and gives the console this long
- * to answer. The answer comes from an event, which timer throttling doesn't delay.
- */
-export const RELAY_ANSWER_MS = 15_000;
-/** An unanswered ping older than this is from another time: ask again. */
-const PING_OLD_MS = 2 * 60_000;
 const RETRY_MS = 10 * 60_000;
 const RETRY_MAX_MS = 6 * 60 * 60_000;
 
+/** Times in ms; 0 for never. */
 export type RelayState = {
-  /** Last heartbeat of any console tab; 0 for none. */
+  /** Last heartbeat of any console tab. */
   beat: number;
+  /** When a console tab last closed or navigated away. */
+  closed: number;
   /** When a page last asked whether one is there; answered once beat >= ping. */
   ping: number;
-  /** When a page last opened one; 0 for never. */
+  /** When a page last opened one. */
   opened: number;
   /** Tabs opened since the user last looked at a console tab. */
   opens: number;
@@ -38,13 +41,15 @@ export function relayRetryMs(opens: number): number {
 }
 
 /**
- * What a page should do now: nothing, ask, or open a console tab.
- * `asked`: the user just opened the panel and needs the console, so skip the long pause.
+ * What a page should do now: nothing, ask, or open a console tab. `asked`: the user just
+ * opened the panel, so a console known to be closed comes back without the long pause.
  */
 export function relayStep(s: RelayState, now: number, asked = false): "wait" | "ping" | "open" {
-  if (now - s.beat < RELAY_STALE_MS) return "wait";
-  if (now - s.opened < (asked ? RELAY_LOCK_MS : relayRetryMs(s.opens))) return "wait";
+  const closed = s.closed >= s.beat && s.closed >= s.opened;
+  if (!closed && now - s.beat < RELAY_STALE_MS) return "wait";
+  if (now - s.opened < (asked && closed ? RELAY_LOCK_MS : relayRetryMs(s.opens))) return "wait";
   const age = now - s.ping;
-  if (s.beat >= s.ping || age > PING_OLD_MS) return "ping";
-  return age < RELAY_ANSWER_MS ? "wait" : "open";
+  if (s.ping <= Math.max(s.beat, s.closed, s.opened) || age > PING_OLD_MS) return "ping";
+  const patience = !closed ? RELAY_SILENT_MS : asked ? RELAY_CLOSED_ASKED_MS : RELAY_CLOSED_MS;
+  return age < patience ? "wait" : "open";
 }

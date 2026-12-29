@@ -251,7 +251,7 @@ const chTabs = await sh(".chs button").allTextContents();
 check("three channels: Page / Site / All", chTabs.join("|") === "Page0|Site0|All0", chTabs);
 // It asks for a console first, and opens one when nobody answers.
 await page
-  .waitForFunction(() => (window as any).__opened.length > 0, null, { timeout: 60_000 })
+  .waitForFunction(() => (window as any).__opened.length > 0, null, { timeout: 120_000 })
   .catch(() => {});
 const opened = await page.evaluate(() => (window as any).__opened.map((x: any) => x.url));
 check(
@@ -781,7 +781,7 @@ check(
   await hp.locator("#ay-ext-status").textContent(),
 );
 await hp
-  .waitForFunction(() => (window as any).__opened.length > 0, null, { timeout: 60_000 })
+  .waitForFunction(() => (window as any).__opened.length > 0, null, { timeout: 120_000 })
   .catch(() => {});
 check(
   "hosted script keeps the site's console open",

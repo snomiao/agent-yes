@@ -22,7 +22,7 @@ import { nodeToMd, selectionToMd } from "./selection";
 import { css } from "./style";
 import { trustedHTML } from "./tt";
 import { rank } from "../../ts/ext/suggest.ts";
-import { RELAY_ANSWER_MS, RELAY_BEAT_MS, relayStep } from "../../ts/ext/relay.ts";
+import { RELAY_CLOSED_ASKED_MS, RELAY_BEAT_MS, relayStep } from "../../ts/ext/relay.ts";
 
 declare const __AY_EXT_ORIGIN__: string;
 declare const __AY_EXT_BASE__: string;
@@ -104,6 +104,8 @@ const relayBeat = () => GM_setValue("relayBeat", Date.now());
 if (isRelay()) {
   relayBeat();
   GM_addValueChangeListener("relayPing", relayBeat);
+  window.addEventListener("pagehide", () => GM_setValue("relayClosed", Date.now()));
+  window.addEventListener("pageshow", (e) => e.persisted && relayBeat());
 }
 
 function start() {
@@ -1411,6 +1413,7 @@ function start() {
     const opens = GM_getValue<number>("relayOpens", 0);
     const state = {
       beat: GM_getValue<number>("relayBeat", 0),
+      closed: GM_getValue<number>("relayClosed", 0),
       opened: GM_getValue<number>("relayOpening", 0),
       ping: GM_getValue<number>("relayPing", 0),
       opens,
@@ -1419,7 +1422,7 @@ function start() {
     if (step === "ping") GM_setValue("relayPing", now);
     // The user is waiting: look again as soon as the console has had time to answer.
     if (step === "ping" && asked)
-      setTimeout(() => !retired && ensureRelay(true), RELAY_ANSWER_MS + 100);
+      setTimeout(() => !retired && ensureRelay(true), RELAY_CLOSED_ASKED_MS + 100);
     if (step !== "open") return;
     GM_setValue("relayOpening", now);
     GM_setValue("relayOpens", opens + 1);

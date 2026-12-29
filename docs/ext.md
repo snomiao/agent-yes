@@ -328,11 +328,12 @@ background context at all — it lives in pages. The options:
 2. **A relay page.** One long-lived tab (the web console at `<base>/w/`) holds the WebRTC
    rooms; page consoles forward through it. Works with a userscript; the tab
    must stay open.
-   When no console tab has stamped its heartbeat for 3 minutes, a page asks for one
-   (Chrome can run a hidden tab's timers minutes late, but still delivers the
-   question). With no answer in 15 seconds it opens one in the background, then waits
-   10 minutes before it may open another, doubling up to 6 hours until you look at a
-   console tab. Opening the panel skips that wait. The settings can turn this off.
+   When no console tab has stamped its heartbeat for 3 minutes, a page asks for one. If
+   the last one said it closed, a page opens a new one in the background after a minute
+   without an answer (15 seconds when you open the panel). Otherwise it waits 15
+   minutes, since a hidden tab on a busy computer can be that slow. After opening one
+   it waits 10 minutes before it may open another, doubling up to 6 hours until you
+   look at a console tab. The settings can turn this off.
 3. **A real MV3 extension with `chrome.offscreen`.** The only fully background
    WebRTC option in Chrome; needs an extension build instead of a userscript.
 
