@@ -14,6 +14,7 @@ import { homedir as codexUserHome } from "node:os";
 import { CodexRestart, RestartKeys } from "./resume/codexRestart.ts";
 import { ConptyModeFilter } from "./conptyModeFilter.ts";
 import { codexSubcommandIndex } from "./codexFlags.ts";
+import { spawnWithSender } from "./senderCapability.ts";
 import { randomBytes } from "node:crypto";
 import { QueuedImmediate } from "./queuedImmediate.ts";
 import { SubagentApproval } from "./subagentApproval.ts";
@@ -773,14 +774,17 @@ export default async function agentYes({
           agentYesHome(),
         )
       : undefined;
-  let shell = spawnAgent({
-    cli,
-    cliConf,
-    cliArgs,
-    verbose,
-    install,
-    ptyOptions,
-  });
+  const initial = spawnWithSender(ptyEnv, (env) =>
+    spawnAgent({
+      cli,
+      cliConf,
+      cliArgs,
+      verbose,
+      install,
+      ptyOptions: { ...ptyOptions, env },
+    }),
+  );
+  let shell = initial.child;
 
   // Wire up the xterm proxy to write back to the PTY
   shellWrite = (data: string) => shell.write(data);
@@ -838,6 +842,7 @@ export default async function agentYes({
       // We inject our own pid as AGENT_YES_PID into the agent's env above; record
       // it so a child `ay send` can map that env value back to this agent.
       wrapperPid: process.pid,
+      senderTokenHash: initial.senderTokenHash,
       // The parent agent's wrapper pid (inherited AGENT_YES_PID), for the tree.
       parentPid,
       // Audit trail: what this agent is actually allowed to do. `auto_continue`
@@ -1017,15 +1022,23 @@ export default async function agentYes({
         env: ptyEnv,
       };
       // Resolve via PATH so a cwd entry named like the CLI can't shadow it (#138).
+      let restarted: { child: typeof shell; senderTokenHash: string | null };
       try {
-        if (exactResume)
-          restartPtyOptions.env = { ...ptyEnv, CODEX_HOME: localRestart!.checkScope() };
-        shell = pty.spawn(resolveProgram(bin!, ptyEnv.PATH), args, restartPtyOptions);
+        const env = exactResume
+          ? { ...ptyEnv, CODEX_HOME: localRestart!.checkScope() }
+          : restartPtyOptions.env;
+        restarted = spawnWithSender(env, (childEnv) =>
+          pty.spawn(resolveProgram(bin!, ptyEnv.PATH), args, {
+            ...restartPtyOptions,
+            env: childEnv,
+          }),
+        );
       } catch (error) {
         if (!exactResume) throw error;
         localRestart!.failed();
         return pendingExitCode.resolve(1);
       }
+      shell = restarted.child;
       shellWrite = (data: string) => shell.write(data);
       ctx.shell = shell;
       shell.onData(onData);
@@ -1034,6 +1047,7 @@ export default async function agentYes({
       try {
         await register({
           pid: shell.pid,
+          senderTokenHash: restarted.senderTokenHash,
           cli,
           args: exactResume
             ? []
@@ -1150,12 +1164,17 @@ export default async function agentYes({
         env: ptyEnv,
       };
       // Resolve via PATH so a cwd entry named like the CLI can't shadow it (#138).
-      shell = pty.spawn(resolveProgram(cli, ptyEnv.PATH), restoreArgs, restorePtyOptions);
+      const restarted = spawnWithSender(ptyEnv, (env) =>
+        pty.spawn(resolveProgram(cli, ptyEnv.PATH), restoreArgs, { ...restorePtyOptions, env }),
+      );
+      shell = restarted.child;
       shellWrite = (data: string) => shell.write(data);
       // Register process in pidStore (non-blocking)
       try {
         await register({
           pid: shell.pid,
+          wrapperPid: process.pid,
+          senderTokenHash: restarted.senderTokenHash,
           cli,
           args: restoreArgs,
           wrapperPid: process.pid,

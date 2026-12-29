@@ -71,6 +71,8 @@ export interface GlobalPidRecord {
   // (snake_case). Currently per-process; cross-restart re-binding is a follow-up
   // (see docs/agent-sharing.md). Preserved verbatim through merges/compaction.
   agent_id?: string | null;
+  /** SHA-256 verifier only. The bearer token stays in the child TMPDIR. */
+  sender_token_hash?: string | null;
   // The permission posture this agent was SPAWNED with — whether the wrapped CLI
   // got its "yolo" flag, plus the wrapper's own robust/auto-continue flags. The
   // index carries no argv and the wrapper flags never reach the CLI's args at
@@ -185,7 +187,17 @@ async function readGlobalPidsRaw(file: string = resolveGlobalFile()): Promise<Gl
       const doc = JSON.parse(trimmed) as GlobalPidRecord;
       if (typeof doc.pid !== "number") continue;
       const prev = merged.get(doc.pid);
-      merged.set(doc.pid, prev ? { ...prev, ...doc } : doc);
+      const mergedRecord = prev ? { ...prev, ...doc } : doc;
+      // A reused PID must not inherit a verifier from a previous registration.
+      if (
+        prev &&
+        doc.started_at !== undefined &&
+        doc.started_at !== prev.started_at &&
+        !doc.sender_token_hash
+      ) {
+        delete mergedRecord.sender_token_hash;
+      }
+      merged.set(doc.pid, mergedRecord);
     } catch {
       // skip corrupt
     }
@@ -221,6 +233,13 @@ export async function readGlobalPids(
       return record;
     }),
   );
+  // Keep verifiers available to the resolver but out of ls, whoami and API
+  // object spreads. Compaction and status writers use the raw records.
+  for (const record of records) {
+    if ("sender_token_hash" in record) {
+      Object.defineProperty(record, "sender_token_hash", { enumerable: false });
+    }
+  }
   if (!opts.liveOnly) return records;
   return records.filter((r) => r.status !== "exited" && isProcessAlive(r.pid));
 }

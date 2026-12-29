@@ -29,10 +29,14 @@ beforeEach(async () => {
   testHome = await mkdtemp(path.join(tmpdir(), "ay-sub-test-"));
   savedAyHome = process.env.AGENT_YES_HOME;
   process.env.AGENT_YES_HOME = path.join(testHome, ".agent-yes");
+  // A sandboxed host runtime would otherwise wrap sender-less sends.
+  vi.stubEnv("CODEX_THREAD_ID", undefined);
+  vi.stubEnv("CODEX_SESSION_ID", undefined);
   vi.resetModules();
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   // Restore the operator's own value rather than deleting it (from #456): a
   // bare delete would leave a machine that HAD it set running the rest of the
   // suite against the default path.
