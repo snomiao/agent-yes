@@ -889,13 +889,6 @@ pub fn adopt_pty(master_fd: i32, child_pid: u32) -> Result<PtyContext> {
     })
 }
 
-#[cfg(not(unix))]
-pub fn adopt_pty(_master_fd: i32, _child_pid: u32) -> Result<PtyContext> {
-    Err(anyhow!(
-        "PTY hot-upgrade adopt mode is only supported on Unix"
-    ))
-}
-
 /// Spawn an agent process in a PTY
 pub async fn spawn_agent(
     cli: &str,

@@ -486,6 +486,7 @@ impl IdleHooks {
         self.agent_id = agent_id;
     }
 
+    #[cfg(any(unix, test))]
     pub fn pending(&self) -> usize {
         self.hooks.len()
     }

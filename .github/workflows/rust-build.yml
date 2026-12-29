@@ -353,7 +353,8 @@ jobs:
       # The native front door (docs/front-door.md): its decisions against the
       # fixture, the role on built layouts, the real probes, and the built
       # binary at a command's place without its package. With rustify's
-      # hand-back helper's own tests. Reuses the release build above.
+      # hand-back helper's own tests. Reuses the release build above. The ConPTY
+      # filter's tests are in the same binary (docs/windows-terminal-input.md).
       - name: Test the native front door
         if: github.event_name == 'pull_request' && (matrix.target == 'x86_64-unknown-linux-gnu' || runner.os == 'Windows')
         working-directory: rs
@@ -361,6 +362,7 @@ jobs:
         run: |
           cargo test --release --target ${{ matrix.target }} --bin agent-yes front_door
           cargo test --release --target ${{ matrix.target }} --bin agent-yes js_fallback
+          cargo test --release --target ${{ matrix.target }} --bin agent-yes conpty_mode_filter
           cargo test --release --target ${{ matrix.target }} --test front_door_orphan
 
       - name: Prepare artifact

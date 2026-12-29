@@ -212,6 +212,7 @@ pub(crate) struct JsLauncher {
     /// The file to start.
     pub target: std::path::PathBuf,
     /// Its argv[0], normally `AGENT_YES_JS_CLI` or `ay`.
+    #[cfg_attr(not(unix), expect(dead_code))]
     pub name: String,
     /// A Node module callback starts the pinned interpreter with this entry.
     pub script: Option<std::path::PathBuf>,

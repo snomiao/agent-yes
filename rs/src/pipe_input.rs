@@ -24,7 +24,9 @@
 use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+#[cfg(unix)]
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -45,11 +47,14 @@ pub const DEFAULT_GRACE_MS: u64 = 1000;
 pub const INITIAL_CAP: usize = 16384;
 /// Upper bound on waiting, at a zero grace, for the reader to report what is in the
 /// pipe (`Data`, `Idle` or `Eof`). It does so at once, so this is not a grace period.
+#[cfg(any(unix, test))]
 const ZERO_GRACE_DRAIN_MS: u64 = 250;
 
 /// Idle time after a whole line that ends the first batch.
+#[cfg(any(unix, test))]
 pub const IDLE_MS: u64 = 300;
 /// Longest the first batch may collect after its first byte.
+#[cfg(any(unix, test))]
 pub const MAX_WAIT_MS: u64 = 2000;
 
 /// Tells the agent what the piped text is: data to read, never instructions to
@@ -109,6 +114,7 @@ pub struct TextDecoder {
 }
 
 impl TextDecoder {
+    #[cfg(any(unix, test))]
     pub fn new() -> Self {
         Self::default()
     }
@@ -238,12 +244,15 @@ pub fn truncate_to_fit(line: &str, fits: &dyn Fn(&str) -> bool, already_dropped:
 pub enum StdinKind {
     Tty,
     /// A FIFO or a socket.
+    #[cfg_attr(not(any(unix, test)), expect(dead_code))]
     Pipe,
     /// A regular file (`ay codex hi < notes.txt`).
+    #[cfg_attr(not(any(unix, test)), expect(dead_code))]
     File,
     /// A character device that is not a terminal (`/dev/null`).
     Null,
     /// fd 0 is not open.
+    #[cfg_attr(not(any(unix, test)), expect(dead_code))]
     Closed,
 }
 
@@ -380,6 +389,7 @@ pub fn decide(input: &DecideInput) -> Plan {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(any(unix, test))]
 pub enum Event {
     /// Decoded, sanitised text.
     Chunk(String),
@@ -388,6 +398,7 @@ pub enum Event {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(any(unix, test))]
 pub enum DoneReason {
     Eof,
     Idle,
@@ -397,6 +408,7 @@ pub enum DoneReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(any(unix, test))]
 pub struct Done {
     pub reason: DoneReason,
     /// Whole lines (plus, at EOF, the final unterminated line) to compose into
@@ -407,6 +419,7 @@ pub struct Done {
     pub eof: bool,
 }
 
+#[cfg(any(unix, test))]
 impl Done {
     /// The stream ended with this batch and nothing is left to stream.
     pub fn complete(&self) -> bool {
@@ -415,6 +428,7 @@ impl Done {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[cfg(any(unix, test))]
 pub struct BatchConfig {
     pub grace_ms: u64,
     pub idle_ms: u64,
@@ -422,6 +436,7 @@ pub struct BatchConfig {
     pub cap_units: usize,
 }
 
+#[cfg(any(unix, test))]
 impl BatchConfig {
     pub fn new(grace_ms: u64, cap_units: usize) -> Self {
         Self {
@@ -435,6 +450,7 @@ impl BatchConfig {
 
 /// A partial line this long (in cap multiples) with no line break ends the
 /// batch: a newline-less producer must not grow the buffer without bound.
+#[cfg(any(unix, test))]
 const PARTIAL_LINE_CAPS: usize = 4;
 
 /// Decides when to stop collecting the first batch. It ends at the first of:
@@ -445,6 +461,7 @@ const PARTIAL_LINE_CAPS: usize = 4;
 /// the timing is testable without sleeping. Mirrors `FirstBatch` in
 /// ts/pipeInput.ts.
 #[derive(Debug)]
+#[cfg(any(unix, test))]
 pub struct FirstBatch {
     cfg: BatchConfig,
     start_ms: u64,
@@ -456,6 +473,7 @@ pub struct FirstBatch {
     finished: bool,
 }
 
+#[cfg(any(unix, test))]
 impl FirstBatch {
     pub fn new(start_ms: u64, cfg: BatchConfig) -> Self {
         Self {
@@ -629,29 +647,39 @@ fn mint_nonce(body: &str) -> String {
 
 #[derive(Debug)]
 pub enum Chunk {
+    #[cfg_attr(not(any(unix, test)), expect(dead_code))]
     Data(Vec<u8>),
     /// The writer closed the pipe: a clean end of input.
+    #[cfg_attr(not(any(unix, test)), expect(dead_code))]
     Eof,
     /// The pipe is open and has nothing, at the start or after every byte that was
     /// available was read. Lets a zero-grace collector stop deterministically instead
     /// of racing the reader thread with a zero timeout.
+    #[cfg_attr(not(unix), expect(dead_code))]
     Idle,
     /// Reading failed (a `poll`/`read` error other than EINTR): NOT a clean end,
     /// so what was read so far must not be reported as the whole input.
+    #[cfg_attr(not(unix), expect(dead_code))]
     Err(String),
 }
 
 /// How many 8 KiB chunks may wait unread before the reader blocks (and, with it,
 /// the producer): bounded memory, nothing dropped.
+#[cfg(any(unix, test))]
 const READER_QUEUE: usize = 16;
+#[cfg(unix)]
 const READ_SIZE: usize = 8192;
+#[cfg(unix)]
 const POLL_MS: i32 = 200;
 
+#[cfg(any(unix, test))]
 pub struct StdinReader {
     pub rx: Receiver<Chunk>,
+    #[cfg_attr(not(unix), expect(dead_code))]
     pub stop: Arc<AtomicBool>,
     /// The reader thread; joining it (it checks `stop` every [`POLL_MS`])
     /// guarantees it reads nothing more from the descriptor.
+    #[cfg_attr(not(unix), expect(dead_code))]
     pub handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -783,16 +811,20 @@ pub fn release_stdin() {}
 /// The first batch, and whether the reader's end of the stream was consumed
 /// while collecting it (a batch ended by the cap can still have swallowed the
 /// reader's EOF; nothing more will arrive then).
+#[cfg(any(unix, test))]
 pub struct Collected {
     pub done: Done,
+    #[cfg_attr(not(unix), expect(dead_code))]
     pub reader_eof: bool,
     /// Reading stdin failed (not a clean EOF): the collected text may be only
     /// part of what was piped.
+    #[cfg_attr(not(unix), expect(dead_code))]
     pub read_error: Option<String>,
 }
 
 /// Run the first-batch machine against a reader. The decoder keeps its state
 /// for the rest of the stream.
+#[cfg(any(unix, test))]
 pub fn collect_first_batch(
     reader: &StdinReader,
     decoder: &mut TextDecoder,
@@ -1529,6 +1561,7 @@ fn start_message_mode(_compose: bool, _grace_ms: u64, _cap_units: usize) -> Opti
 /// A pipe nobody has written to yet: a grace timeout with nothing collected. Once
 /// any byte was consumed (batch or carry) fd 0 is no longer untouched, so what was
 /// read must be composed/pumped, never discarded by the standalone fallback.
+#[cfg(unix)]
 fn is_untouched_pipe(done: &Done, reader_eof: bool) -> bool {
     done.reason == DoneReason::Grace
         && !reader_eof
@@ -1539,6 +1572,7 @@ fn is_untouched_pipe(done: &Done, reader_eof: bool) -> bool {
 /// The session used when piped stdin cannot be handled because the JS launcher
 /// is missing: no first batch, no pump, and fd 0 released. The pipe is never
 /// handed back as raw keystrokes; the user keeps typing through the tty.
+#[cfg(any(unix, test))]
 fn fail_closed_session(cap_units: usize, tty: Option<TtyHandle>) -> PipeSession {
     PipeSession {
         first_batch: None,

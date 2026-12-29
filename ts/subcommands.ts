@@ -10408,6 +10408,7 @@ export function formatAttachReplayOutput(
 async function cmdAttach(rest: string[]): Promise<number> {
   const {
     ATTACH_KITTY_KEYBOARD_PUSH,
+    createAttachOutputFilter,
     createKittyKeyboardTracker,
     detectAltScreenActive,
     disableStdoutOpost,
@@ -10706,6 +10707,7 @@ async function cmdAttach(rest: string[]): Promise<number> {
   process.on("SIGTERM", onSignalExit);
   process.on("SIGHUP", onSignalExit);
 
+  const toTerminal = createAttachOutputFilter();
   try {
     stopOutput = followAttachOutput(
       logPath,
@@ -10713,7 +10715,9 @@ async function cmdAttach(rest: string[]): Promise<number> {
       (chunk) =>
         new Promise<void>((resolve, reject) => {
           if (stdoutIsTty) kittyTracker.feed(chunk);
-          process.stdout.write(chunk, (error) => (error ? reject(error) : resolve()));
+          const visible = toTerminal(chunk);
+          if (visible.length === 0) return resolve();
+          process.stdout.write(visible, (error) => (error ? reject(error) : resolve()));
         }),
       (error) => {
         process.stderr.write(`\n[attach output failed: ${(error as Error).message}]\n`);
