@@ -29,6 +29,20 @@ Use a macOS or dynamically linked Linux runner and a matching library exporting 
 // This protocol only accepts catalog operations, never a path to execute.
 const WORKER: &str = "--cli=ay-mod-v1";
 
+pub(crate) const NODE_HINT: &str = "AGENT_YES_MOD_NODE";
+
+/// Only the default launcher pinned by the Node entry needs its interpreter.
+/// A module can still override AGENT_YES_JS_CLI for a particular callback.
+pub(crate) fn node_runtime(launcher: &str) -> Option<String> {
+    let hint = own_env::own_var(NODE_HINT)?;
+    let (node, script): (String, String) = serde_json::from_str(hint.to_str()?).ok()?;
+    (script == launcher
+        && Path::new(&script).is_absolute()
+        && Path::new(&node).is_absolute()
+        && own_env::own_var("AGENT_YES_JS_CLI").as_deref() == Some(OsStr::new(launcher)))
+    .then_some(node)
+}
+
 fn valid(name: &str) -> bool {
     name.len() <= 48
         && name.starts_with(|c: char| c.is_ascii_lowercase())

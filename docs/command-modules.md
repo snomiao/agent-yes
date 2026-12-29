@@ -98,6 +98,9 @@ To call a manager command, use `std::process::Command::new(std::env::current_exe
 with separate arguments such as `["fleet", "--help"]`. Keep the worker's
 environment. The npm command resolves its package, and the JS entry passes
 the package's launcher in `AGENT_YES_JS_CLI` unless the user already set it.
+When Node starts a module, callbacks use that same Node executable to run
+the package entry. They need neither Bun nor a second runtime lookup on PATH.
+An explicit `AGENT_YES_JS_CLI` is invoked directly as an executable.
 When starting a standalone development binary, set
 `AGENT_YES_JS_CLI="$PWD/dist/agent-yes.js"` to keep callbacks on the same
 build. Otherwise the standalone runner looks for `ay` on the command path.
@@ -117,3 +120,7 @@ bun run build
 cargo build --manifest-path rs/Cargo.toml
 AY_TEST_MOD_JS="$PWD/dist/agent-yes.js" cargo test --manifest-path rs/Cargo.toml --test command_mod
 ```
+
+The Node test suite also runs `ts/tests/command-mod-node.spec.ts` when
+both entries are built on macOS or Linux. It checks callbacks with Bun
+absent, with an empty search directory and with a custom launcher.

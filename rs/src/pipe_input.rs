@@ -2717,6 +2717,7 @@ mod tests {
         let launcher = crate::cli::JsLauncher {
             target: "/nonexistent/ay".into(),
             name: "ay".into(),
+            script: None,
         };
         let cmd = pump_send_command(&launcher, &["send".to_string()]);
         let removed: Vec<_> = cmd

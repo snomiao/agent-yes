@@ -211,8 +211,10 @@ pub fn maybe_delegate_subcommand() -> Option<i32> {
 pub(crate) struct JsLauncher {
     /// The file to start.
     pub target: std::path::PathBuf,
-    /// The name it is started under (`AGENT_YES_JS_CLI`, or `ay`).
+    /// Its argv[0], normally `AGENT_YES_JS_CLI` or `ay`.
     pub name: String,
+    /// A Node module callback starts the pinned interpreter with this entry.
+    pub script: Option<std::path::PathBuf>,
 }
 
 impl JsLauncher {
@@ -225,6 +227,13 @@ impl JsLauncher {
         {
             use std::os::unix::process::CommandExt;
             cmd.arg0(&self.name);
+        }
+        if let Some(script) = &self.script {
+            // Consume the default pair here. A nested JS invocation can then
+            // pin its own runtime without mistaking our default for an override.
+            cmd.env_remove(crate::command_mod::NODE_HINT)
+                .env_remove("AGENT_YES_JS_CLI")
+                .arg(script);
         }
         cmd.args(args);
         cmd
@@ -243,17 +252,28 @@ pub(crate) fn resolve_js_launcher(
     let exe = env::current_exe().ok();
     let path = env::var_os("PATH");
     let cwd = env::current_dir().ok();
-    let target = crate::front_door_os::delegate_target(
-        sub,
-        &launcher,
-        js_cli.is_some(),
-        exe.as_deref(),
-        path.as_deref(),
-        cwd.as_deref(),
-    )?;
+    let resolve = |name: &str, explicit| {
+        crate::front_door_os::delegate_target(
+            sub,
+            name,
+            explicit,
+            exe.as_deref(),
+            path.as_deref(),
+            cwd.as_deref(),
+        )
+    };
+    let target = resolve(&launcher, js_cli.is_some())?;
+    if let Some(node) = crate::command_mod::node_runtime(&launcher) {
+        return Ok(JsLauncher {
+            target: resolve(&node, true)?,
+            name: node,
+            script: Some(target),
+        });
+    }
     Ok(JsLauncher {
         target,
         name: launcher,
+        script: None,
     })
 }
 

@@ -94,6 +94,21 @@ describe("trusted local commands", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "leaves an explicit callback executable in charge",
+    async () => {
+      const launcher = join(dir, "custom launcher");
+      vi.stubEnv("AGENT_YES_JS_CLI", launcher);
+      vi.stubEnv("AGENT_YES_MOD_NODE", JSON.stringify(["/wrong/node", launcher]));
+      binary.mockReturnValue(join(dir, "runner"));
+      launch.mockReturnValueOnce({ status: 0 });
+      expect(await runModuleCommand(["run", "sample"])).toBe(0);
+      const { env } = launch.mock.calls[0]![2];
+      expect(env.AGENT_YES_JS_CLI).toBe(launcher);
+      expect(env.AGENT_YES_MOD_NODE).toBeUndefined();
+    },
+  );
+
   it("fails without a usable native worker, without treating arguments as prompts", async () => {
     const err = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     binary.mockReturnValue(undefined);

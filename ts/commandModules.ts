@@ -58,7 +58,16 @@ export async function moduleArgs(argv: string[]): Promise<string[] | undefined> 
 // current_exe() in the module may be an npm platform runner. Give manager
 // callbacks the JS entry from this package, independent of PATH.
 function workerEnv({ env, launcher }: { env: ReturnType<typeof ownEnv>; launcher: string }) {
-  if (!env.AGENT_YES_JS_CLI && existsSync(launcher)) env.AGENT_YES_JS_CLI = launcher;
+  // Never inherit an interpreter hint from the caller or a project. A user
+  // override is an executable in its own right, including shell scripts.
+  delete env.AGENT_YES_MOD_NODE;
+  if (!env.AGENT_YES_JS_CLI && existsSync(launcher)) {
+    env.AGENT_YES_JS_CLI = launcher;
+    // The package wrapper has a Bun shebang. A Node caller may have neither
+    // Bun nor Node on PATH. Bind the runtime to this exact default entry.
+    if (!process.versions.bun)
+      env.AGENT_YES_MOD_NODE = JSON.stringify([process.execPath, launcher]);
+  }
   return env;
 }
 
