@@ -21,6 +21,7 @@ import { nodeToMd, selectionToMd } from "./selection";
 import { css } from "./style";
 import { trustedHTML } from "./tt";
 import { rank } from "../../ts/ext/suggest.ts";
+import { RELAY_BEAT_MS, shouldOpenRelay } from "../../ts/ext/relay.ts";
 
 declare const __AY_EXT_ORIGIN__: string;
 declare const __AY_EXT_BASE__: string;
@@ -1046,8 +1047,10 @@ function start() {
     GM_setValue("did_open", true);
     if (withSelection) captureSelection();
     showPaired(!!token());
-    if (token()) startRefresh();
-    else
+    if (token()) {
+      startRefresh();
+      ensureRelay(true);
+    } else
       // Say what the button will do: with no hub, it allows this site to use the console.
       void hubAnswers().then((ok) => {
         noHub = !ok && !GM_getValue<string>("hub", "");
@@ -1376,12 +1379,10 @@ function start() {
   // ---------- keep the console open -------------------------------------------------------
   // The web console (<base>/w/, as on agent-yes.com) holds the WebRTC rooms to agents; userscripts and MV3 workers
   // can't, so one console tab is kept alive. It stamps a heartbeat in the shared
-  // storage; a page that finds it stale opens it in the background, under a lock
-  // so many tabs loading at once open only one.
+  // storage; a page that finds it stale opens it in the background. ts/ext/relay.ts
+  // decides when, so a slow or sleeping tab doesn't make pages open more of them.
   // A hub set in the settings brings its own console; the default is the build's.
   const relayUrl = () => new URL(GM_getValue<string>("hub", "") ? `${HUB()}/w/` : __AY_EXT_RELAY__);
-  const BEAT_MS = 5_000;
-  const STALE_MS = 20_000;
   const keepW = () => GM_getValue<boolean>("keepW", true);
   $<HTMLInputElement>("keepw").checked = keepW();
   $<HTMLInputElement>("keepw").addEventListener("change", (e) =>
@@ -1394,21 +1395,31 @@ function start() {
       [u.pathname, `${u.pathname}index.html`].includes(location.pathname)
     );
   };
-  function ensureRelay() {
+  function ensureRelay(asked = false) {
     if (!keepW() || !token() || isRelay() || document.hidden) return;
     const now = Date.now();
-    if (now - GM_getValue<number>("relayBeat", 0) < STALE_MS) return;
-    if (now - GM_getValue<number>("relayOpening", 0) < 60_000) return;
+    const opens = GM_getValue<number>("relayOpens", 0);
+    const state = {
+      beat: GM_getValue<number>("relayBeat", 0),
+      opened: GM_getValue<number>("relayOpening", 0),
+      opens,
+    };
+    if (!shouldOpenRelay(state, now, asked)) return;
     GM_setValue("relayOpening", now);
+    GM_setValue("relayOpens", opens + 1);
     GM_openInTab(relayUrl().href, { active: false, insert: true, setParent: true });
   }
   if (isRelay()) {
-    const beat = () => GM_setValue("relayBeat", Date.now());
+    const beat = () => {
+      GM_setValue("relayBeat", Date.now());
+      // The user is looking at it, so earlier tabs aren't piling up unseen.
+      if (!document.hidden && GM_getValue<number>("relayOpens", 0)) GM_setValue("relayOpens", 0);
+    };
     beat();
-    every(beat, BEAT_MS);
+    every(beat, RELAY_BEAT_MS);
   } else {
     setTimeout(() => !retired && ensureRelay(), 3_000);
-    every(ensureRelay, STALE_MS);
+    every(ensureRelay, 20_000);
   }
 
   // ---------- boot -----------------------------------------------------------------------
