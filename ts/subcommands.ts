@@ -813,6 +813,7 @@ const SUBCOMMANDS = new Set([
 // Kept one name per line so both runtimes' copies stay easy to keep in sync.
 const MANAGER_SUBCOMMANDS = new Set([
   "feedback",
+  "mod",
   // manage this host
   "auth",
   "box",
@@ -1226,6 +1227,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
   try {
     if (sub === "serve" || sub === "share" || sub === "setup") await leaveOutDotenv(sub, rest);
     switch (sub) {
+      case "mod":
+        return await (await import("./commandModules.ts")).runModuleCommand(rest);
       case "ls":
       case "list":
         return await cmdLs(rest);
@@ -1577,6 +1580,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
   const setupLine = managerCommands
     ? `  ay --worktree=<name> <cli> -- <prompt>  launch in an isolated git worktree\n` +
       `  ay worktree rm <name>               remove a clean, merged, idle worktree\n` +
+      `  ay mod help                         register, update or run trusted local native commands\n` +
       `  ay setup                            guided setup: pick a workspace, share to agent-yes.com\n` +
       `  ay box <cli> [args…]                run claude/codex with full permission in an isolated container\n` +
       `  ay box setup|config|doctor|gc       configure and verify the box (ay box help)\n`

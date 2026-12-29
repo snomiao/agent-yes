@@ -722,7 +722,7 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
     };
     let rest = &args[1..];
     match cmd {
-        "usage" | "reap" | "whoami" | "kill" => true,
+        "usage" | "reap" | "whoami" | "kill" | "mod" => true,
         "ls" | "list" => !rest.iter().any(|a| {
             matches!(
                 a.as_str(),
@@ -934,6 +934,11 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
         return Back(Reason::KillSwitch);
     }
 
+    // The OS entry handles mod and registered shortcuts before flag parsing
+    // using args_os. Model the explicit command here for an empty catalog.
+    if args.first().is_some_and(|a| a == "mod") {
+        return Outcome::Native(args);
+    }
     // A version request: the guards, then A1.
     if args.first().is_some_and(|a| a == "-v") || args.iter().any(|a| a == "--version") {
         if let Some(reason) = guards(probes) {

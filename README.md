@@ -51,7 +51,9 @@ Like `ay <cli>`, `ay serve` runs the Rust daemon (`ayrs serve`) by default for t
 
 ### `ay` is a native program
 
-The command `ay` is the native binary of agent-yes, installed with the package's platform package (`agent-yes-<platform>-<arch>`). It answers `ay --version`, starts a plain `ay <cli> …` without starting bun on Linux and macOS, and hands every other command line, unchanged, to the JavaScript (the rules are in [docs/front-door.md](docs/front-door.md)). On Windows every agent start is handed back. `agent-yes`, `cy` and the `<cli>-yes` commands stay JavaScript.
+The command `ay` is the native binary of agent-yes, installed with the package's platform package (`agent-yes-<platform>-<arch>`). It answers `ay --version`, starts a plain `ay <cli> …` without starting bun on Linux and macOS, handles selected commands and hands the remaining arguments to JavaScript unchanged (see [front-door rules](docs/front-door.md)). On Windows every agent start is handed back. `agent-yes`, `cy` and the `<cli>-yes` commands stay JavaScript.
+
+On macOS and dynamically linked Linux builds, `ay mod add NAME FILE` registers a trusted local library as `ay NAME`. Native code runs with your permissions. See [local command modules](docs/command-modules.md) for the ABI, supported builds, updates and rollback.
 
 - `AGENT_YES_NO_NATIVE` set to any value, also an empty one, hands every `ay` to the JavaScript, the version line included.
 - `RUSTIFY_HANDBACK_TRACE=1` makes `ay` say on stderr why a command line was handed back (`agent-yes: hand-back: <reason>`).

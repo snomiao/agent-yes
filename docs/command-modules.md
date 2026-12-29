@@ -1,0 +1,126 @@
+# Trusted local commands
+
+`ay mod` adds a command to the generic manager for one user. It needs a
+matching Rust runner on macOS or dynamically linked Linux. The static Linux
+musl releases and Windows cannot run these libraries. A JS-only installation
+needs a compatible local runner. This command never downloads one.
+
+**Only register code and dependencies you trust.** A module runs with your
+user permissions in your working directory. It can read your files and
+environment and start processes. Its initializers can execute before the host
+can even check the entry point. Process isolation keeps native code out of
+the server. It provides no security sandbox.
+
+## Try a command
+
+Save this example as `hello.rs`.
+
+```rust
+use std::ffi::{c_char, c_int, CStr};
+
+/// # Safety
+/// The host lends argc valid C string pointers for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn ay_mod_main_v1(argc: c_int, argv: *const *const c_char) -> c_int {
+    std::panic::catch_unwind(|| {
+        let args = unsafe { std::slice::from_raw_parts(argv, argc as usize) };
+        for arg in args {
+            println!("{}", unsafe { CStr::from_ptr(*arg) }.to_string_lossy());
+        }
+        0
+    }).unwrap_or(1)
+}
+```
+
+Build for the same OS and architecture as the host. Use `libhello.so` on
+Linux in place of `libhello.dylib`.
+
+```sh
+rustc --edition 2021 --crate-type cdylib hello.rs
+ay mod add hello ./libhello.dylib
+ay mod ls
+ay hello --version -- "two words"
+ay mod run hello --version -- "two words"
+```
+
+Both invocations print four lines beginning with `hello`. The command owns
+every remaining argument. Put its name first. A flag before the name stays
+with the manager. `cy` and other agent-bound aliases still interpret ordinary
+words as prompt text.
+
+After rebuilding the library, use `ay mod update hello ./libhello.dylib`.
+`ay mod rollback hello` swaps the current and previous copies. `ay mod rm hello`
+removes the registration. Adding a duplicate or updating an unknown name
+fails. If invocation reports a missing symbol, wrong architecture or missing
+dependency, roll back or update with a compatible build.
+
+## Resolution and storage
+
+- Names match `[a-z][a-z0-9-]{0,47}`. Built-ins, manager commands, agent
+  names and bound aliases take precedence. A newly configured agent can
+  shadow an existing registration. Removal remains available.
+- JSON and YAML configuration can reserve agent names. Where legacy
+  `config.ts` files make a static decision impossible, shortcuts stay with
+  the original dispatcher. Use `ay mod run NAME` to address a module explicitly.
+- The catalog lives under `~/.agent-yes/modules` or the user's absolute
+  `$AGENT_YES_HOME/modules`. The store and its parent must be user-owned
+  directories with no group or other write access. A repository, its
+  `.env` file and the command search path cannot register modules.
+- Add and update copy the named regular file. Writers take a lock and
+  replace a per-name record by atomic rename. Each invocation opens an
+  absolute snapshot path once. A running call finishes with its original
+  code. Listing and changes never open a library for execution.
+  Superseded snapshots remain on disk so readers can finish opening them.
+  Only the current and previous versions are selectable.
+
+## ABI v1
+
+Export the following unmangled C entry point.
+
+```c
+int ay_mod_main_v1(int argc, const char *const *argv);
+```
+
+`argc` includes the registered name in `argv[0]`. The remaining pointers
+address NUL-terminated arguments. `argv[argc]` is null. The host owns this
+memory for the call. Native Unix arguments preserve bytes and the JS entry
+forwards the strings it received. Use inherited stdin, stdout and stderr.
+Return a process exit code from 0 to 255. Flush output and finish any work
+using the library before returning. Never unwind across the C boundary.
+
+The native CLI replaces itself with a fresh worker via Unix `exec`. Bun uses
+the package's existing exec helper when available. Other JS invocations wait
+for a child with inherited stdio. No long-running server loads the module.
+The worker accepts only registered names and repeats the ownership and
+reservation checks.
+
+To call a manager command, use `std::process::Command::new(std::env::current_exe()?)`
+with separate arguments such as `["fleet", "--help"]`. Keep the worker's
+environment. The npm command resolves its package, and the JS entry passes
+the package's launcher in `AGENT_YES_JS_CLI` unless the user already set it.
+When Node starts a module, callbacks use that same Node executable to run
+the package entry. They need neither Bun nor a second runtime lookup on PATH.
+An explicit `AGENT_YES_JS_CLI` is invoked directly as an executable.
+When starting a standalone development binary, set
+`AGENT_YES_JS_CLI="$PWD/dist/agent-yes.js"` to keep callbacks on the same
+build. Otherwise the standalone runner looks for `ay` on the command path.
+
+The argument convention follows [Cargo's forwarding rules](https://doc.rust-lang.org/cargo/reference/external-tools.html#custom-subcommands).
+Built-ins retain priority as in [kubectl](https://kubernetes.io/docs/tasks/extend-kubectl/kubectl-plugins/).
+Both tools find executables on the search path. Native loading here requires
+an explicit registration because [loading a library executes initialization code](https://docs.rs/libloading/latest/libloading/struct.Library.html#safety).
+
+## Verify from a checkout
+
+The integration test compiles a synthetic library. It exercises the native
+runner, an npm command layout and the JS entry with temporary homes.
+
+```sh
+bun run build
+cargo build --manifest-path rs/Cargo.toml
+AY_TEST_MOD_JS="$PWD/dist/agent-yes.js" cargo test --manifest-path rs/Cargo.toml --test command_mod
+```
+
+The Node test suite also runs `ts/tests/command-mod-node.spec.ts` when
+both entries are built on macOS or Linux. It checks callbacks with Bun
+absent, with an empty search directory and with a custom launcher.

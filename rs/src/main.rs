@@ -7,6 +7,7 @@ use agent_yes::{
 mod cli;
 mod codex_restart;
 mod codex_sessions;
+mod command_mod;
 mod config;
 #[cfg(any(windows, test))]
 mod conpty_mode_filter;
@@ -178,7 +179,16 @@ fn warn_cwd_passthrough() {
 fn main() -> Result<()> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     use front_door_os::{Checked, Role};
-    match front_door_os::role() {
+    let role = front_door_os::role();
+    match command_mod::dispatch(&role) {
+        Ok(Some(code)) => std::process::exit(code),
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("ay mod: {error:#}");
+            std::process::exit(1);
+        }
+    }
+    match role {
         Role::Standalone => {
             // Handle `agent-yes serve ...` before `runner_main` starts its
             // tokio runtime so env vars can be cleaned single-threaded and

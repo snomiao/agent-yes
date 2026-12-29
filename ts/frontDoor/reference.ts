@@ -263,7 +263,7 @@ export function isNotUtf8(text: string): boolean {
 
 /** A1's condition: the expression of ts/cli.ts, copied. */
 function versionRequested(args: string[]): boolean {
-  return args[0] === "-v" || args.includes("--version");
+  return args[0] !== "mod" && (args[0] === "-v" || args.includes("--version"));
 }
 
 /** Whether `token` is a token of T4 other than the version tokens. */
@@ -394,7 +394,8 @@ export function isNativeSubcommand(args: string[]): boolean {
   const cmd = args[0];
   if (cmd === undefined) return false;
   const rest = args.slice(1);
-  if (cmd === "usage" || cmd === "reap" || cmd === "whoami" || cmd === "kill") return true;
+  if (cmd === "usage" || cmd === "reap" || cmd === "whoami" || cmd === "kill" || cmd === "mod")
+    return true;
   if (cmd === "ls" || cmd === "list") {
     return !rest.some(
       (a) =>
@@ -582,6 +583,10 @@ export function decide(command: "ay", args: string[], probes: Probes): Decision 
   // G0, G1
   if (args.some(isNotUtf8)) return back("args-not-utf8");
   if (probes.killSwitch) return back("kill-switch");
+
+  // The pure corpus models an empty catalog. A registered name follows
+  // this same path, tested with the actual catalog by rs/tests/command_mod.rs.
+  if (args[0] === "mod") return { outcome: "native", runnerArgs: [...args] };
 
   // A version request: the guards, then A1.
   if (versionRequested(args)) {

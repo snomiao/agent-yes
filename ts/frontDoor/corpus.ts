@@ -186,13 +186,15 @@ function subcommandWords(): string[] {
 }
 
 function groupB(): Case[] {
-  return subcommandWords().flatMap((w) =>
+  const cases = subcommandWords().flatMap((w) =>
     [[w], [w, "x"], ["-y", w], ["--timeout", "5s", w]].map((args) => ({
       group: "B",
       args,
       probes: {},
     })),
   );
+  cases.push({ group: "B", args: ["mod", "run", "sample", "--version", "--"], probes: {} });
+  return cases;
 }
 
 function groupC(): Case[] {
@@ -1251,6 +1253,7 @@ export const MIRRORED_SOURCES = [
   "agent-yes.config.ts",
   "ts/agentYesHome.ts",
   "ts/cli.ts",
+  "ts/commandModules.ts",
   "ts/configLoader.ts",
   "ts/configShared.ts",
   "ts/cwdConflictWarn.ts",
