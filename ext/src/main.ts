@@ -1426,7 +1426,9 @@ function start() {
     if (step !== "open") return;
     GM_setValue("relayOpening", now);
     GM_setValue("relayOpens", opens + 1);
-    GM_openInTab(relayUrl().href, { active: false, insert: true, setParent: true });
+    const tab = GM_openInTab(relayUrl().href, { active: false, insert: true, setParent: true });
+    // A closing tab's own goodbye often gets lost; the manager tells the opener reliably.
+    if (tab) tab.onclose = () => GM_setValue("relayClosed", Date.now());
   }
   if (isRelay()) {
     const beat = () => {
