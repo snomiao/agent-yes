@@ -1,0 +1,96 @@
+// The JS entry only tests for a registration. Rust owns the record format,
+// name checks, locking and all native execution. Never look for a plugin on PATH.
+import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync } from "node:fs";
+import { constants } from "node:os";
+import path from "node:path";
+import { invokedCliName } from "./invokedCli.ts";
+import { ownEnv, ownValue } from "./ownEnv.ts";
+import { findRustBinary } from "./rustBinary.ts";
+
+export function hasRegistration(
+  name: string,
+  home = ownValue("HOME"),
+  root = ownValue("AGENT_YES_HOME"),
+) {
+  if (!/^[a-z][a-z0-9-]{0,47}$/.test(name)) return false;
+  const dir = root ?? (home && path.join(home, ".agent-yes"));
+  if (!dir || !path.isAbsolute(dir)) return false;
+  try {
+    return (
+      lstatSync(path.join(dir, "modules", name + ".json"), { throwIfNoEntry: false })?.isFile() ??
+      false
+    );
+  } catch {
+    return false;
+  }
+}
+
+// No flag scanning here. In particular --version, --worktree and -- belong
+// to the module, and a word in a bound alias's prompt is never a shortcut.
+export async function moduleArgs(argv: string[]): Promise<string[] | undefined> {
+  const name = argv[2];
+  if (!name || invokedCliName(argv)) return;
+  if (name === "mod") return argv.slice(3);
+  if (!hasRegistration(name)) return;
+  const { isSubcommand } = await import("./subcommands.ts");
+  if (isSubcommand(name, true)) return;
+  // The normal CLI evaluates legacy TS configuration and can write schema
+  // hints. Leave shortcuts to that path when the CLI names need code to
+  // determine them. Never evaluate project code to select a native library.
+  const home = ownValue("HOME");
+  if (
+    (home && existsSync(path.join(home, ".agent-yes/config.ts"))) ||
+    existsSync(".agent-yes/config.ts") ||
+    existsSync("node_modules/.agent-yes/config.ts")
+  )
+    return;
+  const { loadCascadingConfig } = await import("./configLoader.ts");
+  const { loadSharedCliDefaults } = await import("./configShared.ts");
+  if (
+    Object.hasOwn(await loadSharedCliDefaults(), name) ||
+    Object.hasOwn((await loadCascadingConfig()).clis ?? {}, name)
+  )
+    return;
+  return ["run", name, ...argv.slice(3)];
+}
+
+export async function runModuleCommand(args: string[], replaceCli = false): Promise<number> {
+  try {
+    if (process.platform !== "darwin" && process.platform !== "linux") {
+      throw new Error("native commands require macOS or a dynamically linked Linux runner");
+    }
+    // ownEnv makes relative settings absolute for other callers. Never let
+    // that turn the invoking repository into a module store.
+    const root = ownValue("AGENT_YES_HOME") ?? ownValue("HOME");
+    if (!root || !path.isAbsolute(root))
+      throw new Error("the module store needs an absolute home directory");
+    const binary = findRustBinary(false, { lookOnly: true });
+    if (!binary || !path.isAbsolute(binary)) {
+      throw new Error(
+        "no local Rust runner. Install the matching native package or build rs/Cargo.toml",
+      );
+    }
+    // An older runner refuses this CLI name, even when the tail includes
+    // launcher options. A novel flag alone would be forwarded to an agent.
+    const workerArgs = ["--cli=ay-mod-v1", "--", ...args];
+    const env = ownEnv();
+    // current_exe() in the module may be an npm platform runner. Give
+    // manager callbacks the JS entry from this package, independent of PATH.
+    const launcher = path.resolve(import.meta.dirname ?? import.meta.dir, "../dist/agent-yes.js");
+    if (!env.AGENT_YES_JS_CLI && existsSync(launcher)) env.AGENT_YES_JS_CLI = launcher;
+    // Only the executable entry can replace itself. An embedded caller of
+    // runSubcommand must keep its own process even under Bun.
+    if (replaceCli && process.versions.bun) {
+      const { execReplace } = await import("./execReplace.ts");
+      execReplace(binary, workerArgs, env);
+    }
+    const child = spawnSync(binary, workerArgs, { stdio: "inherit", env });
+    if (child.error) throw child.error;
+    if (child.signal) return 128 + constants.signals[child.signal];
+    return child.status ?? 1;
+  } catch (e) {
+    process.stderr.write(`ay mod: ${e instanceof Error ? e.message : String(e)}\n`);
+    return 1;
+  }
+}

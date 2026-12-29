@@ -1,0 +1,395 @@
+//! Explicit local CLI commands. Only this binary's short-lived worker opens a
+//! library. The server, the catalog writer and the JS launcher never load one.
+
+use crate::{
+    cli, config_loader,
+    front_door_os::{self, Role},
+};
+use agent_yes::own_env;
+use anyhow::{bail, ensure, Context, Result};
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
+};
+
+const HELP: &str = "ay mod add NAME FILE
+ay mod ls
+ay mod run NAME [ARGS...]   or   ay NAME [ARGS...]
+ay mod update NAME FILE
+ay mod rollback NAME
+ay mod rm NAME
+
+Only register trusted native libraries. They run with your permissions.
+Use a macOS or dynamically linked Linux runner and a matching library exporting ay_mod_main_v1.";
+
+// Old runners forward unfamiliar flags to an agent. An explicitly unsupported
+// CLI plus a literal -- makes them reject this request before any launch,
+// including when the module's own arguments contain --cli or --worktree.
+// This protocol only accepts catalog operations, never a path to execute.
+const WORKER: &str = "--cli=ay-mod-v1";
+
+fn valid(name: &str) -> bool {
+    name.len() <= 48
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+fn reserved(name: &str) -> bool {
+    cli::is_subcommand(name, true)
+        || cli::SUPPORTED_CLIS.contains(&name)
+        || name.ends_with("-yes")
+        || matches!(
+            name,
+            "ay" | "cy" | "cli" | "agent" | "ayrs" | "liagent" | "ay-mod-v1"
+        )
+        || config_loader::load_cascading_config()
+            .clis
+            .contains_key(name)
+}
+
+fn store() -> Result<PathBuf> {
+    let root = if let Some(dir) = own_env::own_var("AGENT_YES_HOME") {
+        PathBuf::from(dir)
+    } else {
+        PathBuf::from(own_env::own_var("HOME").context("set HOME to an absolute directory")?)
+            .join(".agent-yes")
+    };
+    ensure!(
+        root.is_absolute(),
+        "the module store needs an absolute home directory"
+    );
+    Ok(root.join("modules"))
+}
+
+fn entry(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.json"))
+}
+
+fn shortcut(name: &str) -> bool {
+    // Do not create a store, parse config or change the existing unknown-word
+    // path for people who have never registered this particular command.
+    store().is_ok_and(|dir| entry(&dir, name).is_file())
+        && !reserved(name)
+        // Dynamic CLI names are known only to JS. Leave the existing launch
+        // path alone in this case, including its treatment of --version.
+        && !own_env::home().join(".agent-yes/config.ts").exists()
+        && !Path::new(".agent-yes/config.ts").exists()
+        && !Path::new("node_modules/.agent-yes/config.ts").exists()
+}
+
+fn manager_name(path: &Path, worker: bool) -> bool {
+    path.file_stem()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| {
+            cli::invoked_cli_name(name).is_none() || (worker && cli::platform_runner(name))
+        })
+}
+
+pub fn dispatch(role: &Role) -> Result<Option<i32>> {
+    if matches!(role, Role::Orphan(_)) {
+        return Ok(None);
+    }
+    let mut raw = env::args_os();
+    let Some(program) = raw.next() else {
+        return Ok(None);
+    };
+    let Some(first) = raw.next() else {
+        return Ok(None);
+    };
+    let Some(word) = first.to_str() else {
+        return Ok(None);
+    };
+    let worker = word == WORKER;
+    if !worker && !valid(word) {
+        return Ok(None);
+    }
+    // A symlink named cy remains bound even if current_exe resolves to ay.
+    // Only the internal protocol can enter through a platform runner.
+    if !manager_name(Path::new(&program), worker)
+        || (matches!(role, Role::Standalone)
+            && !env::current_exe().is_ok_and(|p| manager_name(&p, worker)))
+        || (matches!(role, Role::Command(_))
+            && !worker
+            && env::var_os("AGENT_YES_NO_NATIVE").is_some())
+    {
+        return Ok(None);
+    }
+    if worker && raw.next().as_deref() != Some(OsStr::new("--")) {
+        bail!("invalid module worker request, use ay mod help");
+    }
+    let args: Vec<_> = if worker || word == "mod" {
+        raw.collect()
+    } else if shortcut(word) {
+        [OsString::from("run"), first]
+            .into_iter()
+            .chain(raw)
+            .collect()
+    } else {
+        return Ok(None);
+    };
+    if let Role::Command(command) = role {
+        front_door_os::forget_launcher_env(command);
+    }
+    if args.len() <= 1
+        && args
+            .first()
+            .is_none_or(|a| a == "--help" || a == "help" || a == "-h")
+    {
+        println!("{HELP}");
+        return Ok(Some(0));
+    }
+    #[cfg(unix)]
+    {
+        ensure!(cfg!(target_os = "macos") || cfg!(all(target_os = "linux", not(target_feature = "crt-static"))),
+            "native commands need macOS or a dynamically linked Linux runner (static musl builds cannot load libraries)");
+        unix::run(&args, worker).map(Some)
+    }
+    #[cfg(not(unix))]
+    bail!("native commands need macOS or a dynamically linked Linux runner")
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+    use std::{
+        ffi::{c_char, c_int, CString},
+        fs::{self, DirBuilder, File, OpenOptions},
+        io::{self, Write},
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+            process::CommandExt,
+        },
+        process::Command,
+    };
+    use tempfile::NamedTempFile;
+    use uuid::Uuid;
+
+    #[derive(Serialize, Deserialize)]
+    struct Entry {
+        current: String,
+        previous: Option<String>,
+    }
+
+    fn private(meta: &fs::Metadata) -> bool {
+        // SAFETY: geteuid takes no arguments and has no preconditions.
+        meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o022 == 0
+    }
+
+    fn directory(dir: &Path, create: bool) -> Result<bool> {
+        for d in [dir.parent().unwrap(), dir] {
+            if create {
+                DirBuilder::new().recursive(true).mode(0o700).create(d)?;
+            } else if !d.try_exists()? {
+                return Ok(false);
+            }
+            let meta = fs::symlink_metadata(d)?;
+            ensure!(
+                meta.is_dir() && private(&meta),
+                "use a user-owned module directory without symlinks or group/other write access"
+            );
+        }
+        Ok(true)
+    }
+
+    fn open(path: &Path, lock: bool) -> Result<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(lock)
+            .create(lock)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let meta = file.metadata()?;
+        ensure!(
+            meta.is_file() && private(&meta),
+            "expected a user-owned regular file without group/other write access"
+        );
+        Ok(file)
+    }
+
+    fn read(dir: &Path, name: &str) -> Result<Entry> {
+        let file = open(&entry(dir, name), false)
+            .with_context(|| format!("cannot read registration for '{name}' (see ay mod ls)"))?;
+        let record: Entry = serde_json::from_reader(file).context("invalid module registration")?;
+        for id in std::iter::once(&record.current).chain(&record.previous) {
+            ensure!(
+                id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid snapshot ID"
+            );
+        }
+        Ok(record)
+    }
+
+    fn library(dir: &Path, id: &str) -> PathBuf {
+        dir.join(format!("module-{id}{}", env::consts::DLL_SUFFIX))
+    }
+
+    fn snapshot(dir: &Path, source: &OsStr) -> Result<String> {
+        let mut input = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(source)
+            .context("cannot open local library file")?;
+        ensure!(
+            input.metadata()?.is_file(),
+            "expected a regular library file"
+        );
+        let mut copy = NamedTempFile::new_in(dir)?;
+        io::copy(&mut input, &mut copy)?;
+        copy.as_file().sync_all()?;
+        let id = Uuid::new_v4().simple().to_string();
+        copy.persist_noclobber(library(dir, &id))?;
+        Ok(id)
+    }
+
+    fn list(dir: &Path) -> Result<()> {
+        if !directory(dir, false)? {
+            return Ok(());
+        }
+        let mut names = Vec::new();
+        for item in fs::read_dir(dir)? {
+            let file = item?.file_name();
+            if let Some(name) = file
+                .to_str()
+                .and_then(|s| s.strip_suffix(".json"))
+                .filter(|n| valid(n))
+            {
+                names.push(name.to_owned());
+            }
+        }
+        names.sort();
+        for name in names {
+            let e = read(dir, &name)?;
+            println!(
+                "{name}  {}{}",
+                e.current,
+                if e.previous.is_some() {
+                    "  (rollback available)"
+                } else {
+                    ""
+                }
+            );
+        }
+        Ok(())
+    }
+
+    fn change(dir: &Path, op: &str, name: &str, file: Option<&OsString>) -> Result<()> {
+        ensure!(directory(dir, op == "add")?, "unknown command '{name}'");
+        let lock = open(&dir.join(".lock"), true)?;
+        lock.lock()?;
+        let path = entry(dir, name);
+        let exists = path.try_exists()?;
+        if op == "add" {
+            ensure!(!exists, "'{name}' already registered, use ay mod update");
+        } else {
+            ensure!(exists, "unknown command '{name}'");
+        }
+        if op == "rm" {
+            fs::remove_file(path)?;
+        } else {
+            let next = match op {
+                "add" => Entry {
+                    current: snapshot(dir, file.unwrap())?,
+                    previous: None,
+                },
+                "update" => {
+                    let old = read(dir, name)?;
+                    Entry {
+                        current: snapshot(dir, file.unwrap())?,
+                        previous: Some(old.current),
+                    }
+                }
+                "rollback" => {
+                    let mut old = read(dir, name)?;
+                    let previous = old.previous.as_mut().context("no previous snapshot")?;
+                    open(&library(dir, previous), false)
+                        .context("previous snapshot unavailable")?;
+                    std::mem::swap(&mut old.current, previous);
+                    old
+                }
+                _ => unreachable!(),
+            };
+            // A reader gets one entire generation. Retain old files so that a
+            // reader between resolving and opening one can finish undisturbed.
+            let mut temp = NamedTempFile::new_in(dir)?;
+            serde_json::to_writer(&mut temp, &next)?;
+            temp.flush()?;
+            temp.as_file().sync_all()?;
+            temp.persist(path)?;
+        }
+        println!("{op} {name}");
+        Ok(())
+    }
+
+    pub(super) fn run(args: &[OsString], worker: bool) -> Result<i32> {
+        let dir = store()?;
+        if args == ["ls"] {
+            list(&dir)?;
+            return Ok(0);
+        }
+        let [op, raw, rest @ ..] = args else {
+            bail!("{HELP}")
+        };
+        let op = op.to_str().unwrap_or_default();
+        let name = raw
+            .to_str()
+            .filter(|s| valid(s))
+            .context("use 1-48 lowercase letters, digits or hyphens starting with a letter")?;
+        // Even an older registration loses to a new built-in or configured CLI.
+        // Removal must remain available to clean up such a shadowed name.
+        ensure!(
+            op == "rm" || !reserved(name),
+            "'{name}' is reserved by ay or a configured agent"
+        );
+        match (op, rest) {
+            ("run", _) if worker => {
+                ensure!(directory(&dir, false)?, "unknown command '{name}'");
+                let record = read(&dir, name)?;
+                invoke(&library(&dir, &record.current), &args[1..])
+            }
+            ("run", _) => {
+                let mut child = Command::new(env::current_exe()?);
+                // Replace only this CLI invocation. A long-running command
+                // keeps the PID, terminal and signal target of the caller.
+                let error = own_env::own_env(&mut child)
+                    .args([WORKER, "--"])
+                    .args(args)
+                    .exec();
+                Err(error).context("cannot start the native command worker")
+            }
+            ("add" | "update", [_]) | ("rollback" | "rm", []) => {
+                change(&dir, op, name, rest.first())?;
+                Ok(0)
+            }
+            _ => bail!("{HELP}"),
+        }
+    }
+
+    type Main = unsafe extern "C" fn(c_int, *const *const c_char) -> c_int;
+
+    fn invoke(path: &Path, args: &[OsString]) -> Result<i32> {
+        open(path, false).context("missing or unsafe snapshot, use ay mod update or rollback")?;
+        let strings = args
+            .iter()
+            .map(|s| CString::new(s.as_bytes()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut argv: Vec<_> = strings.iter().map(|s| s.as_ptr()).collect();
+        argv.push(std::ptr::null());
+        // SAFETY: registration is an explicit trust decision covering constructors,
+        // dependencies, the exact C signature and termination. Both the library and
+        // the borrowed strings outlive the call. A worker makes only one such call.
+        unsafe {
+            let lib = libloading::Library::new(path)
+                .context("cannot load snapshot, check library architecture and dependencies")?;
+            let entry = lib
+                .get::<Main>(b"ay_mod_main_v1\0")
+                .context("missing ay_mod_main_v1, use ay mod update or rollback")?;
+            Ok(entry(strings.len().try_into()?, argv.as_ptr()))
+        }
+    }
+}

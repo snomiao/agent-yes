@@ -77,6 +77,7 @@ pub const SUBCOMMANDS: &[&str] = &[
 /// on the manager entry). Mirrors `MANAGER_SUBCOMMANDS` in ts/subcommands.ts.
 pub const MANAGER_SUBCOMMANDS: &[&str] = &[
     "feedback",
+    "mod",
     // manage this host
     "auth",
     "box",
@@ -111,7 +112,7 @@ pub fn is_subcommand(name: &str, manager_commands: bool) -> bool {
 /// the generic `ay`/`agent-yes`/`cli` manager entry. Used to tell a cli-bound
 /// alias apart from the manager so manager-only subcommands (setup) don't hijack
 /// an alias's prompt.
-fn invoked_cli_name(exe_base: &str) -> Option<String> {
+pub(crate) fn invoked_cli_name(exe_base: &str) -> Option<String> {
     let base = exe_base
         .strip_suffix(".js")
         .or_else(|| exe_base.strip_suffix(".ts"))
@@ -129,6 +130,19 @@ fn invoked_cli_name(exe_base: &str) -> Option<String> {
         "cy" => Some("claude".to_string()),
         other => Some(other.to_string()),
     }
+}
+
+/// A platform runner is not a bound agent alias. A JS-launched command
+/// module can call current_exe() with a manager verb and a pinned JS launcher.
+pub(crate) fn platform_runner(name: &str) -> bool {
+    matches!(
+        name,
+        "agent-yes-native"
+            | "agent-yes-darwin-arm64"
+            | "agent-yes-darwin-x64"
+            | "agent-yes-linux-x64-musl"
+            | "agent-yes-linux-arm64-musl"
+    )
 }
 
 /// Whether the current executable was invoked as a generic manager entry
@@ -183,7 +197,10 @@ pub fn maybe_delegate_subcommand() -> Option<i32> {
     {
         return Some(delegate_to_js(&raw[1..]));
     }
-    if !should_delegate(first, &exe_base) {
+    let module_callback = platform_runner(&exe_base)
+        && agent_yes::own_env::own_var("AGENT_YES_JS_CLI").is_some()
+        && is_subcommand(first, true);
+    if !should_delegate(first, &exe_base) && !module_callback {
         return None;
     }
     Some(delegate_to_js(&raw[1..]))

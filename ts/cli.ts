@@ -17,6 +17,7 @@ import { checkAndAutoUpdate, displayVersion, versionString } from "./versionChec
 import { agentRuntime, getRustBinary, runnerOrNothing } from "./rustBinary.ts";
 import { buildRustArgs } from "./buildRustArgs.ts";
 import { launchRuntime } from "./launchRuntime.ts";
+import { moduleArgs, runModuleCommand } from "./commandModules.ts";
 
 // What `--version` says runs: this TypeScript CLI, and what would run the
 // agent this very command line starts (the Rust binaries' own `--version`,
@@ -29,6 +30,11 @@ const runtimeNote = () => {
     return "ts";
   }
 };
+
+// Only an explicit module operation or a registered manager shortcut owns
+// its full argument tail. Resolve those before scanning for global options.
+const moduleCommand = await moduleArgs(process.argv);
+if (moduleCommand) process.exit(await runModuleCommand(moduleCommand, true));
 
 // Ultra-fast path: skip heavy init for --version/-v
 {

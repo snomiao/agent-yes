@@ -424,6 +424,16 @@ restartWithoutContinueArg updateAvailable autoRetry needsInput scrolledUp resume
 
 ### 3.5 The rules, in evaluation order
 
+The manager first checks for [local command modules](command-modules.md).
+Orphans still exit as in 2.4 and the npm kill switch still hands back.
+`rs/src/command_mod.rs` accepts `mod` or an exact registered shortcut before
+converting the argument tail to strings, preserving raw Unix arguments.
+`ts/commandModules.ts` makes the corresponding decision before the version and
+worktree scans. Both leave bound aliases, existing commands and CLI names
+alone. The pure decision fixtures model an empty catalog, including `mod run`
+with a literal `--version`. The process tests in `rs/tests/command_mod.rs`
+cover registered shortcuts, re-exec and changing the catalog during a call.
+
 The first rule whose condition holds decides. `args` is `argv[1..]`; `dash` is the index of the
 first `--` in `args`, or `args.len()`. The order is:
 
