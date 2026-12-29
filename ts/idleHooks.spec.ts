@@ -107,10 +107,10 @@ describe("on-idle", () => {
     for (const cli of ["claude", "agy"]) expect(() => validateIdleRequest(hint, cli)).not.toThrow();
     for (const cli of ["opencode", "codex"]) expect(() => validateIdleRequest(hint, cli)).toThrow();
   });
-  it("rejects unverified identity", async () => {
+  it("rejects unsupported platforms or unverified identity", async () => {
     vi.stubEnv("AGENT_YES_PID", undefined);
     await expect(cmdOnIdle([], async () => ({ agent: null, via: "observed" }))).rejects.toThrow(
-      /verified/,
+      process.platform === "win32" ? /Unix runner/ : /verified/,
     );
   });
   it.skipIf(process.platform === "win32")(
