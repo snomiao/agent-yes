@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IdleWaiter } from "../idleWaiter.ts";
 import { ReadyManager } from "../ReadyManager.ts";
 import {
+  exitGraceMs,
   sendEnter,
   shouldHandleRobustExit,
   shutdownAgent,
@@ -94,4 +95,15 @@ it("keeps fatal exit bookkeeping subject to the original robust flag", () => {
   expect(shouldHandleRobustExit(true, true, 1111, 1111)).toBe(true);
   expect(shouldHandleRobustExit(false, true, 1111, 1111)).toBe(false);
   expect(shouldHandleRobustExit(false, false, 2222, 1111)).toBe(false);
+});
+
+describe("exitGraceMs", () => {
+  it("defaults to 2 s and reads AGENT_YES_EXIT_GRACE_MS", () => {
+    expect(exitGraceMs(undefined)).toBe(2000);
+    expect(exitGraceMs("600000")).toBe(600000);
+    expect(exitGraceMs(" 0 ")).toBe(0);
+    expect(exitGraceMs("")).toBe(2000);
+    expect(exitGraceMs("soon")).toBe(2000);
+    expect(exitGraceMs("-5")).toBe(2000);
+  });
 });

@@ -117,15 +117,21 @@ export async function prepareBoxLaunch(
   argv: string[],
   launch: { cli: string; ayFlags: string[]; args: string[] },
 ): Promise<void> {
-  const { cli, args } = launch;
-  const { takeBoxFlags, resumeSessionId } = await import("./forkPlan.ts");
-  const { flags, rest: ayFlags } = takeBoxFlags(launch.ayFlags);
+  const { cli } = launch;
+  const { pullBoxFlags, takeBoxFlags, resumeSessionId } = await import("./forkPlan.ts");
+  // Box flags count on either side of the CLI name (up to a literal `--`).
+  const after = pullBoxFlags(cli, launch.args);
+  const args = after.rest;
+  const { flags, rest } = takeBoxFlags([...launch.ayFlags, ...after.box]);
   const { loadPrefs } = await import("./prefs.ts");
   const { prefs } = loadPrefs(); // validate early: a broken prefs file fails before anything starts
   const p = prefs.clis[cli];
   if (p && !p.enabled) throw new Error(`${cli} is disabled in box prefs`);
   const fork = await import("./fork.ts");
   const say = (m: string) => process.stderr.write(m);
+  for (const n of after.notes) say(n);
+  // A -p / non-interactive run ends by itself once the agent is done (then hands back).
+  const ayFlags = [...rest, ...(await oneShotFlags(rest, cli, args, Boolean(process.stdin.isTTY)))];
   const cwd = process.cwd();
 
   const sid = resumeSessionId(cli, args);
@@ -198,6 +204,8 @@ export async function prepareBoxLaunch(
     record.mode === "fork" && record.clone ? path.join(record.clone, record.rel) : record.launchCwd;
   if (path.resolve(dir) !== path.resolve(cwd)) process.chdir(dir);
   process.env[fork.RUN_ENV] = record.id;
+  // After an idle-timeout exit command, let the shim hand the work back before ay reaps it.
+  process.env.AGENT_YES_EXIT_GRACE_MS ??= String(BOX_EXIT_GRACE_MS);
 
   const shim = ensureShim(process.execPath, boxExecEntry(), cli);
   process.env[SHIM_ENV] = shim;
@@ -206,6 +214,64 @@ export async function prepareBoxLaunch(
     ...(process.env.PATH ?? "").split(path.delimiter).filter((d) => d && d !== shim),
   ].join(path.delimiter);
   argv.splice(2, argv.length - 2, ...ayFlags, cli, ...args);
+}
+
+/**
+ * How long a `-p` / non-interactive box run may sit idle, with no working
+ * marker on screen, before ay ends it (the CLI's exit command) and hands back.
+ */
+export const ONE_SHOT_IDLE = "30s";
+
+/** How long ay waits for a box run to exit (and hand back) after its exit command. */
+export const BOX_EXIT_GRACE_MS = 10 * 60_000;
+
+/**
+ * The ay flags that end a one-shot box run by itself. A run is one-shot when
+ * it has `-p`/`--prompt` (on either side of the CLI name), or stdin is not a terminal. It already ends
+ * when the user picked an idle rule (`--timeout`, also `--timeout 0` to keep
+ * it open, `--idle`, `--idle-action`), or is `codex exec`, which exits on its
+ * own. Interactive runs are unchanged. Pure — unit-tested.
+ */
+export function oneShotPlan(o: {
+  explicitPrompt?: string;
+  exitOnIdle?: number;
+  idleAction?: string;
+  cli: string;
+  cliArgs: readonly string[];
+  /** The whole line before a literal `--`. */
+  words: readonly string[];
+  stdinTty: boolean;
+}): string[] {
+  // `-p` may sit after the CLI name too (`ay box claude -p "…"`): the runner takes it as ay's.
+  const promptFlag = /^(?:-p|--prompt(?:=.*)?|--print)$/;
+  if (o.explicitPrompt === undefined && !o.words.some((w) => promptFlag.test(w)) && o.stdinTty)
+    return [];
+  if ((o.exitOnIdle ?? 0) > 0 || o.idleAction) return [];
+  const idleRule = /^--(?:timeout|idle-timeout|idle|exit-on-idle|idle-action|ia)(?:=|$)/;
+  if (o.words.some((w) => idleRule.test(w))) return [];
+  if (o.cli === "codex" && o.cliArgs.includes("exec")) return [];
+  return ["--timeout", ONE_SHOT_IDLE];
+}
+
+async function oneShotFlags(
+  ayFlags: string[],
+  cli: string,
+  args: string[],
+  stdinTty: boolean,
+): Promise<string[]> {
+  const { parseCliArgs } = await import("../parseCliArgs.ts");
+  const line = [...ayFlags, cli, ...args];
+  const c = parseCliArgs([process.execPath, "ay", ...line], undefined, { quiet: true });
+  const dd = line.indexOf("--");
+  return oneShotPlan({
+    explicitPrompt: c.explicitPrompt,
+    exitOnIdle: c.exitOnIdle,
+    idleAction: c.idleAction,
+    cli,
+    cliArgs: c.cliArgs,
+    words: dd < 0 ? line : line.slice(0, dd),
+    stdinTty,
+  });
 }
 
 /** A resume of a recorded session: same clone (re-made from its branch if pruned) or folder. */

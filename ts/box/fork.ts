@@ -1033,6 +1033,18 @@ export async function applyRun(id: string, paths: string[], cwd = process.cwd())
   }
 }
 
+/** What `dropRun` would remove, as one line for the confirm. Pure. */
+export function describeDrop(r: BoxRecord): string {
+  const parts: string[] = [];
+  if (r.kind === "repo" && r.branch)
+    parts.push(r.userBranch ? `your branch ${r.branch} is kept` : `branch ${r.branch}`);
+  if (r.clone && !r.pruned) parts.push(`clone ${r.clone}`);
+  if (r.patch) parts.push(`patch ${r.patch}`);
+  parts.push("record");
+  const unsaved = r.mode === "fork" && !r.fetched ? " — never handed back" : "";
+  return `${r.id} (${r.mode}${unsaved}): ${parts.join(", ")}`;
+}
+
 /** Forget a run: delete its branch (or patch), its clone and its record. */
 export async function dropRun(id: string): Promise<string> {
   const r = mustRecord(id);

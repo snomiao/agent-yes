@@ -5,7 +5,7 @@ use crate::config::CliConfig;
 use crate::idle_hooks::IdleHooks;
 use crate::idle_waiter::IdleWaiter;
 use crate::log_files::LogWriter;
-use crate::messaging::{send_ctrl_c, send_esc, send_text, MessageContext};
+use crate::messaging::{send_ctrl_c, send_esc, send_text, submit_text, MessageContext};
 use crate::pty_spawner::{get_terminal_size, PtyContext};
 use crate::queued_immediate::QueuedImmediate;
 use crate::ready_manager::ReadyManager;
@@ -253,6 +253,17 @@ pub(crate) fn build_retry_message(
         next = fmt_dur_secs(next_backoff_secs),
         give_up = fmt_dur_secs(RETRY_GIVE_UP_SECS),
     )
+}
+
+/// How long a CLI may take to exit after ay typed its exit command (idle
+/// timeout) before ay reaps it: `AGENT_YES_EXIT_GRACE_MS`, default 10 s.
+/// `ay box` sets it long enough for a run to hand its work back.
+pub fn exit_grace() -> Duration {
+    exit_grace_from(std::env::var("AGENT_YES_EXIT_GRACE_MS").ok().as_deref())
+}
+
+fn exit_grace_from(v: Option<&str>) -> Duration {
+    Duration::from_millis(v.and_then(|s| s.trim().parse().ok()).unwrap_or(10_000))
 }
 
 /// Agent context - centralized session state
@@ -1228,6 +1239,10 @@ impl AgentContext {
         let mut heartbeat = tokio::time::interval(Duration::from_millis(HEARTBEAT_INTERVAL_MS));
         let mut force_ready_sent = false;
         let exit_code: i32;
+        // Set when the idle timeout typed the CLI's exit command: the CLI then
+        // gets `exit_grace()` to exit by itself (printing its resume hint, a box
+        // run handing its work back) before the group is reaped.
+        let mut idle_exit_sent: Option<Instant> = None;
 
         // Save the original Windows mode BEFORE crossterm changes it. Saving
         // after enable_raw_mode would restore LINE/ECHO/PROCESSED as disabled.
@@ -1776,7 +1791,15 @@ impl AgentContext {
                     // Check for idle timeout
                     // (not between an idle message and its Enter: an exit command
                     // would be appended to it).
-                    if let Some(timeout) = timeout_ms.filter(|_| !self.idle_hooks.delivering()) {
+                    if let Some(sent) = idle_exit_sent {
+                        if sent.elapsed() > exit_grace() {
+                            info!("CLI did not exit within {:?} of the exit command", exit_grace());
+                            exit_code = 0;
+                            break;
+                        }
+                    } else if let Some(timeout) =
+                        timeout_ms.filter(|_| !self.idle_hooks.delivering())
+                    {
                         let idle = self
                             .idle_hooks
                             .exit_idle_ms(self.idle_waiter.idle_time_ms(), Instant::now());
@@ -1795,19 +1818,16 @@ impl AgentContext {
                             if !is_working {
                                 if let Some(action) = idle_action {
                                     info!("Idle timeout reached, performing idle action: {}", action);
-                                    send_text(&msg_ctx, action).await?;
-                                    send_text(&msg_ctx, "\n").await?;
+                                    submit_text(&msg_ctx, action).await?;
                                     self.idle_waiter.ping();
                                     self.mark_stdin_sent();
                                     self.idle_hooks.on_own_submission(Instant::now());
                                 } else {
                                     info!("Idle timeout reached ({}ms > {}ms), exiting", idle, timeout);
                                     for cmd in &self.cli_config.exit_command {
-                                        send_text(&msg_ctx, cmd).await?;
-                                        send_text(&msg_ctx, "\n").await?;
+                                        submit_text(&msg_ctx, cmd).await?;
                                     }
-                                    exit_code = 0;
-                                    break;
+                                    idle_exit_sent = Some(Instant::now());
                                 }
                             }
                         }
@@ -3435,6 +3455,16 @@ fn find_char_boundary(s: &str, at: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn exit_grace_defaults_to_ten_seconds_and_reads_the_env_value() {
+        use super::exit_grace_from;
+        use std::time::Duration;
+        assert_eq!(exit_grace_from(None), Duration::from_secs(10));
+        assert_eq!(exit_grace_from(Some("600000")), Duration::from_secs(600));
+        assert_eq!(exit_grace_from(Some(" 0 ")), Duration::ZERO);
+        assert_eq!(exit_grace_from(Some("soon")), Duration::from_secs(10));
+    }
 
     #[test]
     fn scroll_bottom_fires_only_when_scrolled_up_and_idle() {
