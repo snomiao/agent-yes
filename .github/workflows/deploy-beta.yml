@@ -19,6 +19,8 @@ on:
     paths:
       - "lab/ui/**"
       - "scripts/build-rgui.ts"
+      - "ext/**"
+      - "ts/ext/landing.ts"
       - ".github/workflows/deploy-beta.yml"
   workflow_dispatch:
 

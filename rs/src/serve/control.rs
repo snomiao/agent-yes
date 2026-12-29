@@ -48,6 +48,12 @@ fn ay_bin() -> Option<std::path::PathBuf> {
             }
         }
     }
+    ay_on_users_path()
+}
+
+/// Step 3 of `ay_bin`. What a project can put on PATH (`own_path`) counts only
+/// when there is no other: npx has its own package in such a directory.
+pub(super) fn ay_on_users_path() -> Option<std::path::PathBuf> {
     let shell = super::shell_env::login_shell_env();
     let pathext = cfg!(windows).then(|| {
         shell
@@ -56,14 +62,17 @@ fn ay_bin() -> Option<std::path::PathBuf> {
             .or_else(|| std::env::var("PATHEXT").ok())
             .unwrap_or_else(|| DEFAULT_PATHEXT.to_string())
     });
-    let is_file = |p: &std::path::Path| p.is_file();
-    shell
-        .as_ref()
-        .and_then(|env| env.get("PATH"))
-        .and_then(|path| ay_on_path(std::ffi::OsStr::new(path), pathext.as_deref(), is_file))
-        .or_else(|| {
-            std::env::var_os("PATH").and_then(|path| ay_on_path(&path, pathext.as_deref(), is_file))
-        })
+    let find = |path: &std::ffi::OsStr| ay_on_path(path, pathext.as_deref(), |p| p.is_file());
+    let recovered = shell.as_ref().and_then(|env| env.get("PATH"));
+    let paths: Vec<std::ffi::OsString> = recovered
+        .map(Into::into)
+        .into_iter()
+        .chain(std::env::var_os("PATH"))
+        .collect();
+    let mut users = paths.iter().map(|path| crate::own_env::own_path(path));
+    users
+        .find_map(|path| find(&path))
+        .or_else(|| paths.iter().find_map(|path| find(path)))
 }
 
 /// Whether `exe` is the `ay` command itself: its file name, without an
@@ -326,9 +335,7 @@ fn agent_command(
     // daemon-only vars pass through, and on recovery failure the daemon env is
     // inherited unchanged. Mirrors freshAgentEnv in ts/serve.ts.
     if let Some(env) = super::shell_env::login_shell_env() {
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
+        crate::own_env::overlay(&mut cmd, env);
     }
     if let Some(id) = agent_id {
         cmd.env("AGENT_YES_AGENT_ID", id);

@@ -148,10 +148,9 @@ fn an_orphan_exits_127_and_starts_nothing() {
     }
 }
 
+/// The package that the binary belongs to, as far as it looks at it.
 #[cfg(unix)]
-#[test]
-fn a_lost_record_with_a_valid_root_variable_is_the_command() {
-    let (_t, base) = temp();
+fn package(base: &Path) -> PathBuf {
     let root = base.join("pkg").join("agent-yes");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(
@@ -162,6 +161,78 @@ fn a_lost_record_with_a_valid_root_variable_is_the_command() {
         ),
     )
     .unwrap();
+    root
+}
+
+/// The JavaScript would write it a second time, behind the half that is there.
+#[cfg(unix)]
+#[test]
+fn a_note_that_does_not_fit_is_an_error_and_not_handed_back() {
+    use std::os::unix::process::CommandExt;
+    let (_t, base) = temp();
+    let ay = base.join("commands-0123456789ab").join("ay");
+    place_binary(&ay);
+    let state = base.join("home").join(".agent-yes");
+    std::fs::create_dir_all(&state).unwrap();
+    let agent = r#"{"pid":1111,"cli":"claude","prompt":null,"cwd":"/repo/alpha","log_file":null,"fifo_file":null,"status":"exited","exit_code":0,"exit_reason":null,"started_at":1700000000000,"wrapper_pid":null}"#;
+    std::fs::write(state.join("pids.jsonl"), format!("{agent}\n")).unwrap();
+    let notes = state.join("notes.jsonl");
+    let others: String = (1..7)
+        .map(|pid| format!("{{\"pid\":{pid},\"note\":\"n\",\"updated_at\":1}}\n"))
+        .collect();
+    // While it is added; and while the others are written without it, each with a longer
+    // time than before. A write that is too long is cut to what fits, and the next one is
+    // refused. When a file is added to, macOS counts only what was written through the same
+    // descriptor.
+    let added_to = if cfg!(target_os = "macos") {
+        0
+    } else {
+        others.len()
+    };
+    for (args, there, room) in [
+        (&["note", "1111", "text"][..], added_to, 10),
+        (&["note", "1111"], others.len(), 60),
+    ] {
+        std::fs::write(&notes, &others).unwrap();
+        let mut command = Command::new(&ay);
+        command
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", base.join("home"))
+            .env("AGENT_YES_PACKAGE_ROOT", package(&base))
+            .env("AGENT_YES_NO_UPDATE", "1")
+            .env("RUSTIFY_HANDBACK_TRACE", "1")
+            .current_dir(&base);
+        let limit = libc::rlimit {
+            rlim_cur: (there + room) as libc::rlim_t,
+            rlim_max: libc::RLIM_INFINITY,
+        };
+        // SAFETY: both calls are allowed between fork and exec. Without the first the
+        // system ends the process when it writes too much.
+        unsafe {
+            command.pre_exec(move || {
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                match libc::setrlimit(libc::RLIMIT_FSIZE, &limit) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
+            });
+        }
+        let (code, stderr, _) = run(command, Duration::from_secs(30));
+        assert_eq!(stderr, "ay note: EFBIG: file too large, write\n");
+        assert_eq!(code, Some(1));
+        let text = std::fs::read_to_string(&notes).unwrap();
+        assert_eq!(text.len(), others.len() + room, "{text}");
+        assert!(args.len() == 2 || text.starts_with(&others), "{text}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lost_record_with_a_valid_root_variable_is_the_command() {
+    let (_t, base) = temp();
+    let root = package(&base);
     let copy = base.join("commands-0123456789ab").join("ay");
     place_binary(&copy);
     let script = pnpm_script(&base, &copy, &root);

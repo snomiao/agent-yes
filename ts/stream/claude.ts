@@ -8,11 +8,29 @@ export function userMessage(text: string, id: string = randomUUID()): string {
   );
 }
 
+/** Prefix of the synthetic user message Claude Code emits when a turn is interrupted. */
+const INTERRUPT_MARKER = "[Request interrupted by user";
+
+/**
+ * True when an `is_error` result only reports a user interrupt. Claude emits the same
+ * `[ede_diagnostic]` for genuine failures, so the turn must also be known to be
+ * interrupted. Mirrors `is_claude_interrupt_result` in rs/src/stream/parser.rs.
+ */
+function isInterruptResult(d: any, markerSeen: boolean): boolean {
+  const aborted = typeof d.terminal_reason === "string" && d.terminal_reason.startsWith("aborted_");
+  const errors: unknown[] = Array.isArray(d.errors) ? d.errors : [];
+  return (
+    (aborted || markerSeen) &&
+    errors.every((e) => typeof e !== "string" || e.startsWith("[ede_diagnostic]"))
+  );
+}
+
 /** Claude's SDK stdio protocol; unknown notifications are intentionally ignored. */
 export class ClaudeAdapter implements StreamAdapter {
   private child?: ChildProcessWithoutNullStreams;
   private turn = 0;
   private active = false;
+  private interrupted = false;
   private receipts = new Set<string>();
   private requests = new Map<string, unknown>();
 
@@ -94,6 +112,7 @@ export class ClaudeAdapter implements StreamAdapter {
                 .map((b: any) => b.text)
                 .join("\n")
             : "";
+      if (text.startsWith(INTERRUPT_MARKER)) this.interrupted = true;
       if (text && typeof d.uuid === "string" && !this.receipts.has(d.uuid)) {
         this.receipts.add(d.uuid);
         start();
@@ -157,12 +176,16 @@ export class ClaudeAdapter implements StreamAdapter {
         stopReason: d.stop_reason ?? d.subtype,
       });
       this.active = false;
-      if (d.is_error)
-        events.push({
-          type: "error",
-          message: (d.errors ?? [d.result ?? d.subtype]).join("\n"),
-          fatal: false,
-        });
+      const interrupted = isInterruptResult(d, this.interrupted);
+      this.interrupted = false;
+      if (d.is_error) {
+        const message = (d.errors ?? [d.result ?? d.subtype]).join("\n");
+        events.push(
+          interrupted
+            ? { type: "meta", kind: "interrupt", summary: message }
+            : { type: "error", message, fatal: false },
+        );
+      }
     }
     return events;
   }

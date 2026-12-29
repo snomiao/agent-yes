@@ -252,6 +252,33 @@ select {
   color: var(--muted);
   font-size: 13px;
 }
+#token-usage {
+  color: var(--muted);
+  font-size: 13px;
+}
+.token-actions {
+  flex: 0 0 auto;
+}
+.token-list {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.token-record {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 16px 20px;
+}
+.token-record p {
+  margin: 5px 0 0;
+  font-size: 12px;
+}
+.token-empty {
+  color: var(--muted);
+  padding: 16px 20px;
+}
 .endpoint-list {
   display: grid;
   gap: 14px;
@@ -303,6 +330,7 @@ select {
     padding: 12px 0 0;
   }
   .token-panel,
+  .token-record,
   .create-panel,
   .endpoint-head {
     align-items: stretch;

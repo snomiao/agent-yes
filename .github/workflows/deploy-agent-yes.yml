@@ -20,6 +20,8 @@ on:
     paths:
       - "lab/ui/**"
       - "scripts/build-rgui.ts"
+      - "ext/**"
+      - "ts/ext/landing.ts"
       - ".github/workflows/deploy-agent-yes.yml"
   # Deploying a NAMED REF is a race when the caller has just moved that ref:
   # promote-release.yml pushed release 8b4f24f→5f55ed9 and dispatched this

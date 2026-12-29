@@ -21,6 +21,7 @@
  */
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { ownWhich } from "./ownEnv.ts";
 
 /** How the launcher names a commands directory: `commands-<hash>`. */
 const COMMANDS_PREFIX = "commands-";
@@ -101,21 +102,32 @@ export function ayScript(file: string): string {
   return file;
 }
 
-/** `Bun.which(command)`. Where there is no Bun, nothing is found. */
-export function whichCommand(
-  command: string,
-  runtime: { Bun?: { which: Which } } = globalThis as { Bun?: { which: Which } },
-): string | null {
-  return runtime.Bun ? runtime.Bun.which(command) : null;
-}
-
 /**
  * `ayScript` of the `ay` on PATH, or of `fallback` when none is there;
- * undefined when there is neither. (`which` is the lookup, replaceable in tests.)
+ * undefined when there is neither. Not one that a project put on PATH: a
+ * daemon is started with it. (`which` is the lookup, replaceable in tests.)
  */
-export function ayScriptOnPath(fallback?: string, which: Which = whichCommand): string | undefined {
+export function ayScriptOnPath(fallback?: string, which: Which = ownWhich): string | undefined {
   const file = which("ay") ?? fallback;
   return file === undefined ? undefined : ayScript(file);
+}
+
+/** The `ay` that runs now, to run once more. */
+export function selfCommand(script = process.argv[1], execPath = process.execPath): string[] {
+  return script && /\.(c|m)?[jt]s$/.test(script) ? [execPath, script] : [script || "ay"];
+}
+
+/** How an agent is started again: with the `agent-yes` on PATH (as above), or with this one. */
+export function agentYesCommand(
+  which: Which = ownWhich,
+  script = process.argv[1] ?? "",
+  execPath = process.execPath,
+): string[] {
+  const onPath = which("agent-yes");
+  if (onPath) return [onPath];
+  // Not `cy` and the like, which start one agent and no other.
+  const beside = path.join(placeOf(script), "agent-yes.js");
+  return [execPath, existsSync(beside) ? beside : path.resolve(script)];
 }
 
 /**

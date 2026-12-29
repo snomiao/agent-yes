@@ -28,6 +28,7 @@
 import path from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { ownEnv } from "./ownEnv.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -46,7 +47,7 @@ export type GitRunner = (args: string[], cwd: string) => Promise<string | null>;
  */
 const spawnGit: GitRunner = async (args, cwd) => {
   try {
-    const { stdout } = await execFileAsync("git", args, { cwd, timeout: 2000 });
+    const { stdout } = await execFileAsync("git", args, { cwd, env: ownEnv(), timeout: 2000 });
     return stdout;
   } catch {
     return null;

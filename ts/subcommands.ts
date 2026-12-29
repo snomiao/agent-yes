@@ -66,7 +66,7 @@ import { buildAgentForest, flattenForest } from "./agentTree.ts";
 import { mayHoldTaskBlock, parseTaskCounts, type TaskCounts } from "./todoParse.ts";
 import { lastInputAt, touchInputActivity } from "./stdinActivity.ts";
 import { agentYesHome } from "./agentYesHome.ts";
-import { ayScriptOnPath } from "./ayScript.ts";
+import { agentYesCommand, ayScriptOnPath } from "./ayScript.ts";
 import { PidStore } from "./pidStore.ts";
 import {
   type MailParty,
@@ -126,6 +126,7 @@ import { readWindowsAgentProcesses, recoveredWindowsCli } from "./recoverWindows
 import { invokedCliName } from "./invokedCli.ts";
 import type { AgentCliConfig } from "./index.ts";
 import { framePaste as frameAsPaste, shouldFramePaste } from "./bracketedPaste.ts";
+import { stopOutput } from "./exitAfterOutput.ts";
 import {
   ageMatchesRegistration,
   findAgentAncestor,
@@ -218,6 +219,9 @@ import {
   retirePending,
   rowsFromXterm,
 } from "./composerGuard.ts";
+import { ownFetch } from "./ownFetch.ts";
+import { ownEnv, selfEnv, selfEnvOf } from "./ownEnv.ts";
+import { type GitInfo, parseGitStatus } from "./repoGitStatus.ts";
 
 // ---------------------------------------------------------------------------
 // notes store  (~/.agent-yes/notes.jsonl)
@@ -444,6 +448,7 @@ function gitCommonDir(dir: string): string | null {
   try {
     out =
       execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+        env: ownEnv(),
         encoding: "utf8",
         timeout: 5000,
         stdio: ["ignore", "pipe", "ignore"],
@@ -819,6 +824,7 @@ const MANAGER_SUBCOMMANDS = new Set([
   "schedules",
   "sched",
   "cron",
+  "ext",
   "my",
   // prompt-word verbs
   "read",
@@ -1160,8 +1166,8 @@ export function isBareManagerInvocation(argv: string[], managerCommands: boolean
  *
  * Only capturing the REAL write's completion works. Probing afterwards with an
  * empty `write("")` — by return value, by drain event, or by callback — reports
- * ready while the big write is still queued (all three verified failing), so do
- * not "simplify" this into a flush helper at the exit site.
+ * ready while the big write is still queued (all three verified failing, in bun).
+ * For the end of a command, whatever it wrote, exitAfterOutput.ts waits.
  */
 async function writeStdoutFlushed(text: string): Promise<void> {
   // Use the WRITE'S OWN RETURN VALUE, not a probe afterwards. `false` means the
@@ -1169,15 +1175,37 @@ async function writeStdoutFlushed(text: string): Promise<void> {
   //
   // Deliberately `=== false`: a stubbed/mocked stdout (tests, embedders) returns
   // undefined, and treating that as backpressure made this await forever — it
-  // broke 5 specs before the strict compare went in. The timeout is a second
-  // guarantee that a stuck consumer can never hang the CLI.
+  // broke 5 specs before the strict compare went in. The timeout keeps a stuck
+  // consumer from holding up what the command does next.
   const flushed = process.stdout.write(text);
   if (flushed === false) {
-    await Promise.race([
-      new Promise<void>((resolve) => process.stdout.once("drain", () => resolve())),
-      new Promise<void>((resolve) => setTimeout(resolve, 2000)),
-    ]);
+    const { stdout } = process;
+    await new Promise<void>((resolve, reject) => {
+      const go = (error?: NodeJS.ErrnoException) => {
+        clearTimeout(timer);
+        stdout.off("drain", go).off("error", go);
+        // Its reader may be gone (these are a pipe's, a socket's and Windows' word
+        // for it). A full disk is an error.
+        if (error && !["EPIPE", "ECONNRESET", "EOF"].includes(error.code ?? "")) reject(error);
+        else resolve();
+      };
+      const timer = setTimeout(go, 2000);
+      stdout.on("drain", go).on("error", go);
+    });
   }
+}
+
+/**
+ * For a command about this machine's daemon, which serves every directory: a
+ * .env file of this one has no say in it (dropSettings in ts/ownEnv.ts).
+ */
+async function leaveOutDotenv(command: string, rest: string[]): Promise<void> {
+  const { dropSettings, sayNotTaken } = await import("./ownEnv.ts");
+  const registered =
+    command === "serve" ? (await (await import("./serve.ts")).readOxmgrDaemon()).env : {};
+  const names = dropSettings(registered);
+  // The process manager runs `healthcheck` every few seconds.
+  if (rest[0] !== "healthcheck") sayNotTaken(command, names);
 }
 
 /**
@@ -1196,6 +1224,7 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
   const rest = argv.slice(3);
 
   try {
+    if (sub === "serve" || sub === "share" || sub === "setup") await leaveOutDotenv(sub, rest);
     switch (sub) {
       case "ls":
       case "list":
@@ -1340,6 +1369,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
           );
           return 1;
         }
+        const { dropTheirs, sayNotTaken } = await import("./ownEnv.ts");
+        sayNotTaken("prune", dropTheirs());
         const { gcBoxFull } = await import("./box/run.ts");
         const { loadPrefs } = await import("./box/prefs.ts");
         const lines = await gcBoxFull(loadPrefs().prefs, { leftovers: false });
@@ -1349,8 +1380,14 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
       case "box": {
         // Normally intercepted earlier in cli.ts (a boxed launch must rewrite
         // argv before the launch path); this covers direct runSubcommand calls.
+        const { dropTheirs, sayNotTaken } = await import("./ownEnv.ts");
+        sayNotTaken("box", dropTheirs());
         const { cmdBox } = await import("./box/cmd.ts");
         return cmdBox(rest);
+      }
+      case "ext": {
+        const { cmdExt } = await import("./ext/cmd.ts");
+        return cmdExt(rest);
       }
       case "setup": {
         const { cmdSetup } = await import("./setup.ts");
@@ -1578,6 +1615,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `Management:\n` +
       `  ay ls [keyword]                     list running agents (remotes from cache, refreshed\n` +
       `      [--waitFor=all|local|<alias>]     in the background; --waitFor blocks for fresh rows)\n` +
+      `  ay ls .                             list only local agents in this exact directory\n` +
       `  ay ls --hosts [--json]              list machines instead: local, each remote, each room\n` +
       `  ay ls --versions                    add WRAP (agent-yes build each wrapper runs) and VER (CLI version)\n` +
       `                                        member — online/offline, agents, version, OS\n` +
@@ -1617,6 +1655,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       killAliasNote +
       `  ay status <keyword>                 agent status snapshot\n` +
       `  ay notify watch --unread            get notified when sub-agents finish/stuck/crash (writes to inbox)\n` +
+      `  ay my login|logout|auth              manage this machine's account token (ay my help)\n` +
       `  ay my webhooks <command>             manage account webhooks and durable agent routes\n` +
       `  ay on-idle 3m "Check CI"            send yourself one message after work stops (no args lists hooks)\n` +
       `  ay whoami [--json]                  (inside an agent) your own registry identity + reply address\n` +
@@ -1690,6 +1729,10 @@ export function isAgentIdShaped(keyword: string): boolean {
   return /^[0-9a-f]{12,32}$/i.test(keyword);
 }
 
+function isCurrentDirKeyword(keyword: string | undefined): boolean {
+  return keyword === "." || keyword === "./";
+}
+
 /**
  * Match a record against a single- or multi-token keyword, as the native
  * `match_keyword` does (rs/src/cli_read.rs): the whole phrase as one token, or —
@@ -1729,7 +1772,7 @@ function matchKeywordToken(record: GlobalPidRecord, keyword: string): boolean {
   // sibling agent running in this same dir without typing its pid or a path
   // fragment. Repurposed from the (near-useless) substring behavior — a lone `.`
   // was in almost every path, so it never selected anything meaningful.
-  if (kw === "." || kw === "./") {
+  if (isCurrentDirKeyword(kw)) {
     const here = path.resolve(process.cwd());
     return (
       path.resolve(record.cwd) === here ||
@@ -2045,7 +2088,7 @@ export async function resolveOne(
 // ---------------------------------------------------------------------------
 
 async function remoteGet(remote: ResolvedRemote, pathname: string): Promise<Response> {
-  return fetch(`${remote.url}${pathname}`, {
+  return ownFetch(`${remote.url}${pathname}`, {
     headers: { Authorization: `Bearer ${remote.token}` },
   });
 }
@@ -2056,7 +2099,7 @@ async function remotePost(
   body: unknown,
   signal?: AbortSignal,
 ): Promise<Response> {
-  return fetch(`${remote.url}${pathname}`, {
+  return ownFetch(`${remote.url}${pathname}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${remote.token}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -2284,7 +2327,7 @@ async function runRemoteRead(
 
     while (!ac.signal.aborted) {
       try {
-        const res = await fetch(`${remote.url}/api/tail/${encodeURIComponent(keyword)}`, {
+        const res = await ownFetch(`${remote.url}/api/tail/${encodeURIComponent(keyword)}`, {
           headers: { Authorization: `Bearer ${remote.token}`, Accept: "text/event-stream" },
           signal: ac.signal,
         });
@@ -3231,7 +3274,7 @@ async function remoteRawSnapshot(remote: ResolvedRemote, keyword: string): Promi
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 15_000);
   try {
-    const res = await fetch(`${remote.url}/api/tail/${encodeURIComponent(keyword)}?raw=1`, {
+    const res = await ownFetch(`${remote.url}/api/tail/${encodeURIComponent(keyword)}?raw=1`, {
       headers: { Authorization: `Bearer ${remote.token}`, Accept: "text/event-stream" },
       signal: ac.signal,
     });
@@ -3290,7 +3333,7 @@ async function fetchRemoteRecordsRaw(
       base = bridge.baseUrl;
       bearer = bridge.token;
     }
-    const res = await fetch(`${base}/api/ls?${params}`, {
+    const res = await ownFetch(`${base}/api/ls?${params}`, {
       headers: { Authorization: `Bearer ${bearer}` },
       signal: AbortSignal.timeout(8000),
     });
@@ -3349,6 +3392,7 @@ function spawnDetachedAy(args: string[], logFile?: string): number | null {
       fd = openSync(logFile, "a");
     }
     const child = spawnChild(cmd!, [...pre, ...args], {
+      env: selfEnv(),
       detached: true,
       stdio: fd === null ? "ignore" : ["ignore", fd, fd],
     });
@@ -4029,21 +4073,9 @@ async function deriveLastActiveAt(r: GlobalPidRecord): Promise<number> {
   return pickLastActive(r.started_at, outputAt, stdinAt);
 }
 
-// Git dirty/sync counts for one repo, in the shape serve.ts's /api/ls returns
-// (so `ay ls` can format LOCAL agents' git the same way it formats remote ones,
-// whose `git` field already arrives in this shape).
-interface GitInfo {
-  branch: string | null;
-  dirty: boolean;
-  changed: number; // real file changes (excludes submodule pin-bumps & internal dirt)
-  pins: number; // submodule gitlinks pointing at new commit(s) — pin-bump/drift
-  subDirty: number; // submodule has internal changes but its recorded pin is unchanged
-  ahead: number;
-  behind: number;
-}
-
 /**
- * Format a GitInfo into the console's compact tag: "±3" changed files, "⑂2"
+ * Format a GitInfo (the shape of `git` in serve.ts's /api/ls, so local and remote
+ * agents read the same) into the console's compact tag: "±3" changed files, "⑂2"
  * submodule pin-bumps, "⊙1" submodule internal dirt, "↑1" ahead, "↓2" behind.
  * Mirrors gitLabel() in lab/ui/console-logic.js so `ay ls` and the web panel's
  * left rail read identically. "" when clean / in sync / not a repo.
@@ -4081,52 +4113,12 @@ function badgeLabels(ids: string[] | null | undefined): string {
   return ids.map((id) => badgeLabel(id)).join(" ");
 }
 
-// porcelain=v2 --branch parser — mirrors parseGitStatus in serve.ts (that copy
-// lives inside the serve closure and is watcher-driven, so it can't be shared
-// without a refactor; keep the two in sync). Submodule pin-bumps/internal dirt
-// are split out of `changed` so a submodule-heavy repo doesn't read as dirty.
-function parseGitStatus(out: string): GitInfo {
-  let branch: string | null = null;
-  let ahead = 0;
-  let behind = 0;
-  let changed = 0;
-  let pins = 0;
-  let subDirty = 0;
-  for (const line of out.split("\n")) {
-    if (line.length === 0) continue;
-    if (line[0] === "#") {
-      const head = /^# branch\.head (.+)$/.exec(line);
-      if (head) {
-        branch = head[1] === "(detached)" ? null : head[1]!;
-        continue;
-      }
-      const ab = /^# branch\.ab \+(\d+) -(\d+)/.exec(line);
-      if (ab) {
-        ahead = Number(ab[1]);
-        behind = Number(ab[2]);
-      }
-      continue;
-    }
-    const type = line[0];
-    if (type === "?" || type === "u") {
-      changed++;
-    } else if (type === "1" || type === "2") {
-      const sub = line.split(" ")[2] ?? "N...";
-      if (sub[0] === "S") {
-        if (sub[1] === "C") pins++;
-        else subDirty++;
-      } else {
-        changed++;
-      }
-    }
-  }
-  return { branch, dirty: changed > 0, changed, pins, subDirty, ahead, behind };
-}
-
 async function runGitCli(args: string[], cwd: string): Promise<string | null> {
   try {
     const proc = Bun.spawn(["git", ...args], {
       cwd,
+      // Without a lock on the index: a git that is killed would leave it behind.
+      env: { ...ownEnv(), GIT_OPTIONAL_LOCKS: "0" },
       stdout: "pipe",
       stderr: "ignore",
       signal: AbortSignal.timeout(2000),
@@ -4140,10 +4132,10 @@ async function runGitCli(args: string[], cwd: string): Promise<string | null> {
 }
 
 /**
- * One-shot git status for the `ay ls` CLI. serve.ts keeps a per-repo watcher so
- * its request path never spawns git; a one-shot CLI has no watcher, so it spawns
- * `git status` directly — but deduped per repo root via the two caches, so N
- * agents sharing a repo (or its submodules/subdirs) cost ONE `git status`.
+ * One-shot git status for the `ay ls` CLI. serve.ts answers from a cache it
+ * refreshes in the background; a one-shot CLI has no later read to show that
+ * refresh, so it waits for `git status` — but deduped per repo root via the two
+ * caches, so N agents sharing a repo (or its submodules/subdirs) cost ONE run.
  */
 async function gitStatusOnce(
   cwd: string | null | undefined,
@@ -4258,6 +4250,7 @@ async function cmdLs(rest: string[]): Promise<number> {
     })
     .option("help", { alias: "h", type: "boolean", default: false, description: "Show this help" })
     .example("ay ls", "local live + remotes from their last snapshot (refreshed in the background)")
+    .example("ay ls .", "only local agents in this exact directory (also ./)")
     .example("ay ls --waitFor=all", "block until every machine answered (or timed out)")
     .example("ay ls --json --all-remotes", "{local, remotes:{alias:{fetchedAt, stale, records…}}}")
     .example("ay ls --hosts", "every machine this one can see, and whether each is online")
@@ -4308,9 +4301,11 @@ async function cmdLs(rest: string[]): Promise<number> {
   // polls changing logs for as long as it runs and would keep every version)
   if (!argv.watch) enableRenderDiskCache();
 
+  // A relative directory refers to this machine, even if a remote has the same path.
+  const here = isCurrentDirKeyword(keyword);
   // A keyword naming a specific remote (alias or token@host:port) → just that
   // remote, regardless of the local/all-remotes default below.
-  if (keyword) {
+  if (keyword && !here) {
     const remote = await resolveRemoteSpec(keyword);
     if (remote)
       return runRemoteLs(remote, {
@@ -4352,6 +4347,9 @@ async function cmdLs(rest: string[]): Promise<number> {
     let prev = new Map<number, LsAgentState>();
     let pending = Promise.resolve();
     let closing = false;
+    const stopFollower = (child: ReturnType<typeof spawnChild>): void => {
+      child.stdin?.end();
+    };
     const identityOf = async (file: string): Promise<string | null> => {
       try {
         const info = await stat(file);
@@ -4368,13 +4366,25 @@ async function cmdLs(rest: string[]): Promise<number> {
       if (existing && (!checkIdentity || existing.identity === identity)) return;
       if (existing) {
         tailers.delete(file);
-        existing.child.kill("SIGTERM");
+        stopFollower(existing.child);
       }
       // macOS tail -f follows appends with kqueue. Unlike -F it does not
       // poll for replacement; the slow rescan below detects a new inode.
-      const child = spawnChild("tail", ["-f", "-n", "0", file], {
-        stdio: ["ignore", "pipe", "ignore"],
-      });
+      // tail -f only notices a closed stdout when the file next grows, so a
+      // bare tail outlives this process on a quiet file. The sh guard holds a
+      // pipe from us on fd 3 and kills tail when it closes: on stopFollower,
+      // on any exit of ours, even SIGKILL. When tail exits first, so does sh.
+      const child = spawnChild(
+        "sh",
+        [
+          "-c",
+          'exec 3<&0; tail -f -n 0 "$1" </dev/null & t=$!; (read _ <&3; kill "$t" 2>/dev/null) & w=$!; wait "$t"; kill "$w" 2>/dev/null',
+          "ay-ls-watch",
+          file,
+        ],
+        { stdio: ["pipe", "pipe", "ignore"], env: ownEnv() },
+      );
+      child.stdin?.on("error", () => {});
       child.stdout?.on("data", schedule);
       const forget = (): void => {
         if (tailers.get(file)?.child === child) tailers.delete(file);
@@ -4408,7 +4418,7 @@ async function cmdLs(rest: string[]): Promise<number> {
       for (const [file, follower] of tailers) {
         if (!targets.has(file)) {
           tailers.delete(file);
-          follower.child.kill("SIGTERM");
+          stopFollower(follower.child);
         }
       }
       await Promise.all([...targets].map((file) => follow(file, checkIdentity)));
@@ -4432,13 +4442,15 @@ async function cmdLs(rest: string[]): Promise<number> {
     for (const file of indexFiles) await follow(file);
     await snapshot();
     await new Promise<void>((resolve) => {
-      process.on("SIGINT", () => {
+      const stop = (): void => {
+        stopOutput();
         closing = true;
         if (timer) clearTimeout(timer);
         if (fallback) clearInterval(fallback);
-        for (const follower of tailers.values()) follower.child.kill("SIGTERM");
+        for (const follower of tailers.values()) stopFollower(follower.child);
         resolve();
-      });
+      };
+      for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, stop);
       if (process.platform === "win32") {
         fallback = setInterval(schedule, fallbackMs);
       } else {
@@ -4455,7 +4467,7 @@ async function cmdLs(rest: string[]): Promise<number> {
   // LOCAL-only on purpose: orchestrators parse them and expect this box's
   // pids. `--json` opts into the aggregated shape with --all-remotes or
   // --waitFor, where every remote carries fetchedAt/stale for the parser.
-  const remotesCfg = await readRemotes();
+  const remotesCfg = here ? new Map() : await readRemotes();
   let waitFor: WaitFor | null = null;
   if (typeof argv.waitFor === "string") {
     const parsed = parseWaitFor(argv.waitFor, [...remotesCfg.keys()]);
@@ -4465,7 +4477,7 @@ async function cmdLs(rest: string[]): Promise<number> {
     }
     waitFor = parsed;
   }
-  if (!argv.local && !argv.latest && (!opts.json || argv["all-remotes"] || waitFor)) {
+  if (!here && !argv.local && !argv.latest && (!opts.json || argv["all-remotes"] || waitFor)) {
     if (argv["all-remotes"] || waitFor || remotesCfg.size > 0) {
       return runAllRemotesLs({
         all: argv.all,
@@ -5162,7 +5174,10 @@ function ensureEpipeExit(): void {
  */
 function installStreamSignals(stop: () => void): () => void {
   ensureEpipeExit();
-  const onSig = () => stop();
+  const onSig = () => {
+    stopOutput();
+    stop();
+  };
   process.on("SIGINT", onSig);
   process.on("SIGTERM", onSig);
   process.on("SIGHUP", onSig);
@@ -7827,6 +7842,7 @@ async function ensureSendDrainer(pid: number): Promise<number | null> {
   if (!launcher) return null;
   const [cmd, ...pre] = launcher;
   const child = spawn(cmd!, [...pre, "send-drain", String(pid)], {
+    env: selfEnv(),
     detached: true,
     stdio: "ignore",
   });
@@ -11745,11 +11761,11 @@ async function cmdRestart(rest: string[]): Promise<number> {
   // own record and strips it from the wrapped CLI's env (pty_spawner.rs /
   // index.ts), so subagents don't collide on the id.
   //
-  // The launcher is resolved on the CALLER's PATH (as before), so a restart
-  // picks up the installed agent-yes even when the agent's own PATH differs.
+  // The launcher is resolved on the CALLER's PATH, so a restart picks up the
+  // installed agent-yes even when the agent's own PATH differs.
   Bun.spawn(
     [
-      Bun.which("agent-yes") ?? "agent-yes",
+      ...agentYesCommand(),
       ...buildRestartArgv(record.cli, live.argv, record.prompt, resumeArgs, conf?.restoreArgs, {
         fresh: resumeKind === "fresh",
         stream: record.mode === "stream",
@@ -11761,7 +11777,7 @@ async function cmdRestart(rest: string[]): Promise<number> {
       stdio: ["ignore", "ignore", "ignore"],
       // Start from the agent's own launch env when readable (falling back to
       // the caller's), then strip parent self-links and carry stable agent_id.
-      env: restartLaunchEnv(live.env ?? process.env, record, isPidAlive),
+      env: restartLaunchEnv(live.env ? selfEnvOf(live.env) : selfEnv(), record, isPidAlive),
     },
   );
 
@@ -12092,6 +12108,7 @@ async function cmdStatus(rest: string[]): Promise<number> {
   await new Promise<void>((resolve) => {
     const timer = setInterval(tick, intervalMs);
     process.on("SIGINT", () => {
+      stopOutput();
       clearInterval(timer);
       resolve();
     });

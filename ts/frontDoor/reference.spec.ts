@@ -18,6 +18,7 @@ import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { afterEach, describe, expect, it } from "vitest";
 import { normalizeAgentYesConfig, normalizeCliConfig } from "../configShared.ts";
+import { CLI_INFO_FLAGS } from "../forkNested.ts";
 import { installLabel } from "../globalInstaller.ts";
 import { readGlobalPids } from "../globalPidIndex.ts";
 import { spawnGateEnabled } from "../spawnGate.ts";
@@ -212,7 +213,7 @@ const ONE_PROBE: { [K in keyof Probes]: [Probes[K], string][] } = {
   dyldEnv: [[true, NATIVE]], // S4a is macOS only
   nested: [[true, NATIVE]], // stdout is a terminal
   attachEnv: [[true, NATIVE]],
-  stdoutTty: [[false, NATIVE]], // not nested
+  stdoutTty: [[false, "nested-background"]], // nested or not
   spawnGate: [
     ["configured", "spawn-gate"],
     ["ay-home-empty", "ay-home-empty"],
@@ -238,6 +239,8 @@ const ONE_PROBE: { [K in keyof Probes]: [Probes[K], string][] } = {
   ],
   exeDirConfig: [[true, "exe-dir-config"]],
   cwdOccupied: [[true, "cwd-occupied"]],
+  parentInferable: [[true, "parent-inferable"]],
+  cliFound: [[false, NATIVE]],
   stdoutKind: [
     ["fifo", NATIVE],
     ["socket", NATIVE],
@@ -264,6 +267,10 @@ const ORDERED: [string[], Partial<Probes>, string][] = [
   [["claude"], { nested: true, stdoutTty: false }, "nested-background"],
   [["claude"], { nested: true, stdoutTty: false, attachEnv: true }, NATIVE],
   [["claude"], { nested: true, stdoutTty: false, spawnGate: "configured" }, "nested-background"],
+  [["claude"], { stdoutTty: false }, "nested-background"],
+  [["claude"], { stdoutTty: false, attachEnv: true }, NATIVE],
+  [["claude"], { stdoutTty: false, cliFound: false }, NATIVE],
+  [["codex", "-V"], { stdoutTty: false }, NATIVE],
   [["claude"], { spawnGate: "configured", updatedEnv: true }, "spawn-gate"],
   [["claude"], { updatedEnv: true, update: "check-due" }, "post-update"],
   [["claude"], { update: "install-due", homeDir: false }, "update-install-due"],
@@ -272,7 +279,8 @@ const ORDERED: [string[], Partial<Probes>, string][] = [
   [["claude"], { config: "patterns", configStreamClis: ["claude"] }, "config-patterns"],
   [["claude"], { configStreamClis: ["claude"], exeDirConfig: true }, "exe-dir-config"],
   [["claude"], { exeDirConfig: true, cwdOccupied: true }, "exe-dir-config"],
-  [["claude"], { cwdOccupied: true, stdoutKind: "other" }, "cwd-occupied"],
+  [["claude"], { cwdOccupied: true, parentInferable: true }, "cwd-occupied"],
+  [["claude"], { parentInferable: true, stdoutKind: "other" }, "parent-inferable"],
   [["claude"], { stdoutKind: "other", colourEnv: true }, "banner-stdout"],
   [["codex"], { configStreamClis: ["claude"] }, NATIVE],
   // The shape comes before every probe but G0 and G1.
@@ -374,6 +382,7 @@ describe("front door: the tables", () => {
       expect(rsList(rs, "ENV_FILE_MODES")).toEqual(TABLES.envFileModes);
       expect(rsList(rs, "BUN_ENV_PREFIXES")).toEqual(TABLES.bunEnvPrefixes);
       expect(rsList(rs, "PATTERN_KEYS")).toEqual(TABLES.patternKeys);
+      expect(rsList(rs, "CLI_INFO_FLAGS")).toEqual([...CLI_INFO_FLAGS]);
     },
   );
 });

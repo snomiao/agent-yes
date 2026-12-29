@@ -8,6 +8,7 @@ vi.mock("node:readline", () => ({
 }));
 
 import { resolveOpener, openInBrowser, offerOpenInBrowser } from "./openBrowser.ts";
+import { ownCwd } from "./ownEnv.ts";
 
 const URL = "https://agent-yes.com/w/#room:tok";
 
@@ -76,6 +77,19 @@ describe("openInBrowser", () => {
     expect(await openInBrowser(URL)).toBe(true);
     expect(child.unref).toHaveBeenCalled();
     expect(spawn).toHaveBeenCalledOnce();
+  });
+
+  // Whose value a variable is, ts/ownEnv.spec.ts tests: the marks are left out with the file's.
+  it("starts it with the user's settings, outside the current directory", async () => {
+    vi.stubEnv("USER_KEY", "from-user");
+    vi.stubEnv("UPDATES_ENV_AGENT_YES", "BROWSER");
+    spawn.mockReturnValue(fakeChild("spawn"));
+    await openInBrowser(URL);
+    vi.unstubAllEnvs();
+    const { env, cwd } = spawn.mock.calls[0]![2] as { env: NodeJS.ProcessEnv; cwd: string };
+    expect(env.USER_KEY).toBe("from-user");
+    expect("UPDATES_ENV_AGENT_YES" in env).toBe(false);
+    expect(cwd).toBe(ownCwd());
   });
 
   it("resolves false when the opener emits an error (missing binary)", async () => {

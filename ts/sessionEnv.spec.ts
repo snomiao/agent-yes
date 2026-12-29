@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { CLAUDE_SESSION_PIN_ENV, stripClaudeSessionPin } from "./sessionEnv.ts";
+import {
+  CLAUDE_SESSION_PIN_ENV,
+  fillPtyTerminalEnv,
+  isUsableTerm,
+  stripClaudeSessionPin,
+} from "./sessionEnv.ts";
 
 describe("CLAUDE_SESSION_PIN_ENV", () => {
   it("includes the markers that cause the child-session symptoms", () => {
@@ -61,5 +66,39 @@ describe("stripClaudeSessionPin", () => {
     const out = stripClaudeSessionPin(env);
     expect(out).toBe(env);
     expect(out).toEqual({ PATH: "/bin" });
+  });
+});
+
+describe("isUsableTerm", () => {
+  it("rejects unset, blank and dumb", () => {
+    expect(isUsableTerm(undefined)).toBe(false);
+    expect(isUsableTerm("")).toBe(false);
+    expect(isUsableTerm("  ")).toBe(false);
+    expect(isUsableTerm("dumb")).toBe(false);
+  });
+  it("accepts a real terminal type", () => {
+    expect(isUsableTerm("xterm-256color")).toBe(true);
+    expect(isUsableTerm("screen-256color")).toBe(true);
+  });
+});
+
+describe("fillPtyTerminalEnv", () => {
+  it("replaces TERM=dumb from a tool shell with xterm-256color", () => {
+    const env: Record<string, string | undefined> = { TERM: "dumb", PATH: "/bin" };
+    expect(fillPtyTerminalEnv(env)).toBe(env);
+    expect(env).toEqual({ TERM: "xterm-256color", COLORTERM: "truecolor", PATH: "/bin" });
+  });
+  it("fills a missing or blank TERM and COLORTERM", () => {
+    expect(fillPtyTerminalEnv({})).toEqual({ TERM: "xterm-256color", COLORTERM: "truecolor" });
+    expect(fillPtyTerminalEnv({ TERM: "", COLORTERM: "" })).toEqual({
+      TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+    });
+  });
+  it("keeps a real TERM and COLORTERM the user set", () => {
+    expect(fillPtyTerminalEnv({ TERM: "tmux-256color", COLORTERM: "24bit" })).toEqual({
+      TERM: "tmux-256color",
+      COLORTERM: "24bit",
+    });
   });
 });

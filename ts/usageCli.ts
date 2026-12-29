@@ -10,6 +10,7 @@ import {
   usageProvider,
   waitForUsagePace,
 } from "./usagePace.ts";
+import { selfEnv } from "./ownEnv.ts";
 
 export function startUsageMonitor(cwd: string, cli: string, parent = process.pid): void {
   if (!usageProvider(cli)) return;
@@ -21,22 +22,20 @@ export function startUsageMonitor(cwd: string, cli: string, parent = process.pid
       const { getRustBinary } = await import("./rustBinary.ts");
       bin = await getRustBinary();
     } catch {}
-    const watchArgs = [
-      "usage",
-      "watch",
-      "--parent",
-      String(parent),
-      "--cwd",
-      cwd,
-      "--quiet",
-    ];
+    const watchArgs = ["usage", "watch", "--parent", String(parent), "--cwd", cwd, "--quiet"];
     const [cmd, args] = bin
       ? [bin, watchArgs]
       : process.argv[1]
         ? [process.execPath, [path.resolve(process.argv[1]), ...watchArgs]]
         : [null, []];
     if (!cmd) return;
-    const child = spawn(cmd, args, { cwd, stdio: "ignore", detached: true, windowsHide: true });
+    const child = spawn(cmd, args, {
+      cwd,
+      env: selfEnv(),
+      stdio: "ignore",
+      detached: true,
+      windowsHide: true,
+    });
     child.on("error", () => {});
     child.unref();
   })();

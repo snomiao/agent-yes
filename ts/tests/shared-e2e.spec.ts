@@ -44,7 +44,13 @@ function runAgentYes(
   // think IT is nested too — triggering fork-by-default (shouldForkNested in
   // forkNested.ts) instead of running synchronously, which breaks every
   // assertion that expects runAgentYes to block until the child exits.
-  const runEnv: NodeJS.ProcessEnv = { ...process.env, ...env, AGENT_YES_HOME: E2E_HOME };
+  // Piped stdout alone now forks too, so these runs opt into the foreground.
+  const runEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...env,
+    AGENT_YES_HOME: E2E_HOME,
+    AGENT_YES_ATTACH: "1",
+  };
   delete runEnv.AGENT_YES_PID;
 
   return new Promise((resolve) => {

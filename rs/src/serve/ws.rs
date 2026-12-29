@@ -195,8 +195,9 @@ pub fn run_capture(mut cmd: Command, timeout: Duration) -> Capture {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(env) = super::shell_env::login_shell_env() {
-        for (k, v) in env {
-            cmd.env(k, v);
+        cmd.envs(env);
+        if let Some(path) = env.get("PATH") {
+            cmd.env("PATH", crate::own_env::own_path(path.as_ref()));
         }
     }
     let mut child = match cmd.spawn() {
@@ -255,8 +256,16 @@ pub fn run_capture(mut cmd: Command, timeout: Duration) -> Capture {
     }
 }
 
+/// `program` with the user's own environment: it uses their login, for any
+/// repository, so a `.env` file of the daemon's directory has no say in it.
+pub(super) fn as_user(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new(program);
+    crate::own_env::own_env(&mut c);
+    c
+}
+
 fn git(args: &[&str], cwd: Option<&Path>, timeout: Duration) -> Capture {
-    let mut c = Command::new("git");
+    let mut c = as_user("git");
     c.args(args);
     if let Some(d) = cwd {
         c.current_dir(d);
@@ -294,7 +303,7 @@ pub fn run_provision_hook(cwd: &Path, koho: &[(&str, &str)]) -> HookResult {
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|v| *v > 0)
         .unwrap_or(60_000);
-    let mut cmd = Command::new(shell);
+    let mut cmd = as_user(&shell);
     cmd.arg("-c")
         .arg(format!("set -e\n{hook}"))
         .current_dir(cwd);
@@ -535,7 +544,7 @@ pub fn repos_json() -> Value {
         match memo {
             Some((t, ok, repos, err)) if t.elapsed() < Duration::from_secs(60) => (ok, repos, err),
             _ => {
-                let mut c = Command::new("gh");
+                let mut c = as_user("gh");
                 c.args(["repo", "list", "--limit", "200", "--json", "nameWithOwner"]);
                 let r = run_capture(c, Duration::from_secs(10));
                 let (ok, repos, err) = if r.ok {
@@ -646,7 +655,7 @@ pub fn branches_json(repo_param: &str) -> Result<Value, (u16, String)> {
         }
     }
     if source.is_empty() {
-        let mut c = Command::new("gh");
+        let mut c = as_user("gh");
         c.args([
             "api",
             &format!("repos/{owner}/{repo}/branches"),
@@ -824,7 +833,7 @@ pub fn provision_clone(
         let tmp_s = tmp.to_string_lossy().to_string();
         let mut owned_args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         owned_args.push(tmp_s);
-        let mut c = Command::new("git");
+        let mut c = as_user("git");
         c.args(&owned_args);
         run_capture(c, Duration::from_secs(300))
     };

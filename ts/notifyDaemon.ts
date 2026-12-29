@@ -34,6 +34,7 @@ import { osProcessStartToken, osStartTokenMismatch } from "./procStartTime.ts";
 import { startOwnerHeartbeat } from "./ownerHeartbeat.ts";
 import { logger } from "./logger.ts";
 import { ayLauncher, ayScriptOnPath } from "./ayScript.ts";
+import { ownCwd, ownEnv } from "./ownEnv.ts";
 
 const POLL_MS = 2000;
 const GC_EVERY_TICKS = 30; // ~every 60s
@@ -47,7 +48,7 @@ function gitHead(cwd: string): Promise<string | null> {
     execFile(
       "git",
       ["-C", cwd, "rev-parse", "--short", "HEAD"],
-      { timeout: 1500, windowsHide: true },
+      { timeout: 1500, windowsHide: true, env: ownEnv() },
       (err, stdout) => resolve(err ? null : stdout.trim() || null),
     );
   });
@@ -753,6 +754,10 @@ export async function ensureDaemon(): Promise<number | null> {
   const child = spawn(cmd!, [...pre, "notifyd", "run"], {
     detached: true,
     stdio: "ignore",
+    // It runs on, for the agents of this home, wherever they work. Of a .env
+    // file here it gets the home alone.
+    env: ownEnv(process.env, /^AGENT_YES_HOME$/),
+    cwd: ownCwd(),
   });
   // spawn's ENOENT surfaces ASYNC as an 'error' event — without a handler it
   // crashes the process. Swallow it; the daemonStatus() check below reports the

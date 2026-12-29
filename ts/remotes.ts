@@ -5,6 +5,7 @@ import path from "path";
 import { lock } from "proper-lockfile";
 import yaml from "yaml";
 import { hasJoinSecret, isWebrtcSpec, parseWebrtcLink, toWebrtcUrl } from "./webrtcLink.ts";
+import { ownFetch } from "./ownFetch.ts";
 
 function remotesPath(): string {
   const dir = process.env.AGENT_YES_HOME ?? path.join(homedir(), ".agent-yes");
@@ -479,7 +480,7 @@ export async function cmdConnect(rest: string[]): Promise<number> {
     });
   } else {
     try {
-      const r = await fetch(`${parsed.url}/api/version`, {
+      const r = await ownFetch(`${parsed.url}/api/version`, {
         headers: { Authorization: `Bearer ${parsed.token}` },
         signal: AbortSignal.timeout(5000),
       });

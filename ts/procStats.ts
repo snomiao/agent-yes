@@ -27,6 +27,7 @@
 import { execFile } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { promisify } from "node:util";
+import { ownEnv } from "./ownEnv.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -191,6 +192,7 @@ export async function defaultReadSys(name: string): Promise<string | null> {
 export async function defaultReadPsTable(): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync("ps", ["-eo", "pid=,ppid=,rss=,time=,state=,comm="], {
+      env: ownEnv(),
       encoding: "utf8",
       timeout: 3000,
       maxBuffer: 16 * 1024 * 1024,

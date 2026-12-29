@@ -1,9 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "fs";
 import { homedir, tmpdir } from "os";
 import path from "path";
 import { cmdSetup } from "./setup.ts";
+import { linkBunBinsToSystemPath } from "./systemPathLink.ts";
 import { getWorkspaceRoot } from "./workspaceConfig.ts";
+
+// It writes to /usr/local/bin. ts/systemPathLink.spec.ts tests it.
+vi.mock("./systemPathLink.ts", () => ({ linkBunBinsToSystemPath: vi.fn(() => null) }));
 
 // Guards against the regression where `ay setup` was registered + documented but
 // its module was missing ("Cannot find module './setup.ts'"). Exercises the
@@ -31,6 +35,15 @@ describe("cmdSetup", () => {
     const code = await cmdSetup(["--no-share", dir]);
     expect(code).toBe(0);
     expect(getWorkspaceRoot()).toBe(path.resolve(dir));
+  });
+
+  it("links the commands of the user's bun, not of the one a .env file names", async () => {
+    // Whose a value is, ts/ownEnv.spec.ts tests: the marks are left out with the file's.
+    vi.stubEnv("UPDATES_ENV_AGENT_YES", "BUN_INSTALL");
+    await cmdSetup(["--no-share", tmp]);
+    vi.unstubAllEnvs();
+    const { env } = vi.mocked(linkBunBinsToSystemPath).mock.lastCall![0]!;
+    expect("UPDATES_ENV_AGENT_YES" in env!).toBe(false);
   });
 
   // Regression: with no --port, `rest.indexOf("--port")` is -1, so the old

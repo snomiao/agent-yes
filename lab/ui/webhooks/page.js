@@ -7,6 +7,8 @@ const secretPanel = document.getElementById("secret-panel");
 const secretTitle = document.getElementById("secret-title");
 const secretHelp = document.getElementById("secret-help");
 const secretValue = document.getElementById("secret-value");
+const tokenList = document.getElementById("token-list");
+const tokenUsage = document.getElementById("token-usage");
 
 function setStatus(message, error = false) {
   status.textContent = message || "";
@@ -211,36 +213,78 @@ document.getElementById("create-form").addEventListener("submit", async (event) 
 
 async function refreshTokenStatus() {
   const result = await request("/token");
-  document.getElementById("token-revoke").hidden = !result.configured;
+  tokenUsage.textContent = `${result.tokens.length}/${result.limit} tokens`;
+  document.getElementById("token-revoke-all").hidden = !result.tokens.length;
+  tokenList.replaceChildren();
+  if (!result.tokens.length) {
+    const empty = document.createElement("div");
+    empty.className = "panel token-empty";
+    empty.textContent = "No CLI tokens yet. Create one for each machine that runs account routes.";
+    tokenList.append(empty);
+    return;
+  }
+  for (const token of result.tokens) tokenList.append(tokenCard(token));
 }
 
-document.getElementById("token-create").addEventListener("click", async (event) => {
-  if (!confirm("Create a CLI token? This revokes any previous account token.")) return;
+function tokenCard(token) {
+  const node = document.getElementById("token-template").content.firstElementChild.cloneNode(true);
+  node.querySelector(".token-name").textContent = token.name;
+  const created = new Date(token.createdAt).toLocaleString();
+  const lastUsed = token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : "never";
+  // A token with revokedAt no longer authenticates, but some of its live streams
+  // could not be closed yet: revoking it again retries closing them.
+  const pending = token.revokedAt != null;
+  node.querySelector(".token-meta").textContent =
+    `${token.id} · created ${created} · last used ${lastUsed}` +
+    (token.current ? " · current" : "") +
+    (pending ? " · revoked, but some live streams are still open" : "");
+  const revoke = node.querySelector(".token-revoke");
+  if (pending) revoke.textContent = "Retry revoke";
+  revoke.addEventListener("click", async (event) => {
+    if (
+      !pending &&
+      !confirm(`Revoke “${token.name}”? Only that machine's subscribers are disconnected.`)
+    )
+      return;
+    await act(
+      event.currentTarget,
+      () => request(`/token/${encodeURIComponent(token.id)}`, { method: "DELETE" }),
+      "CLI token revoked.",
+    );
+    // Refresh either way. After a 502 (streams not all closed) `act` keeps the error in
+    // the status line and the refreshed card comes back as "Retry revoke".
+    await refreshTokenStatus().catch(() => undefined);
+  });
+  return node;
+}
+
+document.getElementById("token-create-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const name = new FormData(form).get("name");
   const result = await act(
-    event.currentTarget,
-    () => request("/token", { method: "POST", body: "{}" }),
+    document.getElementById("token-create"),
+    () => request("/token", { method: "POST", body: JSON.stringify({ name }) }),
     "CLI token created.",
   );
   if (!result) return;
-  const warning =
-    result.streamsClosed === false
-      ? " Warning: some streams using the previous token could not be disconnected yet and may stay connected until they reconnect. Create the token again to retry disconnecting them."
-      : "";
   revealSecret(
     "Copy the account token",
     result.token,
-    `Set it as AGENT_YES_TOKEN. It is shown once.${warning}`,
+    "Pipe it to ay my login (preferred), or set AGENT_YES_TOKEN. It is shown once.",
   );
-  if (warning) setStatus(`CLI token created.${warning}`, true);
+  form.reset();
   await refreshTokenStatus();
 });
 
-document.getElementById("token-revoke").addEventListener("click", async (event) => {
-  if (!confirm("Revoke the CLI token? Existing subscribers will fail when they reconnect.")) return;
+document.getElementById("token-revoke-all").addEventListener("click", async (event) => {
+  if (!confirm("Revoke every CLI token? All machines' subscribers will be disconnected.")) return;
+  // `act` yields null on failure (a 502 when streams could not all be closed): keep the
+  // warning and the button visible so the revocation can be retried.
   const revoked = await act(
     event.currentTarget,
     () => request("/token", { method: "DELETE" }).then(() => true),
-    "CLI token revoked.",
+    "All CLI tokens revoked.",
   );
   if (revoked) await refreshTokenStatus();
 });

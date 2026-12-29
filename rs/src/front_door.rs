@@ -127,6 +127,10 @@ pub const ANYWHERE_TOKENS: &[&str] = &[
     "--cli=",
 ];
 
+/// Arguments to a CLI that ask for its help or version and exit (S6): such a
+/// start always runs in the foreground. CLI_INFO_FLAGS of ts/forkNested.ts.
+pub const CLI_INFO_FLAGS: &[&str] = &["-h", "--help", "-v", "-V", "--version"];
+
 /// T7: the modes whose `.env.M` and `.env.M.local` bun loads from the working
 /// directory, beside `.env`, `.env.local` and the mode NODE_ENV names.
 pub const ENV_FILE_MODES: &[&str] = &["development", "production", "test"];
@@ -301,8 +305,6 @@ pub trait Probes {
     fn debug_env(&self) -> bool;
     fn tray_env(&self) -> bool;
     fn dyld_env(&self) -> bool;
-    /// AGENT_YES_PID is set and not empty.
-    fn nested(&self) -> bool;
     fn attach_env(&self) -> bool;
     fn stdout_tty(&self) -> bool;
     fn spawn_gate(&self) -> SpawnGate;
@@ -317,6 +319,10 @@ pub trait Probes {
     fn config_stream_clis(&self) -> Vec<String>;
     fn exe_dir_config(&self) -> bool;
     fn cwd_occupied(&self) -> bool;
+    /// AGENT_YES_PID unset and a live registered agent is an ancestor of this process.
+    fn parent_inferable(&self) -> bool;
+    /// S6: the CLI's binary (its config's `binary`, else its name) is on PATH.
+    fn cli_found(&self, cli: &str) -> bool;
     fn stdout_kind(&self) -> StdoutKind;
     /// FORCE_COLOR or NO_COLOR set, or TERM unset or `dumb`.
     fn colour_env(&self) -> bool;
@@ -370,6 +376,7 @@ pub enum Reason {
     ConfigStreamArgs,
     ExeDirConfig,
     CwdOccupied,
+    ParentInferable,
     BannerStdout,
     BannerColour,
     /// Rust only (3.7): the runner's parser refuses the vector.
@@ -435,6 +442,7 @@ impl Reason {
             Reason::ConfigStreamArgs => "config-stream-args",
             Reason::ExeDirConfig => "exe-dir-config",
             Reason::CwdOccupied => "cwd-occupied",
+            Reason::ParentInferable => "parent-inferable",
             Reason::BannerStdout => "banner-stdout",
             Reason::BannerColour => "banner-colour",
             Reason::RunnerUsage => "runner-usage",
@@ -968,8 +976,8 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
     }
 
     // The grammar.
-    let _cli = match grammar(&args, SUPPORTED_CLIS) {
-        Ok(i) => args[i].clone(),
+    let cli_at = match grammar(&args, SUPPORTED_CLIS) {
+        Ok(i) => i,
         Err(reason) => return Back(reason),
     };
 
@@ -1001,8 +1009,17 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
     if probes.env_files() != EnvFiles::None {
         return Back(Reason::EnvFiles);
     }
-    // shouldForkNested (ts/forkNested.ts) with detach false.
-    if !probes.attach_env() && !probes.stdout_tty() && probes.nested() {
+    // shouldForkNested (ts/forkNested.ts) with detach false: any start whose
+    // stdout is not a terminal is detached by the JavaScript, nested or not,
+    // unless it asks the CLI for its help or version, or the CLI is not
+    // installed (the runner's pre-flight answers that, with 127).
+    if !probes.attach_env()
+        && !probes.stdout_tty()
+        && !args[cli_at + 1..dash]
+            .iter()
+            .any(|a| CLI_INFO_FLAGS.contains(&a.as_str()))
+        && probes.cli_found(&args[cli_at])
+    {
         return Back(Reason::NestedBackground);
     }
     match probes.spawn_gate() {
@@ -1035,6 +1052,9 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
     }
     if probes.cwd_occupied() {
         return Back(Reason::CwdOccupied);
+    }
+    if probes.parent_inferable() {
+        return Back(Reason::ParentInferable);
     }
     // The banner: only where banner.json measured this kind of stdout on this system.
     if !banner_measured(platform, probes.stdout_kind()) {
@@ -1496,6 +1516,58 @@ pub fn cwd_occupied_state(
     false
 }
 
+/// The parent-inferable probe (3.8): an upper bound of inferParentAgentPid
+/// (ts/spawnerAncestry.ts), which the launcher runs when AGENT_YES_PID is unset
+/// and then stamps on the environment of the runner. `pids` is the text of
+/// pids.jsonl as for [`cwd_occupied_state`]; `ancestors` is asked only when a
+/// record could match, and answers None when the process table cannot be read.
+/// The registration-age check and the merge of a pid's lines are left out:
+/// both can only turn a yes into a no.
+pub fn parent_inferable_state(
+    nested: bool,
+    no_infer: Option<&str>,
+    pids: Option<Option<&str>>,
+    ancestors: impl FnOnce() -> Option<Vec<u32>>,
+) -> bool {
+    if nested || no_infer == Some("1") {
+        return false;
+    }
+    let Some(pids) = pids else {
+        return false;
+    };
+    let Some(text) = pids else {
+        return true;
+    };
+    let mut registered: Vec<u32> = Vec::new();
+    for line in text.split('\n') {
+        let t = js_trim(line);
+        if t.is_empty() {
+            continue;
+        }
+        let Ok(serde_json::Value::Object(rec)) = serde_json::from_str::<serde_json::Value>(t)
+        else {
+            continue;
+        };
+        if rec.get("status").and_then(|v| v.as_str()) == Some("exited") {
+            continue;
+        }
+        for key in ["pid", "wrapper_pid"] {
+            if let Some(p) = rec.get(key).and_then(|v| v.as_u64()) {
+                if let Ok(p) = u32::try_from(p) {
+                    registered.push(p);
+                }
+            }
+        }
+    }
+    if registered.is_empty() {
+        return false;
+    }
+    match ancestors() {
+        None => true,
+        Some(chain) => chain.iter().any(|a| registered.contains(a)),
+    }
+}
+
 /// Where a config file lies, for the config probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigPlace {
@@ -1801,9 +1873,6 @@ mod tests {
         fn dyld_env(&self) -> bool {
             self.b("dyldEnv")
         }
-        fn nested(&self) -> bool {
-            self.b("nested")
-        }
         fn attach_env(&self) -> bool {
             self.b("attachEnv")
         }
@@ -1841,6 +1910,12 @@ mod tests {
         }
         fn cwd_occupied(&self) -> bool {
             self.b("cwdOccupied")
+        }
+        fn parent_inferable(&self) -> bool {
+            self.b("parentInferable")
+        }
+        fn cli_found(&self, _cli: &str) -> bool {
+            self.b("cliFound")
         }
         fn stdout_kind(&self) -> StdoutKind {
             match self.s("stdoutKind").as_str() {
@@ -2120,6 +2195,56 @@ mod tests {
             };
             assert_eq!(got, want, "{v}");
         }
+    }
+
+    #[test]
+    fn probes_parent_inferable() {
+        let pids = r#"{"pid":1111,"wrapper_pid":1110,"status":"active"}
+{"pid":2222,"wrapper_pid":2221,"status":"exited"}
+not json
+"#;
+        let chain = || Some(vec![8000, 1111, 1110]);
+        assert!(parent_inferable_state(false, None, Some(Some(pids)), chain));
+        // Only the wrapper is an ancestor.
+        assert!(parent_inferable_state(
+            false,
+            None,
+            Some(Some(pids)),
+            || Some(vec![8000, 1110])
+        ));
+        // No registered ancestor, or only an exited one.
+        assert!(!parent_inferable_state(
+            false,
+            None,
+            Some(Some(pids)),
+            || Some(vec![8000, 2221])
+        ));
+        // AGENT_YES_PID set, or the opt-out: the launcher does not look.
+        assert!(!parent_inferable_state(true, None, Some(Some(pids)), chain));
+        assert!(!parent_inferable_state(
+            false,
+            Some("1"),
+            Some(Some(pids)),
+            chain
+        ));
+        // No pids.jsonl: nothing to match, and the table is not read.
+        assert!(!parent_inferable_state(false, None, None, || panic!(
+            "not asked"
+        )));
+        assert!(!parent_inferable_state(
+            false,
+            None,
+            Some(Some("")),
+            || panic!("not asked")
+        ));
+        // Unreadable index or process table: the safe side.
+        assert!(parent_inferable_state(false, None, Some(None), chain));
+        assert!(parent_inferable_state(
+            false,
+            None,
+            Some(Some(pids)),
+            || None
+        ));
     }
 
     #[test]

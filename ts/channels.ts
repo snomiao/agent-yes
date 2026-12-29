@@ -48,6 +48,7 @@ import {
 import { appendOps, channelFilePath, readOps } from "./channels/store.node.ts";
 import type { ChannelPeerStore } from "./channels/peer.ts";
 import type { Op } from "./channels/index.ts";
+import { stopOutput } from "./exitAfterOutput.ts";
 
 const REG_SCHEMA = "ay-ch/v1";
 
@@ -409,6 +410,7 @@ function followChannel(cwd: string, channelId: string, seen: Set<string>): Promi
       }
     }, 500);
     const stop = () => {
+      stopOutput();
       clearInterval(timer);
       resolve();
     };
@@ -490,8 +492,12 @@ async function runMesh(
     peer.close();
     resolveDone();
   };
-  process.once("SIGINT", stop);
-  process.once("SIGTERM", stop);
+  const onSignal = () => {
+    stopOutput();
+    stop();
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
   return { stop, done, peer };
 }
 

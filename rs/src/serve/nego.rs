@@ -193,7 +193,7 @@ fn read_shared_caps(pid: u32) -> (Vec<Cap>, Option<Cap>) {
 fn has_real_tty(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        let out = std::process::Command::new("ps")
+        let out = crate::own_env::own_env(&mut std::process::Command::new("ps"))
             .args(["-o", "tty=", "-p", &pid.to_string()])
             .output();
         match out {
@@ -496,6 +496,17 @@ pub async fn presence_post(body: &Value) -> Result<(), (u16, String)> {
 }
 
 /// GET /api/presence — live entries, TTL-pruned.
+/// The agents some viewer has open now. Blocks, so not for async code.
+pub fn open_agents() -> std::collections::HashSet<u32> {
+    let st = STATE.blocking_lock();
+    let now = now_ms();
+    st.presence
+        .values()
+        .filter(|e| now - e.ts <= PRESENCE_TTL_MS)
+        .filter_map(|e| e.agent.parse().ok())
+        .collect()
+}
+
 pub async fn presence_get() -> Value {
     let mut st = STATE.lock().await;
     let now = now_ms();

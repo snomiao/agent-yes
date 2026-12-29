@@ -22,6 +22,7 @@ import { spawn } from "node:child_process";
 import type { PingDecision } from "./parentPing.ts";
 import { shortenHome } from "./initMsg.ts";
 import { logger } from "./logger.ts";
+import { selfEnv } from "./ownEnv.ts";
 
 export interface PingSelf {
   cli: string;
@@ -122,7 +123,7 @@ export async function deliverPing(opts: {
     try {
       const child = spawn(cmd, args, {
         stdio: ["pipe", "ignore", "ignore"],
-        env: { ...process.env, AGENT_YES_PID: String(opts.selfWrapperPid) },
+        env: { ...selfEnv(), AGENT_YES_PID: String(opts.selfWrapperPid) },
       });
       const timer = setTimeout(() => {
         child.kill("SIGKILL");

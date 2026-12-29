@@ -7,6 +7,7 @@
 // truth); data comes from the same files the TS daemon uses: pids.jsonl,
 // <cwd>/.agent-yes/<pid>.raw.log, and the per-pid stdin FIFOs.
 use crate::pid_store::{is_process_alive, PidRecord};
+use crate::serve::git_refresh::GIT;
 use crate::serve::host_stats;
 use crate::serve::log_cache::{LogCache, Version};
 use serde_json::{json, Value};
@@ -429,87 +430,6 @@ fn log_needs_input(log_file: Option<&str>, cli: &str) -> Value {
     v
 }
 
-/// Git snapshot for the list — served ONLY from cache. A miss returns the stale
-/// value (null the first time) and schedules a background refresh.
-///
-/// Forking `git status` on the request path is what the TS daemon calls out as
-/// the old design that "pinned host load": one fork per agent per poll tick. It
-/// really does — a first uncached /api/ls over ~40 agents in submodule-heavy
-/// superprojects took **1m48s** before this. The console reads a slightly stale
-/// branch/dirty count instead, which is what the TS watcher-invalidated cache
-/// effectively gives it too.
-/// Repo root for a cwd, cached forever (a checkout doesn't move). Keying the
-/// status cache by ROOT — as the TS daemon does — collapses the N agents that
-/// share a worktree into ONE `git status` instead of N racing forks.
-fn git_root(cwd: &str) -> Option<String> {
-    // Version-less: a cwd's root never changes, only idle cwds are dropped.
-    static ROOTS: LogCache<Option<String>> = LogCache::new();
-    if let Some(v) = ROOTS.get(cwd, (0, 0)) {
-        return v;
-    }
-    let root = std::process::Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty());
-    ROOTS.put(cwd, (0, 0), root.clone());
-    root
-}
-
-fn git_status(cwd: Option<&str>) -> Value {
-    let Some(cwd) = cwd else { return Value::Null };
-    let Some(cwd) = git_root(cwd) else {
-        return Value::Null;
-    }; // not a repo
-    let cwd = cwd.as_str();
-    const GIT_TTL_MS: i64 = 10_000;
-    // (when it was taken, snapshot) per repo root.
-    static CACHE: LogCache<(i64, Value)> = LogCache::new();
-    // Repo roots already being refreshed, so N agents sharing a root fork once.
-    type Flight = std::sync::Mutex<std::collections::HashSet<String>>;
-    static INFLIGHT: once_cell::sync::Lazy<Flight> = once_cell::sync::Lazy::new(Default::default);
-
-    let now = now_ms();
-    let mut stale = Value::Null;
-    let mut fresh = false;
-    if let Some((ts, v)) = CACHE.get_any(cwd) {
-        stale = v;
-        fresh = now - ts < GIT_TTL_MS;
-    }
-    if fresh {
-        return stale;
-    }
-    let claimed = INFLIGHT
-        .lock()
-        .map(|mut s| s.insert(cwd.to_string()))
-        .unwrap_or(false);
-    if claimed {
-        let cwd = cwd.to_string();
-        std::thread::spawn(move || {
-            let out = std::process::Command::new("git")
-                .args(["status", "--porcelain=v2", "--branch"])
-                .current_dir(&cwd)
-                .output();
-            let v = match out {
-                Ok(o) if o.status.success() => serde_json::to_value(
-                    crate::serve::meta::parse_porcelain_v2(&String::from_utf8_lossy(&o.stdout)),
-                )
-                .unwrap_or(Value::Null),
-                // Not a repo / git missing: null, same as the TS daemon.
-                _ => Value::Null,
-            };
-            CACHE.put(&cwd, (0, 0), (now_ms(), v));
-            if let Ok(mut s) = INFLIGHT.lock() {
-                s.remove(&cwd);
-            }
-        });
-    }
-    stale
-}
-
 /// One /api/ls entry: the raw record plus the derived fields the console reads.
 fn with_meta(r: &PidRecord) -> Value {
     let alive = is_process_alive(r.pid);
@@ -607,7 +527,22 @@ fn with_meta(r: &PidRecord) -> Value {
         if exited {
             Value::Null
         } else {
-            git_status(Some(&workdir))
+            // Only what is known: this never waits for git. See git_refresh.rs.
+            let log = if is_stream {
+                Some(crate::stream::state::event_file_for(
+                    r.log_file.as_deref(),
+                    &r.cwd,
+                    r.pid,
+                ))
+            } else {
+                r.log_file.as_deref().map(PathBuf::from)
+            };
+            json!(GIT.ask(
+                &workdir,
+                r.pid,
+                log.as_ref().and_then(|l| l.to_str()),
+                last_active
+            ))
         },
     );
     o.insert("workdir".into(), json!(workdir));
@@ -964,15 +899,46 @@ fn ls_row_change_key(row: &Value) -> String {
     }
 }
 
+/// Bring the rows a client last got up to date with what git says now, and return
+/// those that changed. All else in a row stays as the client has it, and `known`
+/// follows, so the next full tick neither repeats nor reverts the change.
+fn refresh_git_in_rows(
+    rows: &mut [Value],
+    known: &mut std::collections::HashMap<i64, String>,
+    git_of: impl Fn(&str) -> Option<crate::serve::meta::GitInfo>,
+) -> Vec<Value> {
+    let mut changed = Vec::new();
+    for row in rows {
+        // An exited agent has no repo state, and a repo not looked at yet none to show.
+        let Some(git) = row["workdir"]
+            .as_str()
+            .filter(|_| row["status"] != "exited")
+            .and_then(&git_of)
+        else {
+            continue;
+        };
+        let git = json!(git);
+        if row["git"] == git {
+            continue;
+        }
+        row["git"] = git;
+        known.insert(row["pid"].as_i64().unwrap_or(0), ls_row_change_key(row));
+        changed.push(row.clone());
+    }
+    changed
+}
+
 fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
     tokio::spawn(async move {
         let mut known: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
         let mut first = true;
         let mut last_ping = std::time::Instant::now();
+        let _client = GIT.connect();
+        let mut git_changes = GIT.changes();
         loop {
             let kw = keyword.clone();
-            let entries = tokio::task::spawn_blocking(move || ls_json(all, active, &kw))
+            let mut entries = tokio::task::spawn_blocking(move || ls_json(all, active, &kw))
                 .await
                 .unwrap_or_default();
             let mut upsert: Vec<Value> = Vec::new();
@@ -1014,7 +980,22 @@ fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receive
                     return; // client went away
                 }
             }
-            tokio::time::sleep(Duration::from_millis(LS_TICK_MS)).await;
+            // Until the next tick, pass on what git says as soon as it does: a full
+            // tick is too dear to come any sooner (see LS_TICK_MS).
+            let next = tokio::time::Instant::now() + Duration::from_millis(LS_TICK_MS);
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(next) => break,
+                    _ = tx.closed() => return, // client went away: git may rest
+                    Ok(()) = git_changes.changed() => {
+                        let rows = refresh_git_in_rows(&mut entries, &mut known, |d| GIT.peek(d));
+                        let frame = json!({"upsert": rows, "remove": []});
+                        if !rows.is_empty() && tx.send(sse_frame(&frame)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
         }
     });
     rx
@@ -1139,14 +1120,12 @@ fn spawn_events(events_path: PathBuf) -> mpsc::Receiver<Vec<u8>> {
     rx
 }
 
-// `pid` only feeds the unix live-output subscription below.
-#[cfg_attr(not(unix), allow(unused_variables))]
 fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
     tokio::spawn(async move {
-        #[cfg(unix)]
         let mut live = crate::live_output::subscribe(pid);
         let mut offset: u64 = 0;
+        let mut reader = LogReader::new(log_file.clone());
         // snapshot: last 64KB of the file
         let snapshot = tokio::task::spawn_blocking({
             let log_file = log_file.clone();
@@ -1174,15 +1153,9 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                 // no log yet — start at 0 and stream once it appears
             }
         }
-        #[cfg(not(unix))]
-        let mut last_ping = std::time::Instant::now();
-        #[cfg(unix)]
         let mut durable_tick = tokio::time::interval(Duration::from_millis(TAIL_FALLBACK_MS));
-        #[cfg(unix)]
         durable_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        #[cfg(unix)]
         durable_tick.tick().await; // the snapshot already caught up to EOF
-        #[cfg(unix)]
         let mut pings = {
             let period = Duration::from_millis(SSE_PING_MS);
             let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
@@ -1190,7 +1163,6 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
             timer
         };
         loop {
-            #[cfg(unix)]
             tokio::select! {
                 item = live.recv() => {
                     let chunk = match item {
@@ -1199,9 +1171,7 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                             // The bounded in-memory queue overflowed. Recover every
                             // missed byte from the durable log before accepting more
                             // datagrams, rather than silently jumping the offset.
-                            let path = log_file.clone();
-                            let read = tokio::task::spawn_blocking(move || read_log_range(&path, offset, None)).await;
-                            if let Ok(Ok((size, buf))) = read {
+                            if let Ok((size, buf)) = reader.read_blocking(offset, None).await {
                                 offset = size;
                                 if !buf.is_empty() {
                                     let text = decode_log(&buf, raw);
@@ -1213,6 +1183,9 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                     };
+                    // A doorbell ring has no data, so `start` is past `offset` and
+                    // the gap branch below reads the new bytes from the log.
+                    let is_ring = chunk.data.is_empty();
                     let start = chunk.end_offset.saturating_sub(chunk.data.len() as u64);
                     if chunk.end_offset < offset {
                         // Usually this is a queued pre-snapshot datagram. Only a
@@ -1223,6 +1196,7 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                         }).await.ok().and_then(Result::ok).unwrap_or(false);
                         if compacted {
                             offset = chunk.end_offset;
+                            if is_ring { continue; }
                             let text = decode_log(&chunk.data, raw);
                             let skip = !raw && text.trim().is_empty();
                             if !skip && tx.send(sse_frame(&json!(text))).await.is_err() { return; }
@@ -1236,10 +1210,8 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                         // Datagram loss or broadcast lag between otherwise valid
                         // chunks. Fill the exact hole (including this chunk) from
                         // the log, whose offset is the transport's sequence number.
-                        let path = log_file.clone();
-                        let end = chunk.end_offset;
-                        match tokio::task::spawn_blocking(move || read_log_range(&path, offset, Some(end))).await {
-                            Ok(Ok((size, buf))) => {
+                        match reader.read_blocking(offset, Some(chunk.end_offset)).await {
+                            Ok((size, buf)) => {
                                 offset = size;
                                 buf
                             }
@@ -1250,7 +1222,8 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                     } else {
                         chunk.data
                     };
-                    offset = chunk.end_offset.max(offset);
+                    // A ring is only a hint: trust what the log read returned.
+                    if !is_ring { offset = chunk.end_offset.max(offset); }
                     let text = decode_log(&data, raw);
                     let skip = !raw && text.trim().is_empty();
                     if !skip && tx.send(sse_frame(&json!(text))).await.is_err() {
@@ -1266,14 +1239,11 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                     // never wakes `live.recv()`. Periodically catch up from that
                     // log. `offset` is also the datagram sequence number, so a
                     // later queued datagram is de-duplicated by the normal branch.
-                    let path = log_file.clone();
-                    let read = tokio::task::spawn_blocking(move || {
-                        read_log_range(&path, offset, None)
-                    })
-                    .await;
-                    if let Ok(Ok((size, buf))) = read {
+                    if let Ok((size, buf)) = reader.read_blocking(offset, None).await {
                         offset = size;
-                        if !buf.is_empty() {
+                        if buf.is_empty() {
+                            reader.release_if_old();
+                        } else {
                             let text = decode_log(&buf, raw);
                             let skip = !raw && text.trim().is_empty();
                             if !skip && tx.send(sse_frame(&json!(text))).await.is_err() {
@@ -1283,70 +1253,84 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                     }
                 }
             }
-            #[cfg(not(unix))]
-            {
-                // Non-Unix platforms retain the durable-log fallback until they
-                // gain an equivalent local datagram transport.
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                let read = tokio::task::spawn_blocking({
-                    let log_file = log_file.clone();
-                    move || -> std::io::Result<(u64, Vec<u8>)> {
-                        let mut f = std::fs::File::open(&log_file)?;
-                        let size = f.metadata()?.len();
-                        if size <= offset {
-                            return Ok((size, Vec::new()));
-                        }
-                        f.seek(SeekFrom::Start(offset))?;
-                        let mut buf = Vec::new();
-                        f.read_to_end(&mut buf)?;
-                        Ok((size, buf))
-                    }
-                })
-                .await
-                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
-                if let Ok((size, buf)) = read {
-                    offset = size;
-                    if !buf.is_empty() {
-                        let text = decode_log(&buf, raw);
-                        let skip = !raw && text.trim().is_empty();
-                        if !skip && tx.send(sse_frame(&json!(text))).await.is_err() {
-                            return;
-                        }
-                    }
-                }
-                if last_ping.elapsed() >= Duration::from_millis(SSE_PING_MS) {
-                    last_ping = std::time::Instant::now();
-                    if tx.send(b": ping\n\n".to_vec()).await.is_err() {
-                        return;
-                    }
-                }
-            }
         }
     });
     rx
 }
 
-/// Read bytes after `offset`, optionally stopping at `through`. A file smaller
-/// than the remembered offset was compacted; reset to its new EOF without
-/// replaying tens of megabytes of retained history.
-fn read_log_range(
-    path: &str,
-    offset: u64,
-    through: Option<u64>,
-) -> std::io::Result<(u64, Vec<u8>)> {
-    let mut f = std::fs::File::open(path)?;
-    let size = f.metadata()?.len();
-    if size < offset {
-        return Ok((size, Vec::new()));
+/// One viewer's view of a log, which keeps the file open between reads.
+///
+/// Opening is the slow part on Windows: antivirus can hold up each open by an
+/// unsigned program for several milliseconds (6 measured, against 0.02 for the
+/// read), and a viewer needs a read for every keystroke echoed.
+struct LogReader {
+    path: String,
+    open: Option<(std::fs::File, std::time::Instant)>,
+}
+
+impl LogReader {
+    /// How long an idle viewer trusts its open file. Compaction shortens the
+    /// log in place, but a log that is replaced is only seen by opening again.
+    const MAX_AGE: Duration = Duration::from_secs(5);
+
+    fn new(path: String) -> Self {
+        Self { path, open: None }
     }
-    let end = through.unwrap_or(size).min(size);
-    if end <= offset {
-        return Ok((end, Vec::new()));
+
+    /// Read bytes after `offset`, optionally stopping at `through`. A file
+    /// smaller than the remembered offset was compacted; reset to its new EOF
+    /// without replaying tens of megabytes of retained history.
+    fn read(&mut self, offset: u64, through: Option<u64>) -> std::io::Result<(u64, Vec<u8>)> {
+        let (f, _) = match &mut self.open {
+            Some(open) => open,
+            none => none.insert((std::fs::File::open(&self.path)?, std::time::Instant::now())),
+        };
+        let size = f.metadata()?.len();
+        if size < offset {
+            return Ok((size, Vec::new()));
+        }
+        let end = through.unwrap_or(size).min(size);
+        if end <= offset {
+            return Ok((end, Vec::new()));
+        }
+        f.seek(SeekFrom::Start(offset))?;
+        let mut buf = vec![0; (end - offset) as usize];
+        f.read_exact(&mut buf)?;
+        Ok((end, buf))
     }
-    f.seek(SeekFrom::Start(offset))?;
-    let mut buf = vec![0; (end - offset) as usize];
-    f.read_exact(&mut buf)?;
-    Ok((end, buf))
+
+    /// `read` on the blocking pool. Any failure drops the file, so the next
+    /// read opens it again.
+    async fn read_blocking(
+        &mut self,
+        offset: u64,
+        through: Option<u64>,
+    ) -> std::io::Result<(u64, Vec<u8>)> {
+        let mut reader = Self {
+            path: self.path.clone(),
+            open: self.open.take(),
+        };
+        let (open, result) = tokio::task::spawn_blocking(move || {
+            let result = reader.read(offset, through);
+            (reader.open, result)
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+        self.open = open.filter(|_| result.is_ok());
+        result
+    }
+
+    /// Call when there is nothing new, so that keystrokes rarely wait for the
+    /// next open.
+    fn release_if_old(&mut self) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= Self::MAX_AGE)
+        {
+            self.open = None;
+        }
+    }
 }
 
 fn decode_log(buf: &[u8], raw: bool) -> String {
@@ -2013,25 +1997,20 @@ pub async fn handle(method: &str, path_with_query: &str, body: &str) -> ApiRespo
         ("GET", "/api/schedule-summary") => {
             // The JS CLI owns both local schedule sources. Its JSON mode only
             // exports timetable fields and works without an account or network.
-            let launcher = std::env::var_os("AGENT_YES_JS_CLI").unwrap_or_else(|| "ay".into());
-            let mut cmd = tokio::process::Command::new(launcher);
-            if let Some(env) = super::shell_env::login_shell_env() {
-                cmd.envs(env);
+            let run = || {
+                let launcher = std::env::var_os("AGENT_YES_JS_CLI")
+                    .or_else(|| crate::serve::control::ay_on_users_path().map(Into::into))
+                    .unwrap_or_else(|| "ay".into());
+                let mut cmd = super::ws::as_user(launcher);
+                cmd.args(["schedule", "list", "--json"]);
+                super::ws::run_capture(cmd, std::time::Duration::from_secs(6))
+            };
+            let done = tokio::task::spawn_blocking(run).await;
+            let rows = done.ok().filter(|answer| answer.ok);
+            match rows.and_then(|answer| serde_json::from_str::<Vec<Value>>(&answer.stdout).ok()) {
+                Some(rows) => json_res(200, &Value::Array(rows)),
+                None => text(503, "Schedule unavailable"),
             }
-            cmd.args(["schedule", "list", "--json"])
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true);
-            if let Ok(Ok(output)) =
-                tokio::time::timeout(std::time::Duration::from_secs(6), cmd.output()).await
-            {
-                if output.status.success() {
-                    if let Ok(rows) = serde_json::from_slice::<Vec<Value>>(&output.stdout) {
-                        return json_res(200, &Value::Array(rows));
-                    }
-                }
-            }
-            text(503, "Schedule unavailable")
         }
         ("GET", "/api/host") => json_res(200, &host_info()),
         ("GET", p) if p.starts_with("/api/size/") => {
@@ -2552,23 +2531,45 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("tail.raw.log");
         std::fs::write(&p, b"abcdefghij").unwrap();
+        let mut log = LogReader::new(p.to_string_lossy().into_owned());
 
         // A missing datagram between offsets 3 and 10 is recovered exactly.
-        let (end, bytes) = read_log_range(p.to_str().unwrap(), 3, Some(10)).unwrap();
+        let (end, bytes) = log.read(3, Some(10)).unwrap();
         assert_eq!(end, 10);
         assert_eq!(bytes, b"defghij");
 
         // Snapshot de-duplication asks for an empty [EOF, EOF] range.
-        let (end, bytes) = read_log_range(p.to_str().unwrap(), 10, Some(10)).unwrap();
+        let (end, bytes) = log.read(10, Some(10)).unwrap();
         assert_eq!(end, 10);
         assert!(bytes.is_empty());
 
         // Compaction makes the remembered offset invalid: reset, don't replay
         // retained history as if it were new output.
         std::fs::write(&p, b"new").unwrap();
-        let (end, bytes) = read_log_range(p.to_str().unwrap(), 10, None).unwrap();
+        let (end, bytes) = log.read(10, None).unwrap();
         assert_eq!(end, 3);
         assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn log_reader_keeps_the_file_open_but_notices_a_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("kept.raw.log");
+        std::fs::write(&p, b"old").unwrap();
+        let mut log = LogReader::new(p.to_string_lossy().into_owned());
+        assert_eq!(log.read(0, None).unwrap().1, b"old");
+
+        // An open viewer must not stop the agent from replacing its log.
+        std::fs::remove_file(&p).unwrap();
+        std::fs::write(&p, b"brand new").unwrap();
+        log.release_if_old();
+        assert!(log.open.is_some(), "a fresh handle is kept");
+        assert_eq!(log.read(3, None).unwrap(), (3, Vec::new()));
+
+        let (_, opened) = log.open.as_mut().unwrap();
+        *opened = opened.checked_sub(LogReader::MAX_AGE).unwrap();
+        log.release_if_old();
+        assert_eq!(log.read(0, None).unwrap().1, b"brand new");
     }
 
     #[test]
@@ -2849,6 +2850,45 @@ mod tests {
         assert!(String::from_utf8_lossy(&incremental).contains("incremental"));
     }
 
+    #[tokio::test]
+    async fn live_tail_reads_the_log_on_a_doorbell_ring() {
+        use std::io::Write as _;
+        let pid = 4_000_000_003;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("bell.raw.log");
+        std::fs::write(&p, b"snapshot").unwrap();
+        let mut tail = spawn_tail(pid, p.to_string_lossy().into_owned(), true);
+        let next = tokio::time::timeout(Duration::from_secs(1), tail.recv());
+        next.await.unwrap().unwrap();
+
+        // Every byte arrives once and in order, whichever of the ring and the
+        // periodic read gets to it first, and with a ring repeated.
+        // A ring past the end of the log (forged, or from a stale file) must not
+        // move the tail past bytes that are still to come.
+        let ring = |end_offset: u64| {
+            let data = Vec::new();
+            crate::live_output::inject(pid, crate::live_output::LiveChunk { end_offset, data });
+        };
+        let mut log = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        for part in ["one ", "二 ", "three"] {
+            log.write_all(part.as_bytes()).unwrap();
+            let end = log.metadata().unwrap().len();
+            ring(end);
+            ring(end);
+            ring(u64::MAX);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut seen = String::new();
+        while let Ok(Some(f)) = tokio::time::timeout(Duration::from_millis(300), tail.recv()).await
+        {
+            let f = String::from_utf8(f).unwrap();
+            if let Some(json) = f.strip_prefix("data: ") {
+                seen += &serde_json::from_str::<String>(json.trim()).unwrap();
+            }
+        }
+        assert_eq!(seen, "one 二 three");
+    }
+
     #[test]
     fn terminal_auto_replies_are_not_meaningful_input() {
         for reply in [
@@ -2982,6 +3022,46 @@ mod tests {
             Some(v) => std::env::set_var("AGENT_YES_HOME", v),
             None => std::env::remove_var("AGENT_YES_HOME"),
         }
+    }
+
+    #[test]
+    fn a_git_change_resends_only_its_rows_and_the_next_tick_repeats_nothing() {
+        let git = |changed| crate::serve::meta::GitInfo {
+            branch: Some("main".into()),
+            changed,
+            dirty: changed > 0,
+            ..Default::default()
+        };
+        let row = |pid, dir, status, changed| {
+            json!({"pid": pid, "workdir": dir, "status": status, "observed_at": 1,
+                   "last_active_at": 7, "title": "newest", "git": git(changed)})
+        };
+        let mut rows = vec![
+            row(1, "/repo/alpha", "active", 0),
+            row(2, "/repo/beta", "idle", 0),
+            row(3, "/repo/alpha", "exited", 0),
+            row(4, "/unknown", "idle", 0),
+        ];
+        let mut known = std::collections::HashMap::new();
+        for r in &rows {
+            known.insert(r["pid"].as_i64().unwrap(), ls_row_change_key(r));
+        }
+        let git_of = |dir: &str| match dir {
+            "/repo/alpha" => Some(git(2)),
+            "/repo/beta" => Some(git(0)),
+            _ => None,
+        };
+        // Only the row of a live agent whose repo changed, and in it only `git`:
+        // everything else is what this client was last sent.
+        let want = row(1, "/repo/alpha", "active", 2);
+        assert_eq!(
+            refresh_git_in_rows(&mut rows, &mut known, git_of),
+            std::slice::from_ref(&want)
+        );
+        assert_eq!(rows[0], want);
+        // The next full tick reads the same status, so it has nothing to send.
+        assert_eq!(known[&1], ls_row_change_key(&want));
+        assert!(refresh_git_in_rows(&mut rows, &mut known, git_of).is_empty());
     }
 
     #[test]

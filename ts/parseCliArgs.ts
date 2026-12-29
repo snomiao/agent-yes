@@ -56,7 +56,7 @@ export function buildParser(argv: string[], supportedClis?: readonly string[]) {
       type: "boolean",
       default: false,
       description:
-        "Run the agent in the foreground even when nested inside another agent (disables fork-by-default; also AGENT_YES_ATTACH=1).",
+        "Run the agent in the foreground even when stdout is not a TTY (disables fork-by-default; also AGENT_YES_ATTACH=1).",
       alias: "foreground",
     })
     .option("detach", {

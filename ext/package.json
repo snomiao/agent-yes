@@ -1,0 +1,17 @@
+{
+  "name": "agent-yes-ext",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "watch": "vite build --watch"
+  },
+  "devDependencies": {
+    "@types/turndown": "^5.0.6",
+    "turndown": "^7.2.5",
+    "turndown-plugin-gfm": "^1.0.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vite-plugin-monkey": "^8.1.1"
+  }
+}

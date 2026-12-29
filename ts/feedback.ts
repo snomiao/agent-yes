@@ -1,5 +1,7 @@
 import { parseArgs } from "node:util";
 import pkg from "../package.json" with { type: "json" };
+import { ownValue } from "./ownEnv.ts";
+import { ownFetch } from "./ownFetch.ts";
 
 const MAX_MESSAGE_CHARS = 4000;
 const MAX_STDIN_BYTES = 32768;
@@ -68,7 +70,7 @@ export async function cmdFeedback(args: string[], stdin = process.stdin): Promis
     if (category !== undefined && !["bug", "feature", "praise", "other"].includes(category))
       throw new Error("Expected category bug, feature, praise or other");
     const endpoint =
-      values.endpoint ?? process.env.AGENT_YES_FEEDBACK_URL ?? "https://agent-yes.com/api/feedback";
+      values.endpoint ?? ownValue("AGENT_YES_FEEDBACK_URL") ?? "https://agent-yes.com/api/feedback";
     if (!/^https?:\/\//i.test(endpoint) || !URL.canParse(endpoint))
       throw new Error("Expected an HTTP or HTTPS endpoint");
     const pipe = !positionals.length || (positionals.length === 1 && positionals[0] === "-");
@@ -91,7 +93,7 @@ export async function cmdFeedback(args: string[], stdin = process.stdin): Promis
       console.log(JSON.stringify({ endpoint, payload }));
       return 0;
     }
-    const response = await fetch(endpoint, {
+    const response = await ownFetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),

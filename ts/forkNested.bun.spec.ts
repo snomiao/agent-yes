@@ -3,8 +3,10 @@ import { tmpdir } from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
+  binaryOnPath,
   buildSpawnTutorial,
   confirmAgentStarted,
+  forkedChildStdin,
   predictedLogPath,
   shouldForkNested,
   stripDetachFlag,
@@ -12,7 +14,7 @@ import {
 } from "./forkNested";
 
 describe("shouldForkNested", () => {
-  it("forks when nested (AGENT_YES_PID set) and stdout is not a TTY", () => {
+  it("forks when stdout is not a TTY", () => {
     expect(shouldForkNested({ isTTY: false, ayPid: "1234", attach: false })).toBe(true);
   });
 
@@ -20,10 +22,10 @@ describe("shouldForkNested", () => {
     expect(shouldForkNested({ isTTY: true, ayPid: "1234", attach: false })).toBe(false);
   });
 
-  it("does NOT fork when not nested — a human piping output has no AGENT_YES_PID", () => {
-    expect(shouldForkNested({ isTTY: false, ayPid: undefined, attach: false })).toBe(false);
-    expect(shouldForkNested({ isTTY: false, ayPid: "", attach: false })).toBe(false);
-    expect(shouldForkNested({ isTTY: false, ayPid: "   ", attach: false })).toBe(false);
+  it("forks on any non-TTY stdout, even without AGENT_YES_PID (scrubbed env, plain pipe)", () => {
+    expect(shouldForkNested({ isTTY: false, ayPid: undefined, attach: false })).toBe(true);
+    expect(shouldForkNested({ isTTY: false, ayPid: "", attach: false })).toBe(true);
+    expect(shouldForkNested({ isTTY: false, attach: false })).toBe(true);
   });
 
   it("does NOT fork when attach opts out, regardless of context", () => {
@@ -277,5 +279,56 @@ describe("buildSpawnTutorial — the parent's half of the contract", () => {
     const out = buildSpawnTutorial("codex", 7);
     expect(out).toContain("ay tail 7");
     expect(out).toContain(`ay send 7 "..."`);
+  });
+});
+
+describe("forkedChildStdin", () => {
+  it("hands a piped or file stdin to the detached agent from a plain shell", () => {
+    expect(forkedChildStdin({ stdinKind: "pipe", nested: false })).toBe("inherit");
+    expect(forkedChildStdin({ stdinKind: "file", nested: false })).toBe("inherit");
+  });
+  it("ignores a terminal, /dev/null, or closed stdin", () => {
+    for (const stdinKind of ["tty", "null", "closed"] as const)
+      expect(forkedChildStdin({ stdinKind, nested: false })).toBe("ignore");
+  });
+  it("keeps a nested spawn's stdin detached, as before", () => {
+    expect(forkedChildStdin({ stdinKind: "pipe", nested: true })).toBe("ignore");
+  });
+});
+
+describe("shouldForkNested: help, version and a missing CLI stay in the foreground", () => {
+  const piped = { isTTY: false, attach: false };
+  it("does not fork a help or version request to the CLI", () => {
+    for (const flag of ["-h", "--help", "-v", "-V", "--version"])
+      expect(shouldForkNested({ ...piped, cliArgs: ["--model", "x", flag] })).toBe(false);
+    expect(shouldForkNested({ ...piped, cliArgs: ["--model", "x"] })).toBe(true);
+  });
+  it("does not fork when the CLI's binary is not on PATH, even with --detach", () => {
+    expect(shouldForkNested({ ...piped, cliFound: false })).toBe(false);
+    expect(shouldForkNested({ ...piped, cliFound: false, detach: true })).toBe(false);
+    expect(shouldForkNested({ ...piped, cliFound: true })).toBe(true);
+    expect(shouldForkNested({ ...piped, cliFound: undefined })).toBe(true);
+  });
+});
+
+describe("binaryOnPath", () => {
+  const files = new Set(["/opt/bin/alpha", "C:\\tools\\beta.CMD", "/abs/gamma"]);
+  const isFile = (p: string) => files.has(p);
+  it("walks PATH on POSIX, skipping empty entries", () => {
+    expect(binaryOnPath("alpha", ":/usr/bin:/opt/bin", { platform: "linux", isFile })).toBe(true);
+    expect(binaryOnPath("delta", "/usr/bin:/opt/bin", { platform: "linux", isFile })).toBe(false);
+    expect(binaryOnPath("alpha", undefined, { platform: "linux", isFile })).toBe(false);
+  });
+  it("tries PATHEXT on Windows", () => {
+    expect(
+      binaryOnPath("beta", "C:\\x;C:\\tools", { platform: "win32", pathExt: ".EXE;.CMD", isFile }),
+    ).toBe(true);
+    expect(binaryOnPath("beta", "C:\\tools", { platform: "win32", pathExt: ".EXE", isFile })).toBe(
+      false,
+    );
+  });
+  it("takes a name with a separator as a path", () => {
+    expect(binaryOnPath("/abs/gamma", "", { platform: "linux", isFile })).toBe(true);
+    expect(binaryOnPath("/abs/alpha", "/opt/bin", { platform: "linux", isFile })).toBe(false);
   });
 });

@@ -38,9 +38,19 @@ const MIME: Record<string, string> = {
 
 // A plain static server over lab/ui. 127.0.0.1 is a secure context, so the
 // service worker installs exactly as it does on https://agent-yes.com/w/.
+// Sec-Fetch-Dest of each *.user.js request: "document" for a navigation the
+// browser made itself, "empty" when the worker re-fetched it.
+const userJsDest: string[] = [];
+
 function startStatic(): Promise<{ url: string; close: () => void }> {
   const server = http.createServer((req, res) => {
     let p = decodeURIComponent((req.url || "/").split("?")[0]);
+    if (p.endsWith(".user.js")) {
+      userJsDest.push(String(req.headers["sec-fetch-dest"]));
+      res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
+      res.end("// ==UserScript==\n// @name probe\n// ==/UserScript==\n");
+      return;
+    }
     if (p === "/") p = "/index.html";
     const file = join(UI, normalize(p).replace(/^(\.\.[/\\])+/, ""));
     if (!existsSync(file)) {
@@ -95,6 +105,28 @@ describe("service worker navigation", () => {
 
       // And it really was served by the worker, not by a bypass.
       expect(await second.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+    } finally {
+      await ctx.close();
+    }
+  }, 120_000);
+
+  // Userscript managers (Tampermonkey, ScriptCat) catch a *.user.js navigation
+  // from its network response. Re-fetched by the worker, it reaches them as a
+  // worker subrequest and the page shows raw JS instead of the install dialog.
+  it("leaves *.user.js navigations to the network", async () => {
+    const ctx = await browser.newContext();
+    try {
+      const page = await ctx.newPage();
+      await page.goto(srv.url, { waitUntil: "commit", timeout: 30_000 });
+      await page.waitForFunction(() => !!navigator.serviceWorker.controller, undefined, {
+        timeout: 30_000,
+      });
+      userJsDest.length = 0;
+      await page.goto(srv.url.replace(/index\.html$/, "ext/probe.user.js"), {
+        waitUntil: "commit",
+        timeout: 20_000,
+      });
+      expect(userJsDest).toEqual(["document"]);
     } finally {
       await ctx.close();
     }

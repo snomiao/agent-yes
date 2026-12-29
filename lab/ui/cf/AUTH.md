@@ -6,9 +6,24 @@ so sign-in and host-only session cookies use one origin. Signing in creates the 
 terminal tokens, sharing links, signaling, and exposed applications retain
 their existing authorization.
 
+## Stored account data
+
+Sign-in only needs the Google identity, so Google OAuth tokens are never
+stored. `auth_account` keeps `accountId` (the Google subject), `providerId`,
+`userId`, `scope`, and timestamps; `accessToken`, `refreshToken`, `idToken`,
+and their expiry columns are always `NULL`. A `databaseHooks.account` hook in
+`auth.ts` clears them on every account write (sign-up, account linking, and
+the update Better Auth makes on each later sign-in).
+`migrations/0004_clear_oauth_tokens.sql` clears tokens stored by earlier
+deploys; it is a one-way data change. `auth_user` keeps name, email,
+email-verified flag, and avatar URL. If a feature ever needs to call a Google
+API, it must request the token at that time rather than re-enable storage.
+
 ## Deployment configuration
 
 - D1 binding: `AUTH_DB`. Apply `migrations/0001_better_auth.sql` before first use.
+  The deploy workflow applies pending migrations (including
+  `0004_clear_oauth_tokens.sql`) with `wrangler d1 migrations apply`.
 - Worker secrets: `BETTER_AUTH_SECRET` (at least 32 random characters),
   `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET`. Supply them through the Worker
   secrets interface; never commit their values.

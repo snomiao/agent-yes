@@ -7,6 +7,7 @@
 //   ay widget read dom <viewer> --selector <css>
 // Complements rechrome (rech drives any page; this reads an author-opted-in page,
 // cross-origin / WebRTC-remote, no extension). Verb `read` matches `ay read`/`tail`.
+import { ownFetch } from "./ownFetch.ts";
 
 type FlagSpec = Record<string, "bool" | "value">;
 
@@ -60,7 +61,7 @@ function withTok(url: string, token: string): string {
 async function cmdWidgetLs(args: string[]): Promise<number> {
   const { flags } = parseFlags(args, { json: "bool", base: "value", token: "value" });
   const { base, token } = await daemonTarget(flags);
-  const res = await fetch(withTok(`${base}/api/widget/list`, token), {
+  const res = await ownFetch(withTok(`${base}/api/widget/list`, token), {
     headers: { accept: "application/json" },
   });
   if (!res.ok) throw new Error(`widget list failed: ${res.status} ${await res.text()}`);
@@ -121,7 +122,7 @@ async function cmdWidgetRead(args: string[]): Promise<number> {
     if (cmdArgs.mode === "selector") cmdArgs.selector = flags.selector;
   }
   const { base, token } = await daemonTarget(flags);
-  const res = await fetch(withTok(`${base}/api/widget/read`, token), {
+  const res = await ownFetch(withTok(`${base}/api/widget/read`, token), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ viewer, kind, args: cmdArgs }),

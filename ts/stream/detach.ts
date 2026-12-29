@@ -5,6 +5,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { detachedChildEnv } from "../forkNested.ts";
 import { readGlobalPids, type GlobalPidRecord } from "../globalPidIndex.ts";
+import { selfEnv } from "../ownEnv.ts";
 
 /** Start a wrapper (TS or native Rust binary) and return once its canonical CLI pid is discoverable. */
 export async function detachStream(options: {
@@ -34,7 +35,7 @@ export async function detachStream(options: {
         detached: true,
         stdio: ["ignore", "ignore", errorFd],
         env: {
-          ...detachedChildEnv(process.env),
+          ...detachedChildEnv(selfEnv()),
           AGENT_YES_ATTACH: "1",
           AGENT_YES_NO_CWD_WARN: "1",
         },

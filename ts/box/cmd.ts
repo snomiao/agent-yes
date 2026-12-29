@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
 import { stringify as stringifyYaml } from "yaml";
+import { ownEnv, ownValue } from "../ownEnv.ts";
 import { createBackend } from "./dockerBackend.ts";
 import { BOX_CLIS } from "./clis.ts";
 import { describeSource, detectCredentialSource } from "./credentials.ts";
@@ -140,9 +141,10 @@ function cmdConfig(args: string[]): number {
     case "edit": {
       const { prefs, exists } = loadPrefs();
       if (!exists) savePrefs(prefs);
-      const editor = process.env.VISUAL || process.env.EDITOR || "vi";
+      const editor = ownValue("VISUAL") || ownValue("EDITOR") || "vi";
       const r = spawnSync(editor, [file], {
         stdio: "inherit",
+        env: ownEnv(),
         shell: process.platform === "win32",
       });
       if (r.status !== 0) return r.status ?? 1;

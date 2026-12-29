@@ -21,6 +21,7 @@ import {
 import { chmod, copyFile } from "fs/promises";
 import path from "path";
 import { isCommandPlace } from "./ayScript.ts";
+import { ownEnv, ownSearchPath, ownWhich, runClean } from "./ownEnv.ts";
 import { compareVersions, getInstalledPackage } from "./versionChecker.ts";
 
 // Platform/arch to binary name mapping: the name of the runner and of the
@@ -207,15 +208,20 @@ export function cachedCopy(src: string, name: string): string {
  * daemon and the shell kept separate caches. Without HOME, Windows now uses
  * the user profile (`%USERPROFILE%\.cache`, where HOME normally points) and
  * keeps reading `\tmp\.cache`. Everything else is as before.
+ *
+ * What is in them is run, so the environment has a say only as the user set it
+ * (ownEnv), and a relative path, which names a directory of wherever `ay` is
+ * started, has none.
  */
 export function cacheBinRoots(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = ownEnv(),
   platform: NodeJS.Platform = process.platform,
 ): string[] {
   const under = (cacheHome: string) => path.join(cacheHome, "agent-yes", "bin");
-  if (env.AGENT_YES_CACHE_DIR) return [path.join(env.AGENT_YES_CACHE_DIR, "bin")];
-  if (env.XDG_CACHE_HOME) return [under(env.XDG_CACHE_HOME)];
-  if (env.HOME) return [under(path.join(env.HOME, ".cache"))];
+  const { AGENT_YES_CACHE_DIR: dir = "", XDG_CACHE_HOME: xdg = "" } = env;
+  if (path.isAbsolute(dir)) return [path.join(dir, "bin")];
+  if (path.isAbsolute(xdg)) return [under(xdg)];
+  if (path.isAbsolute(env.HOME ?? "")) return [under(path.join(env.HOME!, ".cache"))];
   const legacy = under(path.join("/tmp", ".cache"));
   if (platform === "win32") {
     if (env.USERPROFILE) return [under(path.join(env.USERPROFILE, ".cache")), legacy];
@@ -480,7 +486,7 @@ export function findSpawnHiddenLauncher(): string | undefined {
     //    win32 release zip extracts it beside agent-yes-win32-x64.exe.
     ...getBinDirs().map((d) => path.join(d, "ay-spawn-hidden.exe")),
     // 4. cargo-installed (`bun run build:rs`) → on PATH.
-    Bun.which("ay-spawn-hidden") ?? "",
+    ownWhich("ay-spawn-hidden") ?? "",
   ];
 
   for (const p of searchPaths) {
@@ -503,7 +509,7 @@ export function findTrayLauncher(): string | undefined {
     path.resolve(dir, `../rs-tray/target/release/${exe}`),
     path.resolve(dir, `../rs-tray/target/debug/${exe}`),
     ...getBinDirs().map((d) => path.join(d, exe)),
-    Bun.which("agent-yes-tray") ?? "",
+    ownWhich("agent-yes-tray") ?? "",
   ];
   for (const p of searchPaths) {
     if (p && existsSync(p)) return p;
@@ -597,6 +603,7 @@ export function binaryVersion(p: string): string | null {
   try {
     const out = execFileSync(p, ["--version"], {
       timeout: 5000,
+      env: ownEnv(),
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
@@ -609,15 +616,12 @@ export function binaryVersion(p: string): string | null {
   return version;
 }
 
-/** `name` on PATH (with PATHEXT on Windows), under bun or node. */
+/** ownWhich (with PATHEXT on Windows), under bun or node. */
 function whichOnPath(name: string): string | undefined {
-  const bun = (
-    globalThis as { Bun?: { which(cmd: string, opts?: { PATH?: string }): string | null } }
-  ).Bun;
-  if (bun) return bun.which(name, { PATH: process.env.PATH ?? "" }) ?? undefined;
+  if (typeof Bun !== "undefined") return ownWhich(name) ?? undefined;
   const exts =
     process.platform === "win32" ? (process.env.PATHEXT || ".EXE;.CMD;.BAT").split(";") : [""];
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+  for (const dir of ownSearchPath().split(path.delimiter)) {
     if (!dir) continue;
     for (const ext of exts) {
       const p = path.join(dir, name + ext.toLowerCase());
@@ -708,7 +712,7 @@ export async function extractZipWindows(
     "tar.exe",
   ),
 ): Promise<void> {
-  const run = async (cmd: string[], env?: Record<string, string | undefined>) => {
+  const run = async (cmd: string[], env = ownEnv()) => {
     const proc = Bun.spawn(cmd, { cwd: destDir, env, stdio: ["ignore", "pipe", "pipe"] });
     const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
     return { code, stderr: stderr.trim() };
@@ -725,7 +729,7 @@ export async function extractZipWindows(
     }
   }
 
-  const env: Record<string, string | undefined> = { ...process.env };
+  const env = ownEnv();
   for (const k of Object.keys(env)) if (k.toLowerCase() === "psmodulepath") delete env[k];
   const quote = (p: string) => `'${p.replace(/'/g, "''")}'`;
   const r = await run(
@@ -741,6 +745,23 @@ export async function extractZipWindows(
   if (r.code === 0) return;
   errors.push(`Expand-Archive exited ${r.code}: ${r.stderr}`);
   throw new Error(`Failed to extract ${zipPath}:\n${errors.join("\n")}`);
+}
+
+/** Writes what the URL it is given holds to the file it is given. */
+const DOWNLOAD = `fetch(process.argv[1])
+  .then((response) => {
+    if (!response.ok) throw new Error(response.status + " " + response.statusText);
+    return response.arrayBuffer();
+  })
+  .then((body) => require("node:fs").writeFileSync(process.argv[2], new Uint8Array(body)))
+  .catch((error) => {
+    console.error(error.message);
+    process.exit(1);
+  });`;
+
+/** Downloads `url` into `file`, in a process of its own: see runClean. */
+export async function fetchFile(url: string, file: string): Promise<void> {
+  await runClean(DOWNLOAD, [url, file]);
 }
 
 /**
@@ -764,18 +785,17 @@ export async function downloadBinary(verbose = false): Promise<string> {
     console.log(`[rust] Downloading binary from: ${url}`);
   }
 
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`Failed to download binary: ${response.status} ${response.statusText}`);
+  const isWindows = process.platform === "win32";
+  const archive = path.join(binDir, isWindows ? "temp.zip" : "temp.tar.gz");
+  try {
+    await fetchFile(url, archive);
+  } catch (err) {
+    throw new Error(`Failed to download binary: ${err instanceof Error ? err.message : err}`);
   }
 
-  const isWindows = process.platform === "win32";
-
   if (isWindows) {
-    // For Windows, download and extract zip
-    const tempZipPath = path.join(binDir, "temp.zip");
-    await Bun.write(tempZipPath, await response.arrayBuffer());
-
+    // For Windows, extract the zip
+    const tempZipPath = archive;
     await extractZipWindows(tempZipPath, binDir);
 
     // Clean up
@@ -783,13 +803,11 @@ export async function downloadBinary(verbose = false): Promise<string> {
       unlinkSync(tempZipPath);
     } catch {}
   } else {
-    // For Unix, download and extract tar.gz
-    const tarPath = path.join(binDir, "temp.tar.gz");
-    await Bun.write(tarPath, await response.arrayBuffer());
-
-    // Extract using tar command
+    // For Unix, extract the tar.gz using the tar command
+    const tarPath = archive;
     const proc = Bun.spawn(["tar", "-xzf", tarPath, "-C", binDir], {
       cwd: binDir,
+      env: ownEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     });
     await proc.exited;
@@ -841,6 +859,7 @@ function getRustBinaryVersion(binaryPath: string): string | null {
   try {
     const output = execFileSync(binaryPath, ["--version"], {
       timeout: 5000,
+      env: ownEnv(),
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
@@ -960,6 +979,7 @@ function autoRebuildIfOutdated(binaryPath: string, verbose: boolean): boolean {
     const args = ["build", ...(isRelease ? ["--release"] : [])];
     execFileSync("cargo", args, {
       cwd: rsDir,
+      env: ownEnv(),
       stdio: "inherit",
       timeout: 300_000, // 5 min max
     });
@@ -990,7 +1010,11 @@ function autoRebuildIfOutdated(binaryPath: string, verbose: boolean): boolean {
 export function hasValidMacSignature(binaryPath: string): boolean {
   if (process.platform !== "darwin") return true;
   try {
-    execFileSync("codesign", ["--verify", binaryPath], { timeout: 10_000, stdio: "ignore" });
+    execFileSync("codesign", ["--verify", binaryPath], {
+      timeout: 10_000,
+      stdio: "ignore",
+      env: ownEnv(),
+    });
     return true;
   } catch (err) {
     // ENOENT → no codesign on this machine; can't tell, so don't block.

@@ -17,6 +17,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { agentYesHome } from "./agentYesHome.ts";
 import { mintCapability, parseExpires } from "./callbackCore.ts";
+import { ownValue } from "./ownEnv.ts";
 import { resolveOne } from "./subcommands.ts";
 
 export interface CallbackRecord {
@@ -107,7 +108,9 @@ function takeFlag(args: string[], name: string): string | undefined {
 
 async function resolveBase(flag: string | undefined): Promise<string> {
   if (flag) return flag;
-  if (process.env.AGENT_YES_CALLBACK_BASE) return process.env.AGENT_YES_CALLBACK_BASE;
+  // The link lets anybody who has it send to the agent: not to a server that a project names.
+  const base = ownValue("AGENT_YES_CALLBACK_BASE");
+  if (base) return base;
   // Fall back to the installed daemon's local console URL (portless or port).
   try {
     const { resolveLocalServeUrl } = await import("./serve.ts");

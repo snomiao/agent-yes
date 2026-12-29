@@ -4,6 +4,7 @@ import { agentYesHome } from "./agentYesHome.ts";
 import { mkdir, readFile, rename, writeFile } from "fs/promises";
 import { homedir } from "os";
 import path from "path";
+import { ownEnv } from "./ownEnv.ts";
 
 export interface Task {
   cwd: string;
@@ -59,8 +60,8 @@ function isProcessRunning(pid: number): boolean {
  * exported) makes `git rev-parse --show-toplevel` use the hook's repo context
  * instead of the requested directory.
  */
-function gitCleanEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+function gitCleanEnv() {
+  const env = ownEnv();
   delete env.GIT_DIR;
   delete env.GIT_WORK_TREE;
   delete env.GIT_INDEX_FILE;

@@ -1011,13 +1011,15 @@ pub async fn spawn_agent(
     // COLORTERM: neither the daemon (no controlling terminal) nor the recovered
     // login-shell env (captured without a tty) carries them — those vars are set
     // by the terminal emulator, not by the shell. Without them the wrapped CLI
-    // renders colorless in the web console. Fill only when absent so a
-    // terminal-launched agent keeps its real values (e.g. xterm-256color, tmux).
-    if std::env::var_os("TERM").is_none() {
-        cmd.env("TERM", "xterm-256color");
-    }
-    if std::env::var_os("COLORTERM").is_none() {
-        cmd.env("COLORTERM", "truecolor");
+    // renders colorless in the web console. An agent's shell tool passes
+    // TERM=dumb instead, and codex then stops at a "Continue anyway? [y/N]"
+    // prompt. Replace only an unusable TERM so a terminal-launched agent keeps
+    // its real values (e.g. xterm-256color, tmux).
+    for (key, value) in pty_terminal_env(
+        std::env::var_os("TERM").as_deref(),
+        std::env::var_os("COLORTERM").as_deref(),
+    ) {
+        cmd.env(key, value);
     }
 
     // Inject per-CLI env (e.g. glm → Z.AI endpoint). Expand ${VAR} against the
@@ -1143,6 +1145,41 @@ pub async fn spawn_agent(
         output_rx,
         writer: Arc::new(Mutex::new(writer)),
     })
+}
+
+/// True when a TERM value names a real terminal. Unset, blank and `dumb` do
+/// not: an agent's shell tool or cron often hands ay `TERM=dumb`, and a TUI
+/// child then refuses to start (codex stops at `TERM is set to "dumb" ...
+/// Continue anyway? [y/N]`) or draws without colour.
+pub(crate) fn is_usable_term(term: Option<&std::ffi::OsStr>) -> bool {
+    match term.and_then(|t| t.to_str()) {
+        Some(t) => {
+            let t = t.trim();
+            !t.is_empty() && t != "dumb"
+        }
+        // Non-UTF-8 TERM: not ours to judge, keep it.
+        None => term.is_some(),
+    }
+}
+
+/// The TERM/COLORTERM overrides a PTY child needs. The child runs in a real
+/// (xterm-emulated) terminal even when ay itself was launched without one, so
+/// an unusable TERM becomes xterm-256color and a missing or blank COLORTERM
+/// becomes truecolor. A real TERM the user set (tmux, screen, ...) is kept.
+/// Mirrors `fillPtyTerminalEnv` in ts/sessionEnv.ts.
+pub(crate) fn pty_terminal_env(
+    term: Option<&std::ffi::OsStr>,
+    colorterm: Option<&std::ffi::OsStr>,
+) -> Vec<(&'static str, &'static str)> {
+    let mut out = Vec::new();
+    if !is_usable_term(term) {
+        out.push(("TERM", "xterm-256color"));
+    }
+    let colorterm_blank = colorterm.is_none_or(|c| c.to_str().is_some_and(|c| c.trim().is_empty()));
+    if colorterm_blank {
+        out.push(("COLORTERM", "truecolor"));
+    }
+    out
 }
 
 /// Check if error is "command not found".
@@ -1404,6 +1441,40 @@ mod tests {
             Some(OsStr::new("999")),
             "AGENT_YES_PID is re-stamped, not stripped"
         );
+    }
+
+    #[test]
+    fn test_pty_terminal_env_replaces_dumb_and_missing_term() {
+        use std::ffi::OsStr;
+        let both = vec![("TERM", "xterm-256color"), ("COLORTERM", "truecolor")];
+        // A tool shell's TERM=dumb, an unset TERM, and a blank one all get a real terminal.
+        assert_eq!(pty_terminal_env(Some(OsStr::new("dumb")), None), both);
+        assert_eq!(pty_terminal_env(None, None), both);
+        assert_eq!(
+            pty_terminal_env(Some(OsStr::new(" ")), Some(OsStr::new(""))),
+            both
+        );
+        // COLORTERM the caller set survives even when TERM is replaced.
+        assert_eq!(
+            pty_terminal_env(Some(OsStr::new("dumb")), Some(OsStr::new("truecolor"))),
+            vec![("TERM", "xterm-256color")]
+        );
+    }
+
+    #[test]
+    fn test_pty_terminal_env_keeps_a_real_term() {
+        use std::ffi::OsStr;
+        assert!(
+            pty_terminal_env(Some(OsStr::new("tmux-256color")), Some(OsStr::new("24bit")))
+                .is_empty()
+        );
+        assert_eq!(
+            pty_terminal_env(Some(OsStr::new("screen")), None),
+            vec![("COLORTERM", "truecolor")]
+        );
+        assert!(is_usable_term(Some(OsStr::new("xterm-256color"))));
+        assert!(!is_usable_term(Some(OsStr::new("dumb"))));
+        assert!(!is_usable_term(None));
     }
 
     #[test]

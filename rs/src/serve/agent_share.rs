@@ -376,7 +376,13 @@ fn filter_ls_sse(res: ApiResponse, agent_id: String) -> ApiResponse {
     tokio::spawn(async move {
         let mut buf = String::new();
         let mut forwarded: HashSet<i64> = HashSet::new();
-        while let Some(chunk) = rx.recv().await {
+        loop {
+            // A viewer that left ends the list at once, and with it the work for it.
+            let chunk = tokio::select! {
+                chunk = rx.recv() => chunk,
+                _ = tx.closed() => return,
+            };
+            let Some(chunk) = chunk else { return };
             buf.push_str(&String::from_utf8_lossy(&chunk));
             while let Some(sep) = buf.find("\n\n") {
                 let raw_event = buf[..sep].to_string();

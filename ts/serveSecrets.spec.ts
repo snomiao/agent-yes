@@ -229,13 +229,14 @@ describe("ay serve status", () => {
 
   it("--json masked tracks the fields it masks, not the token it never prints", async () => {
     await rm(path.join(dir, ".share-link"));
-    process.env.PORTLESS_URL = "https://agent-yes.localhost";
+    vi.stubEnv("PORTLESS_URL", "https://agent-yes.localhost");
+    vi.stubEnv("AGENT_YES_PORTLESS_CHILD", "1");
     try {
       expect(await status("--json")).toBe(0);
       // the portless console URL carries the token, so it is masked: masked stays true
       expect(JSON.parse(out)).toMatchObject({ shareLink: null, masked: true });
     } finally {
-      delete process.env.PORTLESS_URL;
+      vi.unstubAllEnvs();
     }
   });
 });

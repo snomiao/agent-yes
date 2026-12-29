@@ -1,6 +1,6 @@
 {
   "name": "agent-yes",
-  "version": "1.343.0",
+  "version": "1.349.5",
   "description": "A meta-harness that drives agent harnesses: launch, automate, coordinate, and recover Claude Code, Codex, and other agent CLIs with ay <harness>.",
   "keywords": [
     "agent-harness",
@@ -62,6 +62,8 @@
     "examples",
     "scripts",
     "ts/*.ts",
+    "updates.d.mts",
+    "updates.mjs",
     "!dist/**/*.map",
     "!ts/channels/*.spec.ts",
     "!ts/terminal/*.spec.ts",
@@ -80,6 +82,7 @@
     "lab/ui/qrcode.js",
     "lab/ui/room-client.js",
     "lab/ui/rtc.js",
+    "lab/ui/turn.js",
     "lab/ui/sw.js",
     "lab/ui/vendor/*.min.css",
     "lab/ui/vendor/*.min.js",

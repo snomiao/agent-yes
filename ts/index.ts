@@ -38,7 +38,7 @@ import {
   isTerminalReply,
   isUnpromptedTerminalReply,
 } from "./terminalReply.ts";
-import { stripClaudeSessionPin } from "./sessionEnv.ts";
+import { fillPtyTerminalEnv, stripClaudeSessionPin } from "./sessionEnv.ts";
 import { acquireLock, releaseLock, shouldUseLock } from "./runningLock.ts";
 import { logger } from "./logger.ts";
 import { createFifoStream } from "./beta/fifo.ts";
@@ -123,6 +123,7 @@ import {
   type PumpResult,
 } from "./pipeInput.ts";
 import { framePaste as frameAsPaste, shouldFramePaste } from "./bracketedPaste.ts";
+import { ownEnv } from "./ownEnv.ts";
 
 export { removeControlCharacters };
 export { AgentContext };
@@ -538,6 +539,8 @@ export default async function agentYes({
       let gitRoot: string | null = null;
       try {
         const result = execaCommandSync("git rev-parse --show-toplevel", {
+          env: ownEnv(),
+          extendEnv: false,
           cwd: workingDir,
           reject: false,
         });
@@ -747,12 +750,13 @@ export default async function agentYes({
   // COLORTERM: neither the daemon (no controlling terminal) nor the recovered
   // login-shell env (captured without a tty) carries them — those vars are set
   // by the terminal emulator, not by the shell. Without them the wrapped CLI
-  // renders colorless in the web console. Fill only when absent so a
-  // terminal-launched agent keeps its real values (e.g. xterm-256color, tmux).
-  if (!ptyEnv.TERM) ptyEnv.TERM = "xterm-256color";
-  if (!ptyEnv.COLORTERM) ptyEnv.COLORTERM = "truecolor";
+  // renders colorless in the web console. An agent's shell tool passes
+  // TERM=dumb instead, and codex then stops at a "Continue anyway? [y/N]"
+  // prompt. Replace only an unusable TERM so a terminal-launched agent keeps
+  // its real values (e.g. xterm-256color, tmux).
+  const ptyTerm = fillPtyTerminalEnv(ptyEnv).TERM;
   const ptyOptions = {
-    name: ptyEnv.TERM,
+    name: ptyTerm,
     ...getTerminalDimensions(),
     cwd: cwd ?? process.cwd(),
     env: ptyEnv,

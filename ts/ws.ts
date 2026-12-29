@@ -25,6 +25,8 @@
 import path from "path";
 import { opendir, lstat } from "fs/promises";
 import { existsSync } from "fs";
+import { spawn } from "child_process";
+import { hasTheirs, ownCwd, ownEnv } from "./ownEnv.ts";
 import { getProvisionRoot } from "./workspaceConfig.ts";
 import { listRecords } from "./subcommands.ts";
 import type { GlobalPidRecord } from "./globalPidIndex.ts";
@@ -67,7 +69,7 @@ interface Provision {
     wsRoot?: string;
     wip?: boolean;
   }): Promise<ProvisionResult>;
-  gitAuthHint(host?: string): string[];
+  gitAuthHint(host?: string): string[] | Promise<string[]>;
 }
 
 /**
@@ -78,11 +80,69 @@ interface Provision {
  * checkout. Shared by `ay ws` and serve's fork/spawn-from provisioning.
  */
 export async function importProvisionModule(): Promise<unknown> {
-  try {
-    return await import("@snomiao/ws-provision");
-  } catch {
-    return await import("codehost/provision"); // let THIS failure surface to the caller
-  }
+  let name = "@snomiao/ws-provision";
+  const module = await import("@snomiao/ws-provision").catch(() => {
+    name = "codehost/provision";
+    return import("codehost/provision"); // let THIS failure surface to the caller
+  });
+  return hasTheirs() ? apart(module, import.meta.resolve(name)) : module;
+}
+
+/** The functions of that module that start programs. */
+const STARTS_PROGRAMS = [
+  "readStatus",
+  "provision",
+  "createBranch",
+  "forkWorktree",
+  "gitAuthHint",
+] as const;
+
+/**
+ * The module, with those functions run in a process of their own. They hand
+ * process.env to git and to the setup of the repository, whichever one is
+ * asked for, and a .env file here must not say where that comes from or what
+ * runs in it.
+ */
+function apart(module: object, url: string): object {
+  const calls = STARTS_PROGRAMS.filter((name) => name in module).map((name) => [
+    name,
+    (...args: unknown[]) => callApart(url, name, args),
+  ]);
+  return { ...module, ...Object.fromEntries(calls) };
+}
+
+/** Prints what a function answers. It may go on after that: `provision` still fetches then. */
+const CALL = `const [url, name, args] = process.argv.slice(1);
+const say = (answer) => process.stdout.write(JSON.stringify(answer) + "\\n");
+import(url).then((module) => module[name](...JSON.parse(args)))
+  .then((value) => say({ value }), (error) => say({ error: error.message }));`;
+
+function callApart(url: string, name: string, args: unknown[]): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ["-e", CALL, url, name, JSON.stringify(args)], {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: ownEnv(),
+      cwd: ownCwd(),
+      windowsHide: true,
+    });
+    let answer = "";
+    let errors = "";
+    child.stderr.on("data", (data) => (errors += data));
+    child.stdout.setEncoding("utf8").on("data", (data) => {
+      answer += data;
+      if (!answer.includes("\n")) return;
+      child.unref();
+      try {
+        const { value, error } = JSON.parse(answer) as { value?: unknown; error?: string };
+        if (error === undefined) resolve(value);
+        else reject(new Error(error));
+      } catch (error) {
+        reject(error as Error);
+      }
+    });
+    child.on("error", reject);
+    child.on("close", () => reject(new Error(errors.trim() || `${name} failed`)));
+  });
 }
 
 export async function loadProvision(): Promise<Provision> {
@@ -502,7 +562,7 @@ async function cmdWsNew(args: string[]): Promise<number> {
           : ""),
     );
     if (res.reason === "auth-missing") {
-      for (const line of prov.gitAuthHint()) process.stderr.write(`  ${line}\n`);
+      for (const line of await prov.gitAuthHint()) process.stderr.write(`  ${line}\n`);
     }
     return 1;
   }

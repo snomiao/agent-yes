@@ -13,6 +13,8 @@
  * `ay --cli dsh-legacy`.
  */
 
+import { agentEnv, bunxEnv } from "./ownEnv.ts";
+
 /** The upstream terminal client npm package/bin name. */
 const DSH_TUI_BIN = "dsh-tui";
 
@@ -21,14 +23,17 @@ const DSH_TUI_BIN = "dsh-tui";
  * DECISION (installed bin vs `bunx` fallback) is testable without spawning
  * anything: the real spawns here either probe the host's PATH or hand over the
  * terminal, neither of which a unit test can do. Defaults to `Bun.spawn`, so
- * production callers pass nothing and behavior is unchanged.
+ * production callers pass nothing.
  */
 export type DshSpawn = (
   cmd: string[],
   opts: { stdin: "ignore" | "inherit"; stdout: "ignore" | "inherit"; stderr: "ignore" | "inherit" },
 ) => { exited: Promise<number> };
 
-const defaultSpawn: DshSpawn = (cmd, opts) => Bun.spawn(cmd, opts);
+// dsh-tui gets a .env file's values, as an agent does. But they must not say
+// where bunx fetches it from.
+const defaultSpawn: DshSpawn = (cmd, opts) =>
+  Bun.spawn(cmd, { ...opts, env: cmd[0] === "bunx" ? bunxEnv() : agentEnv({ ...process.env }) });
 
 /**
  * Resolve the argv prefix that launches dsh-tui: the bare bin when it is

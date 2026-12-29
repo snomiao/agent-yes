@@ -1,10 +1,16 @@
 #!/usr/bin/env node
 
-import { execSync } from "child_process";
+import { execSync, type ExecSyncOptions } from "child_process";
 import { existsSync } from "fs";
 import { dirname, join } from "path";
 import { arch, platform } from "process";
 import { fileURLToPath } from "url";
+import { ownCwd, ownEnv } from "./ownEnv.ts";
+
+// What is built here stays in the installed package, so the directory this
+// runs in has no say in it.
+const run = (command: string, options: ExecSyncOptions = {}) =>
+  execSync(command, { env: ownEnv(), cwd: ownCwd(), ...options });
 
 // Determine the platform-specific library name
 function getLibraryName() {
@@ -35,7 +41,7 @@ if (!existsSync(bunPtyPath)) {
 if (platform === "linux") {
   // Check if the binary exists and if it has GLIBC compatibility issues
   try {
-    const lddOutput = execSync(`ldd "${libPath}" 2>&1`, { encoding: "utf8" });
+    const lddOutput = run(`ldd "${libPath}" 2>&1`, { encoding: "utf8" });
     if (lddOutput.includes("GLIBC") && lddOutput.includes("not found")) {
       console.log("GLIBC compatibility issue detected, rebuilding bun-pty...");
       rebuildBunPty();
@@ -72,7 +78,7 @@ function rebuildBunPty() {
     // Check if cargo is available
     const cargoCmd = platform === "win32" ? "cargo.exe" : "cargo";
     try {
-      execSync(`${cargoCmd} --version`, { stdio: "ignore" });
+      run(`${cargoCmd} --version`, { stdio: "ignore" });
     } catch {
       console.warn("Warning: Rust/Cargo not found. bun-pty native module may not work.");
       console.warn("To fix this, install Rust: https://rustup.rs/");
@@ -90,18 +96,17 @@ function rebuildBunPty() {
       const tmpDir = join(tempBase, `bun-pty-build-${Date.now()}`);
 
       try {
-        execSync(`git clone https://github.com/snomiao/bun-pty.git "${tmpDir}"`, {
+        run(`git clone https://github.com/snomiao/bun-pty.git "${tmpDir}"`, {
           stdio: "inherit",
         });
 
         // Build command varies by platform
         if (isWindows) {
-          execSync(
-            `cd /d "${tmpDir}" && cargo build --release --manifest-path rust-pty\\Cargo.toml`,
-            { stdio: "inherit" },
-          );
+          run(`cd /d "${tmpDir}" && cargo build --release --manifest-path rust-pty\\Cargo.toml`, {
+            stdio: "inherit",
+          });
         } else {
-          execSync(`cd "${tmpDir}" && cargo build --release --manifest-path rust-pty/Cargo.toml`, {
+          run(`cd "${tmpDir}" && cargo build --release --manifest-path rust-pty/Cargo.toml`, {
             stdio: "inherit",
           });
         }
@@ -112,20 +117,20 @@ function rebuildBunPty() {
           // Ensure target directory exists
           const targetDir = join(rustPtyDir, "target", "release");
           if (isWindows) {
-            execSync(`if not exist "${targetDir}" mkdir "${targetDir}"`, {});
-            execSync(`copy /Y "${builtLib}" "${libPath}"`, {});
+            run(`if not exist "${targetDir}" mkdir "${targetDir}"`, {});
+            run(`copy /Y "${builtLib}" "${libPath}"`, {});
           } else {
-            execSync(`mkdir -p "${targetDir}"`, { stdio: "inherit" });
-            execSync(`cp "${builtLib}" "${libPath}"`, { stdio: "inherit" });
+            run(`mkdir -p "${targetDir}"`, { stdio: "inherit" });
+            run(`cp "${builtLib}" "${libPath}"`, { stdio: "inherit" });
           }
           console.log("Successfully rebuilt bun-pty native module");
         }
 
         // Cleanup
         if (isWindows) {
-          execSync(`rmdir /s /q "${tmpDir}"`, { stdio: "ignore" });
+          run(`rmdir /s /q "${tmpDir}"`, { stdio: "ignore" });
         } else {
-          execSync(`rm -rf "${tmpDir}"`, { stdio: "ignore" });
+          run(`rm -rf "${tmpDir}"`, { stdio: "ignore" });
         }
       } catch (buildError) {
         console.error(
@@ -138,11 +143,11 @@ function rebuildBunPty() {
       // Build from included source
       console.log("Building bun-pty from source...");
       if (isWindows) {
-        execSync(`cd /d "${rustPtyDir}" && cargo build --release`, {
+        run(`cd /d "${rustPtyDir}" && cargo build --release`, {
           stdio: "inherit",
         });
       } else {
-        execSync(`cd "${rustPtyDir}" && cargo build --release`, {
+        run(`cd "${rustPtyDir}" && cargo build --release`, {
           stdio: "inherit",
         });
       }

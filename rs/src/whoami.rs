@@ -75,7 +75,7 @@ fn parse_etime(s: &str) -> Option<u64> {
 
 #[cfg(unix)]
 fn read_process_table() -> Option<HashMap<u32, ProcRow>> {
-    let out = std::process::Command::new("ps")
+    let out = crate::own_env::own_env(&mut std::process::Command::new("ps"))
         .args(["-eo", "pid=,ppid=,etime="])
         .output()
         .ok()?;

@@ -2,6 +2,7 @@ import { existsSync } from "fs";
 import { mkdir, readFile, writeFile, unlink } from "fs/promises";
 import { homedir } from "os";
 import path from "path";
+import { ownCwd, ownEnv } from "./ownEnv.ts";
 import { getRunningAgentCount, type Task } from "./runningLock.ts";
 
 const POLL_INTERVAL = 2000;
@@ -131,7 +132,9 @@ export async function ensureTray(): Promise<void> {
     const child = spawn(process.execPath, [cliPath, "--tray", "--no-rust"], {
       detached: true,
       stdio: "ignore",
-      env: { ...process.env },
+      // It stays, and counts the agents of this home.
+      env: ownEnv(process.env, /^AGENT_YES_HOME$/),
+      cwd: ownCwd(),
     });
     child.unref();
   } catch {

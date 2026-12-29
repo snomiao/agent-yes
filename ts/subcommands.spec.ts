@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PASTE_END, PASTE_START } from "./bracketedPaste.ts";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "fs/promises";
-import { appendFileSync } from "fs";
+import { appendFileSync, renameSync, writeFileSync } from "fs";
 import { PassThrough } from "node:stream";
 import { tmpdir } from "os";
 import path from "path";
@@ -679,10 +679,16 @@ describe("subcommands.matchKeyword", () => {
     expect(matchKeyword(agy, "fix extension")).toBe(true);
     // Surrounding and repeated whitespace is ignored.
     expect(matchKeyword(agy, "  alpha   agy  ")).toBe(true);
-    // `.` (this dir) combines with a cli name.
-    const here = { ...agy, cwd: process.cwd() };
-    expect(matchKeyword(here, ". agy")).toBe(true);
-    expect(matchKeyword(here, ". claude")).toBe(false);
+    // `.` (this dir) combines with a cli name. Pin the cwd: a real checkout
+    // path can itself contain a cli name (e.g. a `.claude/worktrees/` dir).
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue("/repo/alpha/tree/main");
+    try {
+      const here = { ...agy, cwd: process.cwd() };
+      expect(matchKeyword(here, ". agy")).toBe(true);
+      expect(matchKeyword(here, ". claude")).toBe(false);
+    } finally {
+      cwdSpy.mockRestore();
+    }
   });
 
   it("matches by agent_id prefix", async () => {
@@ -1196,6 +1202,48 @@ describe("subcommands.cmdLs human table", () => {
     } finally {
       await rm(otherCwd, { recursive: true, force: true }).catch(() => null);
     }
+  });
+
+  it.each([".", "./"])("ls %s only lists this directory even with cached remotes", async (dot) => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const { writeRemoteAlias } = await import("./remotes.ts");
+    const { writeRemoteSnapshot } = await import("./remoteCache.ts");
+    const here = {
+      pid: process.pid,
+      cli: "codex",
+      prompt: null,
+      cwd: process.cwd(),
+      log_file: null,
+      status: "active" as const,
+      exit_code: null,
+      exit_reason: null,
+      started_at: Date.now(),
+    };
+    await appendGlobalPid(here);
+    await appendGlobalPid({
+      ...here,
+      pid: here.pid + 1,
+      cli: "nested",
+      cwd: path.join(here.cwd, "child"),
+    });
+    await writeRemoteAlias("other", { url: "http://example.invalid", token: "test" });
+    await writeRemoteSnapshot({
+      version: 1,
+      alias: "other",
+      fetchedAt: Date.now(),
+      records: [{ ...here, cli: "remote" }],
+      error: null,
+    });
+
+    const cap = captureStdout();
+    try {
+      expect(await runSubcommand(["bun", "cli.js", "ls", dot])).toBe(0);
+    } finally {
+      cap.restore();
+    }
+    expect(cap.text).toMatch(new RegExp(`^\\s*${here.pid}\\s+codex\\s`, "m"));
+    expect(cap.text).not.toMatch(/^HOST\s|^\s*\d+\s+nested\s|\d+\s+remote\s/m);
   });
 
   it("--local forces the rich local-only table (IDLE column, no HOST column)", async () => {
@@ -2758,6 +2806,13 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
     }
   }
 
+  // A keystroke marker written in place is empty for a moment, and a send that
+  // reads it then takes the user for not typing.
+  function stampTyping(marker: string) {
+    writeFileSync(`${marker}.new`, String(Date.now()));
+    renameSync(`${marker}.new`, marker);
+  }
+
   // `ay send <pid> <body> --source stdin` WITHOUT --force, so the --source backpressure
   // path (busy wait, draft/typing wait) is exercised.
   async function sendSourced(fifo: string, log: string, pid: number, body: string) {
@@ -2810,7 +2865,7 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
       process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = "1200";
       const { stdinActivityPath } = await loadModule();
       await mkdir(path.dirname(stdinActivityPath(process.pid)), { recursive: true });
-      const touch = () => writeFile(stdinActivityPath(process.pid), String(Date.now()));
+      const touch = () => stampTyping(stdinActivityPath(process.pid));
       let typing: ReturnType<typeof setInterval> | undefined;
       const timers: ReturnType<typeof setTimeout>[] = [];
       const chunks: string[] = [];
@@ -2818,12 +2873,7 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
         await withDrainedFifo(
           async (fifo) => {
             // Typing starts while the agent is still busy, and goes on after it idles.
-            timers.push(
-              setTimeout(
-                () => ((typing = setInterval(() => void touch(), 100)), void touch()),
-                150,
-              ),
-            );
+            timers.push(setTimeout(() => ((typing = setInterval(touch, 100)), touch()), 150));
             timers.push(setTimeout(() => appendFileSync(log, "\x1b[2J\x1b[H" + box), 500));
             const { code } = await sendSourced(fifo, log, process.pid, "piped-message");
             await new Promise((r) => setTimeout(r, 40));
@@ -3115,9 +3165,9 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
         // send is parked by the typing guard (parkReason already set) behind it.
         const { stdinActivityPath } = await loadModule();
         await mkdir(path.dirname(stdinActivityPath(process.pid)), { recursive: true });
-        const touch = () => writeFile(stdinActivityPath(process.pid), String(Date.now()));
-        await touch();
-        typing = setInterval(() => void touch(), 400);
+        const touch = () => stampTyping(stdinActivityPath(process.pid));
+        touch();
+        typing = setInterval(touch, 400);
         await withDrainedFifo(
           async (fifo) => {
             const { code } = await send(fifo, log, "second", [], "claude", false);
@@ -3946,10 +3996,14 @@ describe("subcommands.cmdNote", () => {
       return true;
     };
     (process.stderr as any).write = () => true;
+    // One that is not text stays as it is: the binary leaves such notes to this.
+    const store = path.join(process.env.AGENT_YES_HOME!, "notes.jsonl");
+    await writeFile(store, `{"pid":${process.pid},"note":"mine"}\n{"pid":9,"note":9}\n`);
     try {
       const code = await mod.runSubcommand(["bun", "cli.js", "note", String(process.pid)]);
       expect(code).toBe(0);
       expect(stdout.join("")).toMatch(/cleared note/);
+      expect(JSON.parse(await readFile(store, "utf8"))).toMatchObject({ pid: 9, note: 9 });
     } finally {
       process.stdout.write = origOut;
       process.stderr.write = process.stderr.write; // no-op restore (silenced above)

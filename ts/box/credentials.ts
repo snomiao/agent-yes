@@ -22,6 +22,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { type BoxCliSpec, hostUser } from "./clis.ts";
 import type { CredentialSource } from "./prefs.ts";
+import { ownEnv } from "../ownEnv.ts";
 
 const execFileP = promisify(execFile);
 
@@ -53,6 +54,7 @@ export async function readCredential(src: CredentialSource): Promise<string | nu
   ];
   try {
     const { stdout } = await execFileP("/usr/bin/security", args, {
+      env: ownEnv(),
       timeout: 30_000,
       maxBuffer: 1 << 20,
     });
@@ -85,7 +87,10 @@ export async function credentialStamp(src: CredentialSource): Promise<string | n
       ...(src.account ? ["-a", src.account] : []),
     ];
     try {
-      const { stdout } = await execFileP("/usr/bin/security", args, { timeout: 30_000 });
+      const { stdout } = await execFileP("/usr/bin/security", args, {
+        env: ownEnv(),
+        timeout: 30_000,
+      });
       return /"mdat"<timedate>=\S+\s+"([^"]*)"/.exec(stdout)?.[1] ?? "present";
     } catch {
       return null;

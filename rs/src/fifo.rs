@@ -27,6 +27,7 @@
 #[cfg(unix)]
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tracing::warn;
 
 /// Resolve the FIFO path for a given pid. On Unix this is a filesystem path
@@ -57,11 +58,15 @@ pub fn stdin_activity_path(pid: u32) -> Option<PathBuf> {
     crate::log_files::global_dir().map(|dir| dir.join("activity").join(format!("{}.stdin", pid)))
 }
 
-/// Record that a human just typed: overwrite the activity file with the current
-/// unix-ms. Best-effort — a dropped write only means a momentarily stale badge,
-/// never a correctness problem. Callers throttle this so a fast keystroke burst
-/// doesn't hammer the filesystem.
+/// Record that a human just typed: replace the activity file with one that holds
+/// the current unix-ms. Best-effort — a dropped write only means a momentarily
+/// stale badge, never a correctness problem. Callers throttle this so a fast
+/// keystroke burst doesn't hammer the filesystem.
+///
+/// The file is replaced and not rewritten: `ay send` waits while the user types,
+/// and one that read an empty file would take it for nobody typing.
 pub fn touch_stdin_activity(pid: u32) {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
     let Some(path) = stdin_activity_path(pid) else {
         return;
     };
@@ -71,8 +76,15 @@ pub fn touch_stdin_activity(pid: u32) {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let _ = std::fs::write(&path, now_ms.to_string());
+        .unwrap_or(0)
+        .to_string();
+    let n = WRITES.fetch_add(1, Ordering::Relaxed);
+    let new = path.with_file_name(format!("{pid}.stdin.{n}.tmp"));
+    let replaced = std::fs::write(&new, &now_ms).and_then(|()| std::fs::rename(&new, &path));
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&new);
+        let _ = std::fs::write(&path, now_ms);
+    }
 }
 
 /// Marker for AUTOMATED delivered input (`ay send`, console composer, stream
@@ -136,6 +148,11 @@ pub fn prune_stale_activity_markers_with_options(
         let name = entry.file_name();
         let Some(pid) = name
             .to_str()
+            .map(|n| {
+                // `<pid>.stdin.<n>.tmp`, left by one killed while it wrote.
+                let new = n.strip_suffix(".tmp").and_then(|n| n.rsplit_once('.'));
+                new.map_or(n, |(marker, _)| marker)
+            })
             .and_then(|n| {
                 n.strip_suffix(".stdin")
                     .or_else(|| n.strip_suffix(".input"))
@@ -563,6 +580,26 @@ mod tests {
         let ms: u128 = raw.trim().parse().expect("contents are a unix-ms integer");
         assert!(ms > 0, "timestamp should be a positive unix-ms value");
 
+        // Whoever reads it meanwhile finds a time, never an empty file.
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let reader = s.spawn(|| {
+                let mut odd = 0;
+                while !done.load(Ordering::Relaxed) {
+                    let raw = std::fs::read_to_string(&path);
+                    odd += u32::from(raw.is_ok_and(|raw| raw.parse::<u128>().is_err()));
+                }
+                odd
+            });
+            for _ in 0..2000 {
+                touch_stdin_activity(4242);
+            }
+            done.store(true, Ordering::Relaxed);
+            assert_eq!(reader.join().unwrap(), 0, "reads without a time");
+        });
+        let left = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(left, 1, "nothing but the marker is left");
+
         cleanup_stdin_activity(4242);
         assert!(!path.exists(), "cleanup removes the marker");
 
@@ -585,11 +622,14 @@ mod tests {
         let live = stdin_activity_path(111).unwrap();
         let dead = stdin_activity_path(222).unwrap();
         assert!(live.exists() && dead.exists());
+        let cut_short = dead.with_file_name("222.stdin.7.tmp");
+        std::fs::write(&cut_short, "").unwrap();
 
         // Only 111 is alive → 222's marker is pruned, 111's is kept.
         prune_stale_activity_markers(|pid| pid == 111);
         assert!(live.exists(), "live pid's marker kept");
         assert!(!dead.exists(), "dead pid's marker pruned");
+        assert!(!cut_short.exists(), "and what it was writing");
 
         match prev {
             Some(v) => std::env::set_var("AGENT_YES_HOME", v),

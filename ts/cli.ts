@@ -4,6 +4,9 @@
 // anything below that touches the cwd (the eager config load, execa, bun-pty)
 // would crash with a raw stack trace first. See ts/cwdGuard.ts.
 import "./cwdGuard.ts";
+// Second: it tells the user's variables from those of a .env file here, which
+// it can only do before anything changes process.env. See ts/ownEnv.ts.
+import "./ownEnv.ts";
 import { argv } from "process";
 import { spawn } from "child_process";
 import { resolve } from "node:path";
@@ -41,7 +44,15 @@ const runtimeNote = () => {
 // tracked like any other (see ts/box/launch.ts). The shim itself runs
 // dist/box-exec.js, never this file. Before the worktree/subcommand blocks,
 // which would otherwise see `box` as the first word.
-if (process.argv[2] === "box" && !invokedCliName(process.argv)) {
+const isBox = process.argv[2] === "box" && !invokedCliName(process.argv);
+if (isBox || process.env.AY_BOX_RUN) {
+  // With AY_BOX_RUN it is that launch, started again after an update, in a clone
+  // that may have a .env file of its own.
+  const { dropTheirs, sayNotTaken } = await import("./ownEnv.ts");
+  const unused = dropTheirs();
+  if (isBox) sayNotTaken("box", unused);
+}
+if (isBox) {
   if (process.platform === "win32") {
     console.error("ay box: not supported on Windows yet — run it under WSL, macOS or Linux.");
     process.exit(1);
@@ -102,9 +113,10 @@ if (process.argv.slice(2).some((a) => a === "--worktree" || a.startsWith("--work
   const isHelpFlag = rawArg === "-h" || rawArg === "--help";
   const { isSubcommand, runSubcommand, cmdHelp, isUnknownManagerToken, isBareManagerInvocation } =
     await import("./subcommands.ts");
+  const { exitAfterOutput } = await import("./exitAfterOutput.ts");
   if (isHelpFlag && process.argv.length === 3) {
     await cmdHelp(managerCommands);
-    process.exit(0);
+    await exitAfterOutput(0);
   }
   // Bare `ay` / `agent-yes`: show help. `ay` is the fleet manager, so a
   // zero-argument run is someone asking "what can this do?", not "launch an
@@ -112,11 +124,11 @@ if (process.argv.slice(2).some((a) => a === "--worktree" || a.startsWith("--work
   // no-argument shortcut for claude. Mirrored in rs/src/cli.rs.
   if (isBareManagerInvocation(process.argv, managerCommands)) {
     await cmdHelp(managerCommands);
-    process.exit(0);
+    await exitAfterOutput(0);
   }
   if (isSubcommand(rawArg, managerCommands)) {
     const code = await runSubcommand(process.argv);
-    process.exit(code ?? 0);
+    await exitAfterOutput(code ?? 0);
   }
   // Footgun guard: on the manager entry, a bare first word that is neither a
   // subcommand nor a known CLI is a typo or a newer subcommand on an older build
@@ -253,6 +265,17 @@ if (!config.showVersion && !config.appendPrompt && !config.tray) {
   await warnIfCwdOccupied(process.argv);
 }
 
+// The env is a claim a harness can scrub; the process tree is not. When a
+// codex/claude shell tool dropped AGENT_YES_PID, recover the spawner from the
+// registered ancestor so the child still gets `<ay-init-msg>` and reports back.
+// Stamped on process.env so both runtimes inherit it unchanged. Real launches only;
+// skipped under test runners and with AGENT_YES_NO_INFER_PARENT=1.
+if (!config.showVersion && !config.appendPrompt && !config.tray && !process.env.AGENT_YES_PID) {
+  const { inferParentAgentPid } = await import("./spawnerAncestry.ts");
+  const parentPid = await inferParentAgentPid();
+  if (parentPid) process.env.AGENT_YES_PID = String(parentPid);
+}
+
 // Handle --rust (Rust-first): spawn the Rust binary first (including --stream
 // and NDJSON auto-detect sessions), falling back to TypeScript only when
 // --no-rust is passed or the Rust binary is unavailable.
@@ -326,7 +349,7 @@ if (config.useRust) {
       process.exit(0);
     }
 
-    // Nested + non-tty (e.g. an agent ran this via its Bash tool): detach the
+    // Non-tty stdout (e.g. an agent ran this via its Bash tool): detach the
     // agent so we don't block the parent's tool call for the whole session, then
     // print how to drive it and exit. `--attach`/AGENT_YES_ATTACH=1 opts out.
     const attach = config.attach || process.env.AGENT_YES_ATTACH === "1";
@@ -337,7 +360,23 @@ if (config.useRust) {
       confirmAgentStarted,
       predictedLogPath,
       detachedChildEnv,
+      forkedChildStdin,
     } = await import("./forkNested.ts");
+    // Help/version requests and a CLI that is not installed stay in the
+    // foreground: their output and exit code are the whole point.
+    const cliFound = await (async () => {
+      try {
+        const { loadSharedCliDefaults } = await import("./configShared.ts");
+        const binary =
+          streamCliConfig?.binary ?? (await loadSharedCliDefaults())[config.cli]?.binary;
+        const { binaryOnPath } = await import("./forkNested.ts");
+        return binaryOnPath(binary || config.cli, process.env.PATH, {
+          pathExt: process.env.PATHEXT,
+        });
+      } catch {
+        return undefined; // unknown: decide as before
+      }
+    })();
     if (
       !streamLaunch &&
       shouldForkNested({
@@ -345,11 +384,18 @@ if (config.useRust) {
         ayPid: process.env.AGENT_YES_PID,
         attach,
         detach: config.detach,
+        cliArgs: config.cliArgs,
+        cliFound,
       })
     ) {
+      const { classifyStdin, isNestedPid } = await import("./pipeInput.ts");
+      const childStdin = forkedChildStdin({
+        stdinKind: classifyStdin(0),
+        nested: isNestedPid(process.env.AGENT_YES_PID),
+      });
       const forked = spawn(rustBinary, rustArgs, {
         detached: true,
-        stdio: "ignore",
+        stdio: [childStdin, "ignore", "ignore"],
         env: detachedChildEnv(process.env),
         cwd: process.cwd(),
       });
@@ -366,16 +412,28 @@ if (config.useRust) {
       // union) — the callbacks run async, so control-flow analysis can't narrow a
       // union here anyway.
       let deathMsg: string | null = null;
+      // The wrapper's own exit code, once it is gone: 0 is an agent that already
+      // finished, anything else is passed on as this launcher's exit code.
+      let exitCode: number | null = null;
       forked.on("error", (err) => {
         deathMsg ??= `Failed to spawn agent: ${err.message}`;
       });
       forked.on("exit", (code, signal) => {
+        if (!signal) exitCode = code;
         deathMsg ??= `Agent exited immediately (${signal ?? `code ${code}`}). See: ay tail ${forkedPid}`;
       });
+      const finished = () => {
+        console.log(
+          `Spawned ${config.cli || "agent"} agent as pid ${forkedPid}; it already finished (exit 0).\n` +
+            `  ay tail ${forkedPid}    # read its output`,
+        );
+        process.exit(0);
+      };
       const registered = await waitForRegistration(forkedPid, 5000, () => deathMsg !== null);
       if (deathMsg) {
+        if (exitCode === 0) finished();
         console.error(deathMsg);
-        process.exit(1);
+        process.exit(exitCode || 1);
       }
       if (!registered) {
         forked.unref();
@@ -393,8 +451,16 @@ if (config.useRust) {
       const started = await confirmAgentStarted(forkedPid, 1500, () => deathMsg !== null);
       forked.unref();
       if (!started.ok) {
+        // The registry can say "exited" a moment before our exit event fires.
+        if (exitCode === null && forked.exitCode === null)
+          await new Promise((resolve) => {
+            forked.once("exit", resolve);
+            setTimeout(resolve, 1000);
+          });
+        exitCode ??= forked.exitCode;
+        if (exitCode === 0) finished();
         console.error(deathMsg ?? started.reason);
-        process.exit(1);
+        process.exit(exitCode || 1);
       }
       console.log(buildSpawnTutorial(config.cli || "agent", forkedPid));
       process.exit(0);

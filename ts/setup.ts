@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
+import { ownEnv } from "./ownEnv.ts";
 import { detectSnapConfinement, snapConfinementMessage } from "./snapGuard.ts";
 import { getWorkspaceRoot, setWorkspaceRoot } from "./workspaceConfig.ts";
 
@@ -89,7 +90,8 @@ export async function cmdSetup(rest: string[]): Promise<number> {
   //     (on PATH in every context). Best-effort; never blocks setup.
   try {
     const { linkBunBinsToSystemPath } = await import("./systemPathLink.ts");
-    const r = linkBunBinsToSystemPath();
+    // For the whole system: BUN_INSTALL as the user has it, not a .env file here.
+    const r = linkBunBinsToSystemPath({ env: ownEnv() });
     if (r && (r.linked.length || r.refreshed.length)) {
       const n = r.linked.length + r.refreshed.length;
       process.stdout.write(

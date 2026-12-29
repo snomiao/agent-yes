@@ -41,6 +41,7 @@ import {
   type SignalState,
 } from "./webrtcSignal.ts";
 import { getInstalledPackage } from "./versionChecker.ts";
+import { ownSocket } from "./ownFetch.ts";
 
 export { isWebrtcSpec, parseWebrtcLink } from "./webrtcLink.ts";
 export type { WebrtcLink } from "./webrtcLink.ts";
@@ -383,7 +384,7 @@ class RoomSignal {
     const { room, host } = this.link;
     // A local signaling server (wrangler dev) speaks plain ws, like ayrs's.
     const scheme = /^(localhost|127\.)/.test(host) ? "ws" : "wss";
-    const ws = new WebSocket(`${scheme}://${host}/${room}`, [SUB]);
+    const ws = ownSocket(`${scheme}://${host}/${room}`, [SUB]);
     ws.onopen = async () => {
       this.sig.opened = true;
       const authToken = await deriveAuthToken(this.link.s, room, host);

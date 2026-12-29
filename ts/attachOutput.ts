@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, fstatSync, openSync, watch, type Stats } from "node:fs";
 import { open } from "node:fs/promises";
+import { ownEnv } from "./ownEnv.ts";
 
 const CHUNK_BYTES = 64 * 1024;
 
@@ -250,6 +251,7 @@ export function disableStdoutOpost(opts: DisableStdoutOpostOptions = {}): () => 
     if (dupFd !== null) {
       try {
         return spawnSyncImpl("stty", args, {
+          env: ownEnv(),
           stdio: [dupFd, stdoutMode, "ignore"],
           encoding: "utf8",
         });
@@ -280,6 +282,7 @@ export function disableStdoutOpost(opts: DisableStdoutOpostOptions = {}): () => 
     }
     try {
       return spawnSyncImpl("stty", args, {
+        env: ownEnv(),
         stdio: ["inherit", stdoutMode, "ignore"],
         encoding: "utf8",
       });

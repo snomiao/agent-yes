@@ -20,6 +20,7 @@ import path from "node:path";
 import { TunnelHost } from "codehost/tunnel";
 import type { TunnelTransport } from "codehost/tunnel";
 import { getInstalledPackage } from "./versionChecker.ts";
+import { ownSocket } from "./ownFetch.ts";
 
 const DEFAULT_RELAY = "https://agent-yes.com";
 const PING_MS = 25_000;
@@ -170,7 +171,7 @@ export function startExposure(opts: {
   return new Promise<ExposureHandle>((resolve, reject) => {
     const connect = () => {
       if (stopped) return;
-      sock = new WebSocket(tunnelUrl);
+      sock = ownSocket(tunnelUrl);
       sock.binaryType = "arraybuffer";
       const ws = sock;
       let ping: ReturnType<typeof setInterval> | null = null;

@@ -11,6 +11,8 @@ import { loadProvision } from "./ws.ts";
 import { spawnOptionNames, spawnOptionArgs } from "./spawnOptions.ts";
 import type { FleetRole } from "./fleetSchema.ts";
 import { reconcile, type FleetRecord, type LiveAgent } from "./fleetState.ts";
+import { ownFetch } from "./ownFetch.ts";
+import { selfEnv } from "./ownEnv.ts";
 
 const exec = promisify(execFile);
 export type FleetDeps = {
@@ -42,7 +44,7 @@ export type FleetRuntime = {
 export class LaunchRejected extends Error {}
 
 export function fleetLaunchEnv(id?: string, shared = false): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+  const env = selfEnv();
   for (const key of ["AGENT_YES_PID", "AGENT_YES_PARENT_PID", "AGENT_YES_CWD", "AGENT_YES_CLI"])
     delete env[key];
   return {
@@ -109,7 +111,7 @@ export function fleetRuntime(deps: FleetDeps): FleetRuntime {
     input?: string,
   ) {
     try {
-      const invocation = exec(process.execPath, [entry, ...args], opts);
+      const invocation = exec(process.execPath, [entry, ...args], { env: selfEnv(), ...opts });
       invocation.child.stdin?.end(input);
       await invocation;
     } catch (e) {
@@ -137,7 +139,7 @@ export function fleetRuntime(deps: FleetDeps): FleetRuntime {
     return r;
   }
   function get(r: ResolvedRemote, route: string) {
-    return fetch(r.url + route, {
+    return ownFetch(r.url + route, {
       headers: { Authorization: `Bearer ${r.token}` },
       signal: AbortSignal.timeout(15_000),
     });

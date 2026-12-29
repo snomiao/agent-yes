@@ -5,7 +5,11 @@
  * CLI's own flags (`claude --version`, `-h`) never reach agent-yes's fast
  * paths, and the native front door's rules for `ts/cli.ts` stay untouched.
  */
+import { dropTheirs } from "../ownEnv.ts";
 import { execBoxed } from "./run.ts";
+
+// This runs outside the box, and bun has read the .env files of the directory again.
+dropTheirs();
 
 const [cli, ...args] = process.argv.slice(2);
 if (!cli) {

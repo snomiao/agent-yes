@@ -12,6 +12,7 @@ import {
   installLabel,
   versionOf,
 } from "./globalInstaller.ts";
+import { DOTENV_MARK, ownEnv, ownInstall, runClean, selfEnv } from "./ownEnv.ts";
 
 const CACHE_DIR = path.join(homedir(), ".cache", "agent-yes");
 const CACHE_FILE = path.join(CACHE_DIR, "update-check.json");
@@ -122,6 +123,11 @@ async function writeUpdateCache(data: UpdateCache): Promise<void> {
  * yarn) is left alone, and so is one the user cannot write to: it is said
  * once per registry check instead of failing on every run.
  *
+ * The directory `ay` was started in has no say in it: the check and the
+ * install run outside it, with the user's own settings only (ts/ownEnv.ts).
+ * Where those cannot be told from a project's, nothing is installed, and that
+ * too is said once per registry check.
+ *
  * The AGENT_YES_UPDATED env var prevents infinite re-exec loops:
  * after updating we re-exec with AGENT_YES_UPDATED=<version> so the
  * new process skips the update check.
@@ -169,7 +175,7 @@ export async function checkAndAutoUpdate(): Promise<void> {
 
     const current = getInstalledPackage();
     if (compareVersions(current.version, latestVersion) < 0) {
-      const install = findGlobalInstall(getInstalledPackageRoot());
+      const install = findGlobalInstall(getInstalledPackageRoot(), ownEnv());
       if (!install) return;
       const installCmd = installCommand(install.manager, `${current.name}@${latestVersion}`);
       if (!canUpdate(install)) {
@@ -180,7 +186,16 @@ export async function checkAndAutoUpdate(): Promise<void> {
         }
         return;
       }
-      const installed = await runInstall(installCmd, latestVersion);
+      const own = ownInstall();
+      if (own.blocked !== null) {
+        if (checkedNow) {
+          process.stderr.write(
+            `\x1b[33m[agent-yes] ${latestVersion} is available, but not installed from here: ${own.blocked}. In another directory, run: ${installCmd}\x1b[0m\n`,
+          );
+        }
+        return;
+      }
+      const installed = await runInstall(installCmd, latestVersion, own);
       if (!installed) return;
       // npm and bun replace the package where it is, so the script this
       // process runs is the new version now and can simply be started again.
@@ -201,13 +216,17 @@ export async function checkAndAutoUpdate(): Promise<void> {
   }
 }
 
-async function runInstall(installCmd: string, latestVersion: string): Promise<boolean> {
+async function runInstall(
+  installCmd: string,
+  latestVersion: string,
+  { cwd, env }: { cwd: string; env: Record<string, string> },
+): Promise<boolean> {
   process.stderr.write(
     `\x1b[33m[agent-yes] Updating ${getInstalledPackage().version} → ${latestVersion}…\x1b[0m\n`,
   );
   try {
     const { execaCommand } = await import("execa");
-    await execaCommand(installCmd, { stdio: "inherit" });
+    await execaCommand(installCmd, { stdio: "inherit", cwd, env, extendEnv: false });
     process.stderr.write(`\x1b[32m[agent-yes] Updated to ${latestVersion}\x1b[0m\n`);
     return true;
   } catch {
@@ -226,7 +245,8 @@ function reExec(version: string): never {
   try {
     execFileSync(bin, args, {
       stdio: "inherit",
-      env: { ...process.env, AGENT_YES_UPDATED: version },
+      // Without a mark it would be taken for one that an older version starts.
+      env: { [DOTENV_MARK]: "", ...selfEnv(), AGENT_YES_UPDATED: version },
     });
     process.exit(0);
   } catch (err: any) {
@@ -234,23 +254,22 @@ function reExec(version: string): never {
   }
 }
 
+/** Prints the `version` of the JSON at the URL it is given, or nothing. */
+const PRINT_VERSION = `fetch(process.argv[1], { signal: AbortSignal.timeout(3000) })
+  .then((response) => (response.ok ? response.json() : null))
+  .then((data) => typeof data?.version === "string" && process.stdout.write(data.version))
+  .catch(() => {});`;
+
 /**
- * Fetch the latest version of the package from npm registry
+ * Fetch the latest version of the package from npm registry; null when the
+ * network is unavailable or slow. In a process of its own: see runClean.
  */
-export async function fetchLatestVersion(): Promise<string | null> {
+export async function fetchLatestVersion(
+  url = `https://registry.npmjs.org/${CANONICAL_PKG_NAME}/latest`,
+): Promise<string | null> {
   try {
-    const response = await fetch(`https://registry.npmjs.org/${CANONICAL_PKG_NAME}/latest`, {
-      signal: AbortSignal.timeout(3000), // 3 second timeout
-    });
-
-    if (!response.ok) {
-      return null;
-    }
-
-    const data = (await response.json()) as { version: string };
-    return data.version;
+    return (await runClean(PRINT_VERSION, [url], 5000)) || null;
   } catch {
-    // Silently fail if network is unavailable or request times out
     return null;
   }
 }

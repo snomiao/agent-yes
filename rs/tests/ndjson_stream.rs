@@ -296,4 +296,165 @@ printf '{"type":"result","total_cost_usd":0.0250,"usage":{"input_tokens":20,"out
         let events_text = std::fs::read_to_string(&events_path).unwrap();
         assert!(events_text.contains("decoded-by-wasmi"));
     }
+
+    /// Mock `agy acp`: answers the JSON-RPC handshake and every prompt. A prompt whose
+    /// text is "slow" only completes once `$GO_FILE` exists.
+    const MOCK_AGY: &str = r#"#!/bin/sh
+while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      sleep 0.2
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}\n' ;;
+    *'"session/new"'*)
+      if [ -n "$REJECT_SESSION" ]; then
+        printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"not signed in"}}\n'
+      else
+        printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}\n'
+      fi ;;
+    *'"session/prompt"'*)
+      case "$line" in *slow*) while [ ! -e "$GO_FILE" ]; do sleep 0.05; done ;; esac
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply-%s"}}}}\n' "$id"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+  esac
+done
+"#;
+
+    fn agy_command(root: &std::path::Path, prompt: &str) -> std::process::Command {
+        let bin_dir = root.join("bin");
+        let cwd = root.join("work");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(root.join("ay-home")).unwrap();
+        write_exec_script(&bin_dir, "agy", MOCK_AGY);
+        let path = format!(
+            "{}:{}",
+            bin_dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_agent-yes"));
+        cmd.current_dir(cwd)
+            .env("AGENT_YES_HOME", root.join("ay-home"))
+            .env("GO_FILE", root.join("go"))
+            .env("PATH", path)
+            .env_remove("AGENT_YES_PID")
+            .args(["--stream", "agy", prompt])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        cmd
+    }
+
+    /// Wait for exit, killing the child instead of hanging the suite.
+    fn wait_exit(child: &mut std::process::Child) -> Option<i32> {
+        for _ in 0..400 {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status.code();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("agent-yes did not exit in time");
+    }
+
+    fn agy_events(root: &std::path::Path) -> Vec<serde_json::Value> {
+        let records = read_pids(&root.join("ay-home"));
+        let Some(rec) = records.iter().find(|r| r.mode.as_deref() == Some("stream")) else {
+            return Vec::new();
+        };
+        let path = event_file_for(rec.log_file.as_deref(), &rec.cwd, rec.pid);
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    }
+
+    fn event_types(events: &[serde_json::Value]) -> Vec<&str> {
+        events.iter().filter_map(|e| e["type"].as_str()).collect()
+    }
+
+    #[test]
+    fn agy_one_shot_survives_closed_stdin() {
+        let tmp = tempdir().unwrap();
+        let mut child = agy_command(tmp.path(), "hello")
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert_eq!(wait_exit(&mut child), Some(0));
+        assert_eq!(
+            event_types(&agy_events(tmp.path())),
+            ["session", "turn_start", "user", "text", "turn_end"]
+        );
+    }
+
+    #[test]
+    fn agy_one_shot_fails_when_handshake_is_rejected() {
+        let tmp = tempdir().unwrap();
+        let mut child = agy_command(tmp.path(), "hello")
+            .env("REJECT_SESSION", "1")
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert_eq!(wait_exit(&mut child), Some(1));
+        let events = agy_events(tmp.path());
+        assert_eq!(events[0]["message"], "not signed in");
+    }
+
+    #[test]
+    fn agy_message_sent_mid_turn_runs_as_the_next_turn() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        // Holding stdin open keeps the session alive after its first turn.
+        let mut child = agy_command(root, "slow")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let wait_for = |want: &str, count: usize| {
+            for _ in 0..200 {
+                let events = agy_events(root);
+                if event_types(&events).iter().filter(|t| **t == want).count() >= count {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("no {want} x{count}: {:?}", agy_events(root));
+        };
+        wait_for("user", 1);
+
+        let rec = read_pids(&root.join("ay-home"))
+            .into_iter()
+            .find(|r| r.mode.as_deref() == Some("stream"))
+            .unwrap();
+        let req = StreamSendRequest {
+            text: Some("second".into()),
+            interrupt: false,
+            answer: None,
+            timeout_ms: 5000,
+            wait_receipt: false,
+        };
+        send_stream_blocking(&rec, &req).expect("send mid-turn");
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(root.join("go"), "").unwrap();
+        wait_for("turn_end", 2);
+
+        drop(child.stdin.take());
+        assert_eq!(wait_exit(&mut child), Some(0));
+        let events = agy_events(root);
+        assert_eq!(
+            event_types(&events),
+            [
+                "session",
+                "turn_start",
+                "user",
+                "text",
+                "turn_end",
+                "turn_start",
+                "user",
+                "text",
+                "turn_end"
+            ]
+        );
+        assert_eq!(events[6]["text"], "second");
+    }
 }

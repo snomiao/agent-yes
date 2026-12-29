@@ -21,6 +21,11 @@ The box:
 - gets its own Docker network, created at start and removed at exit;
 - gets a read-only copy of your host login with the refresh token stripped.
 
+What `ay box` runs outside the container (docker, git, the launcher itself) gets
+nothing from the folder's `.env` files, and its preferences are always your own.
+stderr names the agent-yes settings of such a file, which are not used. The same
+goes for `ay prune --worktrees`.
+
 ```bash
 ay box setup          # one-time, interactive (or: ay box setup --yes)
 ay box doctor         # verify engine, image, credentials, the mode, isolation

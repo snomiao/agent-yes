@@ -635,7 +635,7 @@ jobs:
             [handback] ay claude -h => Usage:
             [native] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
             [native:linux,darwin] [handback:win32] [127] ay qwen => rust (release)
-            [native:linux,darwin] [handback:win32] ay --timeout 20s bash -- exit => rust (release)
+            [handback] ay --timeout 20s bash -- exit => Spawned bash agent as pid
         run: |
           set -- --dist npm-dist --run "ay --version" --registry "$REGISTRY"
           while IFS= read -r line; do
@@ -979,7 +979,7 @@ jobs:
             [handback] ay claude -h => Usage:
             [native] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
             [native:linux,darwin] [handback:win32] [127] ay qwen => rust (release)
-            [native:linux,darwin] [handback:win32] ay --timeout 20s bash -- exit => rust (release)
+            [handback] ay --timeout 20s bash -- exit => Spawned bash agent as pid
         run: |
           set -- --dist npm-dist --run "ay --version" --registry "$REGISTRY"
           while IFS= read -r line; do

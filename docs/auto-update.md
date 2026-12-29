@@ -72,6 +72,103 @@ An install the user cannot write to (an npm prefix owned by root, run by
 someone else) is not attempted. Once per registry check, stderr says which
 command updates it.
 
+### Whose settings it uses
+
+The user's own, never those of a `.env` file in the directory `ay` is started
+in. bun puts that directory's `.env` files into the environment before `ay`
+runs, so the check and the install are started outside the directory and without
+those values (`ts/ownEnv.ts`). So is everything else that is installed for the
+whole machine or runs on after a command:
+
+- the runner's download, the process manager and portless that `ay serve` installs,
+  an agent CLI installed with `--install`, the WebRTC addon;
+- the process manager itself, what it is asked to run (the daemon of
+  `ay serve install`, the scheduler of `ay schedules`, an `ay schedule`), and the
+  tray;
+- `ay notifyd` and the hub of `ay ext up`. They belong to one agent-yes home, so
+  they keep `AGENT_YES_HOME`, and the hub its port and path, from a `.env` file
+  too.
+
+So does what `ay` runs for itself: `git`, `ps`, `gh`, the user's editor, the
+browser that opens a console link, and the clone and setup of a repository for
+`ay ws` or a console. None of them is looked for in a project's
+`node_modules/.bin`. `ay box`, and `ay prune --worktrees`, which cleans up after
+it, go further: nothing that they run outside the container gets a value of a
+`.env` file, and the box's preferences are the user's.
+
+Whose a variable is, only Linux tells: it shows what a process was started with. So
+there a value that the user has exported stays theirs, though a `.env` file has the
+name too. macOS and Windows do not tell, and such a name counts as the file's. That
+is so on every system for a proxy, a certificate, a home or cache directory and the
+settings of npm and bun: a program that runs on bun and starts `ay` may have had them
+from the file itself. A line that is commented out names nothing.
+
+`ay`'s own requests go through the user's proxy or none, and check certificates
+unless the user's shell says otherwise (`ts/ownFetch.ts`). When one fails, the
+error names the proxy settings of a `.env` file that it did not use. A bun before
+1.4.3 cannot be told to use none for `https:`. If only the file names a proxy, the
+request goes through it there: that proxy learns the server's name and no more,
+since the certificate is checked.
+
+Another `ay` that one starts, such as the daemon or the helper that asks other
+machines for their agents, gets the values of the file as well, since an agent may
+be behind it. But it gets them under other names, and gives them their own back
+once it runs (`selfEnv` in `ts/ownEnv.ts`, `take_back` in `rs/src/own_env.rs`).
+Before the first line of a program runs, the system and bun have already gone by
+such variables: which libraries and files to load, which certificates to trust,
+where to look a host name up. agent-yes's own settings do none of that and keep
+their names.
+
+An agent gets the values under their own names, as before, and so do the programs
+that it starts and the user's spawn hook. For them they do all that a variable can
+do. The native `ay` holds them back again from the JavaScript that it starts; the
+commands that are JavaScript from the start (`agent-yes`, `cy`) cannot do that for
+themselves.
+
+A new start of a program, or a new request, that forgets this fails a test that
+reads the sources (`ts/ownSources.spec.ts`).
+
+A version without all this that has updated itself starts the new one with every
+value and cannot say whose they are. That start goes by the `.env` files, as on
+macOS, and so may an `ay` that its agents run.
+
+`ay serve`, `ay share` and `ay setup` are about the one daemon that serves every
+directory. They take none of agent-yes's settings (`AGENT_YES_*`, `AY_*`,
+`CODEHOST_*`, `CF_TURN_*`) from a `.env` file, and stderr names those they left
+out: export a setting in your own shell to use it. (Inside an agent, a variable
+that agent got from a `.env` file stays one.) On macOS and Windows a file's own
+`AGENT_YES_NO_UPDATE` counts there as well, because nobody can tell whose it is.
+The installed daemon works in the user's home, so that is where a relative
+directory asked for in the console is.
+
+Older versions registered a daemon with the settings of a `.env` file. Nobody can
+tell those from the user's any more, so they stay, but for the ones that name a
+program; `ay serve install` says which of them a `.env` file has too, and how to
+drop them. oxmgr or pm2 itself keeps the environment it was first started with
+until it is restarted.
+
+Other commands do take agent-yes's settings from a `.env` file, and an agent gets
+all of its values, as before. There are three exceptions. The address that `ay
+callback` gives to others and those that feedback and a visitor of the `ay ext` page
+are sent to (`AGENT_YES_CALLBACK_BASE`, `AGENT_YES_FEEDBACK_URL`, `AY_EXT_HOSTED`)
+are the user's. The settings that name a
+program or a file of agent-yes's own, such as `AGENT_YES_CACHE_DIR` (`PROGRAMS` and
+`SCHEDULES` in `ts/ownEnv.ts`), count for no command and reach no agent. And an
+agent that a daemon starts does not get the agent-yes settings that the daemon
+left out.
+
+npm hands the settings of a project's `.npmrc` on to what it starts (`npm run`,
+`npx`), as variables that look like the user's. None of them reaches what runs on
+after a command. An install gets those that are the user's.
+
+Where the two cannot be told apart, nothing is installed, and once per registry
+check stderr says why and which command to run in another directory. That is so
+when npm started `ay` in or below a project whose `.npmrc` sets something that
+could decide an install, such as a registry, and when a `.env` file names a
+variable of this kind that `ay` was started with: a proxy, npm's settings, a home
+directory, or one that the user's `~/.npmrc` names (a registry's token, say). On
+macOS and Windows any that is set may be one.
+
 After the install, npm and bun have replaced the package in place, so the
 running command restarts on the new version. pnpm puts the new version beside
 the old one, so the run continues on the old version and the next one starts
@@ -118,4 +215,5 @@ for the serve daemon and `agent-yes 1.320.0 rust (release)` for the agent runner
 
 ### Opt-out
 
-Set `AGENT_YES_NO_UPDATE=1` to skip the auto-update check entirely.
+Set `AGENT_YES_NO_UPDATE=1` to skip the auto-update check entirely. Exported in
+your own shell it counts in every directory: a `.env` file cannot take it back.

@@ -18,6 +18,12 @@ CSI corrupt downstream rendering.
 output. It should therefore emit **plain rendered text** when stdout is not a
 TTY, and **raw passthrough** when stdout is a TTY.
 
+> **Launcher note:** the `ay` launcher detaches (forks) whenever stdout is not a
+> TTY: it starts the agent in the background, prints how to drive it
+> (`ay tail` / `ay send`), and exits at once. The plain-text rendering below
+> applies when you opt into the foreground with `--attach` (or
+> `AGENT_YES_ATTACH=1`) or run the Rust binary directly.
+
 ## Goals
 
 1. `cy` in a TTY behaves exactly as today: raw passthrough, full color, full TUI.

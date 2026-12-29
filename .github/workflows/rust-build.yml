@@ -298,6 +298,14 @@ jobs:
           cargo test --release --target ${{ matrix.target }} --bin ay-spawn-hidden
           cargo test --release --target ${{ matrix.target }} --lib spawn_detached
 
+      # `ayrs serve install` on Windows: the launcher picks a log nobody holds,
+      # the daemon's children do not inherit its logs, and replacing a daemon
+      # ends that process and no other.
+      - name: Test the serve daemon installer (Windows)
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        working-directory: rs
+        run: cargo test --release --target ${{ matrix.target }} --lib serve::service
+
       # The serve token loader (rs/src/serve/token.rs) publishes the token with
       # a hard link, falls back to an exclusive create, and must agree with the
       # TypeScript loader across processes. Nothing else runs these tests: one
@@ -540,8 +548,10 @@ jobs:
   # has no GitHub release, it can only pass with the binary from the platform
   # package. The room in the link is synthetic, so the runner's own room is
   # left alone. qwen is not installed on the runners, so a start of it stops
-  # at the runner's pre-flight with 127; `bash -- exit` is a real start that
-  # ends by itself.
+  # at the runner's pre-flight with 127, in the foreground (rule S6 never
+  # detaches a CLI that is not installed, nor a help or version request);
+  # `bash -- exit` is a real start that ends by itself, and with the smoke's
+  # piped stdout it is detached (S6), so the JavaScript prints the spawn line.
   npm:
     name: npm platform packages
     needs: [changes, build]
@@ -576,7 +586,7 @@ jobs:
         [handback] ay claude -h => Usage:
         [native] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
         [native:linux,darwin] [handback:win32] [127] ay qwen => rust (release)
-        [native:linux,darwin] [handback:win32] ay --timeout 20s bash -- exit => rust (release)
+        [handback] ay --timeout 20s bash -- exit => Spawned bash agent as pid
       # On a machine with node and no bun (the launcher starts with
       # `#!/usr/bin/env node`): the binary answers --version itself; what it
       # hands back to dist/agent-yes.js runs on node there, as package.json's
@@ -597,6 +607,8 @@ jobs:
       # On all four, on pull requests, the same for the TypeScript runner
       # (ts/agentNice.bun.spec.ts: niceCommand, and spawnAgent under bun-pty);
       # no other job runs it on macOS.
+      # Then the `ay` commands the binary answers itself, against the
+      # TypeScript, command by command (rs/parity/cases.mjs).
       parity-platforms: '["linux-x64","linux-arm64","darwin-arm64","darwin-x64"]'
       parity-timeout-minutes: 45
       parity: >-
@@ -608,6 +620,7 @@ jobs:
         && cargo test --test front_door_orphan); fi
         && bun tests/front-door/e2e.ts --native "$RUSTIFY_BIN_DIR/agent-yes-native"
         --launcher "$(dirname "$RUSTIFY_PARITY")/../npm/launcher.cjs"
+        && node rs/parity/run.mjs --runner "$RUSTIFY_PARITY" --native "$RUSTIFY_BIN_DIR/agent-yes-native"
 
   # The publish path of the packed release, without publishing: the script
   # the rehearsal, the native beta and the stable channel call

@@ -172,7 +172,7 @@ fn parse_ps_time(raw: &str) -> f64 {
 /// offers no single-letter state in this column set, and we don't currently
 /// render per-process state). RSS is in KiB on both Linux and macOS `ps`.
 fn snapshot_ps_fallback() -> HashMap<u32, ProcSample> {
-    let Ok(out) = std::process::Command::new("ps")
+    let Ok(out) = crate::own_env::own_env(&mut std::process::Command::new("ps"))
         .args(["-eo", "pid=,ppid=,rss=,time=,comm="])
         .output()
     else {

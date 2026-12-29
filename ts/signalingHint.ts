@@ -23,6 +23,7 @@
  *   neither reachable         -> no egress at all, or the host really is down.
  *                                Both are named; neither is asserted.
  */
+import { ownFetch } from "./ownFetch.ts";
 
 /** What a probe of the signaling host over plain HTTPS established. */
 export type HostProbe =
@@ -43,7 +44,7 @@ export async function probeSignalingHost(
   timeoutMs = 4000,
   // Injected so the outcome mapping is testable without a network, and so a
   // test can never depend on the real host being up.
-  doFetch: typeof fetch = fetch,
+  doFetch: typeof ownFetch = ownFetch,
 ): Promise<HostProbe> {
   try {
     await doFetch(`https://${host}/`, {

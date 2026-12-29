@@ -1267,7 +1267,8 @@
         background: #0008;
       }
       #device-sync[hidden],
-      .viewmenupanel[hidden] {
+      .viewmenupanel[hidden],
+      .viewmenuitem[hidden] {
         display: none;
       }
       .viewmenuitem {
@@ -1721,6 +1722,10 @@
         text-align: center;
         color: var(--muted);
         padding: 40px;
+        overflow-wrap: anywhere;
+      }
+      .empty .viewbtn {
+        margin-top: 12px;
       }
 
       /* ---- right: live tail + send (this is what codehost structurally can't do) ---- */
@@ -2244,13 +2249,14 @@
          throttled in much of Asia. Local copies are HTTP/2-multiplexed with the
          rest of /w/, CF-edge-cached, SW-precached (offline), and region-neutral.
          Pinned: xterm 5.5.0, addon-fit 0.10.0, addon-web-links 0.11.0,
-         addon-clipboard 0.1.0. Load order preserved (classic sync scripts define
-         the Terminal/FitAddon globals before console-logic.js runs). -->
+         addon-clipboard 0.1.0, addon-webgl 0.18.0. Load order preserved
+         (classic sync scripts define the Terminal/FitAddon globals before console-logic.js runs). -->
     <link rel="stylesheet" href="./vendor/xterm.min.css" />
     <script src="./vendor/xterm.min.js"></script>
     <script src="./vendor/addon-fit.min.js"></script>
     <script src="./vendor/addon-web-links.min.js"></script>
     <script src="./vendor/addon-clipboard.min.js"></script>
+    <script src="./vendor/addon-webgl.min.js"></script>
     <!-- QR generator (MIT, Kazuhiko Arase) — vendored locally so single-agent
          share QR codes render offline under `ay serve --http`. Classic script:
          defines the global `qrcode`. -->
@@ -2321,7 +2327,6 @@
               placeholder="Filter agents…"
               aria-label="Filter agents by repo, CLI, or title"
               autocomplete="off"
-              autofocus
             />
             <button type="button" class="viewbtn" id="open-search" aria-label="Search agents and commands">Search</button>
           </div>
@@ -2342,6 +2347,15 @@
                   ⚙ Settings ▾
                 </button>
                 <div class="viewmenupanel" id="viewmenupanel" hidden>
+                  <a
+                    id="turnsignin"
+                    class="viewmenuitem"
+                    hidden
+                    href="/auth/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    >Sign in to use the TURN relay</a
+                  >
                   <button
                     id="foldbtn"
                     class="viewmenuitem"
@@ -2715,12 +2729,36 @@
         omniScore,
         createInputSender,
         createSettledFrameScheduler,
+        createAtlasGuard,
       } from "./console-logic.js";
       // The ay-share (rtc) remote-room transport lives in a shared module so the
       // /r/ rgui viewer reuses the exact same WebRTC + e2e wire (rtc.js imports
       // e2e.js internally). The console only needs the client class.
       import { RTCClient, sendRtcInput } from "./rtc.js";
       import { mountStreamView } from "./stream-view.js";
+
+      // Hosted TURN is opt-in server-side: offer GitHub sign-in only once the
+      // Worker reports it configured, and only to signed-out browsers. The
+      // status probe is lazy (first time Settings opens, never at boot), loaded
+      // via a guarded dynamic import, so the console never waits on it.
+      let turnStatusAsked = false;
+      document.getElementById("viewmenubtn")?.addEventListener("click", () => {
+        if (turnStatusAsked) return;
+        turnStatusAsked = true;
+        import("./turn.js")
+          .then((m) => m.hostedTurnStatus())
+          .then(({ configured, signedIn }) => {
+            const item = document.getElementById("turnsignin");
+            if (!item) return;
+            // The existing account sign-in page (same flow as the account
+            // menu). It opens in a new tab so the room link, whose secret
+            // lives in the hash and is never sent to /auth/, stays open here.
+            item.href =
+              "/auth/?returnTo=" + encodeURIComponent(location.pathname + location.search);
+            item.hidden = !configured || signedIn;
+          })
+          .catch(() => {});
+      });
 
       let entries = [];
       let sel = null; // selected agent's composite key (room#pid)
@@ -4488,6 +4526,38 @@
         ov.innerHTML = html.join("");
       }
 
+      // xterm's DOM renderer rebuilds and re-lays-out a span tree per frame; the
+      // WebGL one draws from a glyph atlas for a fraction of the main-thread
+      // time. DOM stays the fallback: no WebGL2, a lost context, or output that
+      // thrashes the atlas (see createAtlasGuard). Disposing the addon makes
+      // xterm swap its DOM renderer back in, without touching the buffer.
+      // Opt out with localStorage["ay.renderer"] = "dom".
+      function attachWebglRenderer(t) {
+        let addon = null;
+        const useDom = () => {
+          const a = addon;
+          addon = null;
+          // Deferred: these events fire from inside the addon's own render pass.
+          if (a)
+            setTimeout(() => {
+              try {
+                a.dispose();
+              } catch {}
+            }, 0);
+        };
+        try {
+          if (localStorage.getItem("ay.renderer") === "dom") return;
+          addon = new WebglAddon.WebglAddon();
+          addon.onContextLoss(useDom);
+          const thrashing = createAtlasGuard();
+          addon.onAddTextureAtlasCanvas(() => {
+            if (addon && thrashing(performance.now())) useDom();
+          });
+          t.loadAddon(addon);
+        } catch {
+          useDom(); // no WebGL2 / addon failed to load
+        }
+      }
       // ---- shared canvas: fit the grid to our pane BY FONT SIZE ---------------
       // When we render at the canonical (driver/agent) grid size and it doesn't
       // match our pane, adjust the render FONT so the grid fills the pane —
@@ -6355,7 +6425,15 @@ my.translate = async (text, lang) => {
         // tree. Single-node room/peer layers fold away; ≥2 become ├ └ │ branches.
         const fullRows = layeredRows(orderedEntries(toks), { showHost: true });
         const connected = [...sources.values()].some((s) => s.live);
-        const emptyLabel = entries.length && toks.length ? "No matching agents" : connected ? "No agents to show" : ($("conn").textContent || "Connecting…").replace(/^●\s*/, "");
+        // A filter outlives the visit that typed it, so when it hides everything say
+        // which one it is and offer the way out: an empty list looks broken.
+        const emptyByFilter = entries.length > 0 && toks.length > 0;
+        const emptyLabel = emptyByFilter ? `No agents match “${toks.join(" ")}”` : connected ? "No agents to show" : ($("conn").textContent || "Connecting…").replace(/^●\s*/, "");
+        const emptyHtml = `<div class="empty">${esc(emptyLabel)}${
+          emptyByFilter
+            ? '<br /><button type="button" class="viewbtn" data-clear-filter>Clear filter</button>'
+            : ""
+        }</div>`;
         const agentRows = fullRows.filter((r) => r.kind === "agent");
         // Fold: summarize each root's hidden descendants, then drop subagent rows
         // (any agent row with a parent agent). The count still reports every
@@ -6394,7 +6472,7 @@ my.translate = async (text, lang) => {
                 const path = [fields.owner, fields.repo, fields.branch].filter(Boolean).join("/");
                 const id = [path, fields.sub].filter(Boolean).join(" → ") || `PID ${e.pid}`;
                 const cli = cliLabel(e);
-                return `<div class="row crow ${e._key === sel ? "sel" : ""}${rowFlags(e)}" data-key="${esc(e._key)}">${rowIoHeat(e)}
+                return `<div class="row crow ${e._key === sel ? "sel" : ""}${rowFlags(e)}" draggable="true" data-key="${esc(e._key)}">${rowIoHeat(e)}
         ${r.branch ? `<span class="tbranch">${esc(r.branch)}</span>` : ""}
         ${pinMarkHtml(e)}
         <span class="dot ${esc(e.status)}"></span>
@@ -6408,7 +6486,7 @@ my.translate = async (text, lang) => {
         ${peerChipHtml(e)}
         <span class="age">${age(e)}</span></div>`;
               })
-              .join("") || `<div class="empty">${esc(emptyLabel)}</div>`;
+              .join("") || emptyHtml;
           renderSendWires(); // rows were replaced — re-draw the overlay (see below)
           return;
         }
@@ -6426,7 +6504,7 @@ my.translate = async (text, lang) => {
                     `<span class="rtag" data-k="${k}"><span style="opacity:.55">${k}:</span>${esc(v)}</span>`,
                 )
                 .join("");
-              return `<div class="row ${e._key === sel ? "sel" : ""}${rowFlags(e)}" data-key="${esc(e._key)}">${rowIoHeat(e)}
+              return `<div class="row ${e._key === sel ? "sel" : ""}${rowFlags(e)}" draggable="true" data-key="${esc(e._key)}">${rowIoHeat(e)}
         <div class="r1">${r.branch ? `<span class="tbranch">${esc(r.branch)}</span>` : ""}${pinMarkHtml(e)}<span class="dot ${esc(e.status)}"></span>
           <span class="name">${esc(cliLabel(e) || ident(e) || "agent")}</span>
           <span class="badge">pid ${e.pid}</span>
@@ -6448,7 +6526,7 @@ my.translate = async (text, lang) => {
         <div class="rowtags">${tags}</div>
       </div>`;
             })
-            .join("") || `<div class="empty">${esc(emptyLabel)}</div>`;
+            .join("") || emptyHtml;
         // The innerHTML above replaced every row — and with them the wire overlay
         // (a child of #list). Re-draw it against the fresh rects, or an in-flight
         // wire would vanish on the next list render.
@@ -6523,9 +6601,60 @@ my.translate = async (text, lang) => {
       // Merge every source's stamped agents into the flat `entries` list, update
       // the connection badge + rooms panel, and re-render. Called after every poll
       // and every stream delta.
+      // The ay ext userscript's hub-less bridge (docs/ext.md, "Without a hub"): it
+      // drives agents through this console's own connections. Commands only — no
+      // token, room secret or transport is reachable from it, and rows carry no
+      // more than the agent list shows.
+      const bridgeListeners = new Set();
+      const bridgeRow = (e) => ({
+        key: e._key,
+        agentId: e.agent_id || null,
+        pid: e.pid,
+        cli: e.cli || "",
+        cwd: e.cwd || "",
+        title: e.title || "",
+        status: e.status || "",
+        host: e._host || "",
+        readonly: !!srcFor(e)?.readonly,
+      });
+      const bridgeFind = (ref) =>
+        entries.find(
+          (x) => x.status !== "exited" && (x._key === ref || (x.agent_id && x.agent_id === ref)),
+        );
+      window.__ayBridge = Object.freeze({
+        v: 1,
+        agents: () => entries.filter((e) => e.status !== "exited").map(bridgeRow),
+        /** Like `ay send <agent> <text>`: pasted, then Enter. */
+        async send(ref, text) {
+          const e = bridgeFind(String(ref));
+          if (!e) throw new Error("agent not found in this console");
+          if (srcFor(e)?.readonly) throw new Error("read-only share: sending is off");
+          await txFor(e).post("/api/send", { keyword: String(e.pid), msg: String(text) });
+          return true;
+        },
+        /** The agent's last `n` terminal lines as plain text. */
+        async read(ref, n = 60) {
+          const e = bridgeFind(String(ref));
+          const tx = e && srcFor(e)?.tx;
+          if (!tx?.fetchText) throw new Error("agent not found in this console");
+          const lines = Math.max(1, Math.min(400, Number(n) || 60));
+          return tx.fetchText("/api/read/" + encodeURIComponent(e.pid) + "?mode=tail&n=" + lines);
+        },
+        /** Called (no arguments) whenever the agent list changes. Returns an unsubscribe. */
+        onChange(cb) {
+          if (typeof cb !== "function") return () => {};
+          bridgeListeners.add(cb);
+          return () => bridgeListeners.delete(cb);
+        },
+      });
+
       function mergeRender() {
         const srcs = [...sources.values()];
         entries = srcs.flatMap((s) => s.agents || []);
+        for (const cb of bridgeListeners)
+          try {
+            cb();
+          } catch {}
         // Spot agents whose stdin just advanced (last_stdin_at bumped since we
         // last saw them — someone typed, or `ay send` pushed input) and arm the
         // pulse. Runs before renderList so the flashing rows render pulsing; the
@@ -6791,6 +6920,7 @@ my.translate = async (text, lang) => {
           /* addon CDN blocked — selection still works, copy falls back to menus */
         }
         term.open(logEl);
+        attachWebglRenderer(term);
         // ── touch gestures ──────────────────────────────────────────────────
         // Phone-first, one-thumb-while-walking scheme (every high-frequency op
         // is ONE finger; two fingers only for the rare pinch-zoom):
@@ -7273,6 +7403,11 @@ my.translate = async (text, lang) => {
       }
 
       $("list").addEventListener("click", (ev) => {
+        if (ev.target.closest("[data-clear-filter]")) {
+          $("q").value = "";
+          $("q").dispatchEvent(new Event("input")); // saves it and renders the list
+          return;
+        }
         // Clicking a folded-subagent chip expands the trees instead of selecting
         // the row, so the hidden children it summarizes become reachable.
         if (ev.target.closest("[data-fold-chip]")) {
@@ -7283,6 +7418,28 @@ my.translate = async (text, lang) => {
         }
         const row = ev.target.closest(".row");
         if (row) select(row.dataset.key);
+      });
+      // Drag an agent row out of the console: pages running the ay ext userscript
+      // show a drop zone for this type and connect the agent to that page.
+      $("list").addEventListener("dragstart", (ev) => {
+        const row = ev.target.closest?.(".row[data-key]");
+        const e = row && entries.find((x) => x._key === row.dataset.key);
+        if (!e || !ev.dataTransfer) return;
+        const agent = {
+          v: 1,
+          agentId: e.agent_id || null,
+          pid: e.pid,
+          cli: e.cli || "",
+          name: ident(e) || "",
+          title: e.title || "",
+          cwd: e.cwd || "",
+        };
+        ev.dataTransfer.effectAllowed = "copyLink";
+        ev.dataTransfer.setData("application/x-agent-yes-agent", JSON.stringify(agent));
+        ev.dataTransfer.setData(
+          "text/plain",
+          `${agent.cli || "agent"} ${agent.agentId || `pid ${agent.pid}`}`.trim(),
+        );
       });
       // Right-click an agent row → pin/unpin menu.
       $("list").addEventListener("contextmenu", (ev) => {

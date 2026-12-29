@@ -1,6 +1,7 @@
 import { networkInterfaces } from "node:os";
 import { createInterface } from "node:readline/promises";
-import { isDaemonEnvName } from "./nodeRuntime.ts";
+import { isDaemonEnvName, liveEnv } from "./nodeRuntime.ts";
+import { ownInstall, ownWhich } from "./ownEnv.ts";
 import {
   DEFAULT_SHARE_PORT,
   DEFAULT_TS_PATH,
@@ -58,6 +59,7 @@ import {
   tailscaleUserspace,
   tailscaleUserspaceNote,
 } from "./shareCore.ts";
+import { ownFetch } from "./ownFetch.ts";
 
 // `ay share` — manage every way this machine is shared.
 //   ay share                 help + a one-screen status (read-only: no prompts, no minting)
@@ -80,7 +82,7 @@ import {
 // abandoned, not awaited (see CLAUDE.md: a grandchild may hold the pipe open).
 async function runJson(cmd: string[], timeoutMs = 4000): Promise<any | null> {
   try {
-    const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" });
+    const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore", env: liveEnv() });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const text = await Promise.race([
       new Response(p.stdout).text(),
@@ -102,7 +104,7 @@ async function detectTailscale(): Promise<{
   serveStatus: any;
   userspace: boolean;
 } | null> {
-  if (!Bun.which("tailscale")) return null;
+  if (!ownWhich("tailscale")) return null;
   const status = await runJson(["tailscale", "status", "--json"]);
   const dns = tailscaleDnsName(status);
   if (!dns) return null;
@@ -156,9 +158,17 @@ async function confirmRun(
 }
 
 // `toStderr`: our stdout is JSON (`--json`), so the child's goes to stderr.
-async function runInherit(argv: string[], toStderr = false): Promise<number> {
+async function runInherit(
+  argv: string[],
+  toStderr = false,
+  { env, cwd }: { env?: Record<string, string | undefined>; cwd?: string } = {},
+): Promise<number> {
   try {
-    const p = Bun.spawn(argv, { stdio: ["inherit", toStderr ? 2 : "inherit", "inherit"] });
+    const p = Bun.spawn(argv, {
+      stdio: ["inherit", toStderr ? 2 : "inherit", "inherit"],
+      env: env ?? liveEnv(),
+      cwd,
+    });
     return (await p.exited) ?? 1;
   } catch (e) {
     process.stderr.write(`failed to run ${argv[0]}: ${(e as Error).message}\n`);
@@ -201,7 +211,7 @@ async function tailscaleHealth(
 
 async function probe(base: string, token: string): Promise<string | null> {
   try {
-    const r = await fetch(`${base}/api/version`, {
+    const r = await ownFetch(`${base}/api/version`, {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(8000),
     });
@@ -360,7 +370,7 @@ async function gatherShareFacts(mount: string): Promise<ShareFacts> {
   const webrtcLink =
     d.args !== null ? await daemonShareLink(d.args) : await foregroundAyrsShareLink();
   let tailscale: TailscaleFacts;
-  if (!ts) tailscale = { kind: Bun.which("tailscale") ? "not-running" : "not-installed" };
+  if (!ts) tailscale = { kind: ownWhich("tailscale") ? "not-running" : "not-installed" };
   else {
     const route = d.port
       ? findTailscaleRoute(ts.serveStatus, ts.dns, mount, d.port)
@@ -943,7 +953,7 @@ async function cmdShareRotate(target: RotateTarget, { yes, show }: ShareOptions)
     restart: () => cmdServe(["restart"]),
     async status(port, token) {
       try {
-        const r = await fetch(`http://127.0.0.1:${port}/api/version`, {
+        const r = await ownFetch(`http://127.0.0.1:${port}/api/version`, {
           headers: { Authorization: `Bearer ${token}` },
           signal: AbortSignal.timeout(8000),
         });
@@ -1023,8 +1033,8 @@ async function cmdShareNew(
   }
 
   // 0. portless is a third-party dependency: offer to install it, never silently.
-  if (mode === "portless" && !Bun.which("portless")) {
-    const argv = portlessInstallArgv((b) => !!Bun.which(b));
+  if (mode === "portless" && !ownWhich("portless")) {
+    const argv = portlessInstallArgv((b) => !!ownWhich(b));
     if (!argv) {
       process.stderr.write(
         `ay share: portless isn't installed and neither npm nor bun is on PATH\n`,
@@ -1043,7 +1053,15 @@ async function cmdShareNew(
       process.stderr.write(`not installed — run it yourself, then \`ay share new portless\`\n`);
       return 1;
     }
-    if ((await runInherit(argv, json)) !== 0 || !Bun.which("portless")) {
+    const own = ownInstall();
+    if (own.blocked !== null) {
+      process.stderr.write(
+        `ay share: not installing portless from this directory: ${own.blocked}\n` +
+          `  run it yourself in another one, then \`ay share new portless\`\n`,
+      );
+      return 1;
+    }
+    if ((await runInherit(argv, json, own)) !== 0 || !ownWhich("portless")) {
       process.stderr.write(`ay share: installing portless failed\n`);
       return 1;
     }

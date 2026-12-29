@@ -108,6 +108,42 @@ describe("console DOM behaviour", () => {
     }
   });
 
+  it("offers hosted TURN sign-in only after Settings opens and the Worker says configured", async () => {
+    const origin = "https://agent-yes.com";
+    for (const configured of [false, true]) {
+      const ctx = await browser.newContext();
+      try {
+        const calls: string[] = [];
+        await ctx.route(`${origin}/**`, async (route) => {
+          const pathname = new URL(route.request().url()).pathname;
+          if (pathname.includes("/api/")) calls.push(pathname);
+          if (pathname === "/api/turn/status")
+            return route.fulfill({ json: { configured, signedIn: false } });
+          const response = await route.fetch({ url: url + pathname.replace(/^\/w\//, "/") });
+          await route.fulfill({ response });
+        });
+        const page = await ctx.newPage();
+        await page.goto(`${origin}/w/`);
+        await page.waitForSelector("#viewmenubtn");
+        expect(calls).toEqual([]);
+        expect(await page.locator("#turnsignin").isHidden()).toBe(true);
+        await page.click("#viewmenubtn");
+        await expect.poll(() => calls.includes("/api/turn/status"), { timeout: 5000 }).toBe(true);
+        if (configured) {
+          const item = page.locator("#turnsignin");
+          await item.waitFor({ state: "visible" });
+          expect(await item.textContent()).toContain("Sign in to use the TURN relay");
+          expect(await item.getAttribute("href")).toBe("/auth/?returnTo=%2Fw%2F");
+        } else {
+          await page.waitForTimeout(200);
+          expect(await page.locator("#turnsignin").isHidden()).toBe(true);
+        }
+      } finally {
+        await ctx.close();
+      }
+    }
+  });
+
   it("reveals a deep-linked row once and keeps the list scrollable afterward", async () => {
     const fleet = Array.from({ length: 55 }, (_, i) => ({
       pid: 2000 + i,
@@ -179,6 +215,30 @@ describe("console DOM behaviour", () => {
 
       await page.fill("#q", "");
       await expect.poll(() => page.locator(".list .row").count()).toBe(3);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it("names a filter that hides every agent and clears it with one click", async () => {
+    const { ctx, page } = await openConsole(browser, url);
+    try {
+      // Typing right after the page loads is not meant for the filter.
+      expect(await page.evaluate(() => document.activeElement?.id)).not.toBe("q");
+      await page.keyboard.type("x");
+      expect(await page.inputValue("#q")).toBe("");
+
+      await page.fill("#q", "<b>zz");
+      await expect.poll(() => page.locator(".list .row").count()).toBe(0);
+      // It is saved, so a later visit starts with the empty list too.
+      await page.reload({ waitUntil: "domcontentloaded" });
+      const empty = page.locator("#list .empty");
+      await expect.poll(() => empty.innerText()).toContain("No agents match “<b>zz”");
+
+      await empty.getByRole("button", { name: "Clear filter" }).click();
+      await expect.poll(() => page.locator(".list .row").count()).toBe(3);
+      expect(await page.inputValue("#q")).toBe("");
+      expect(await page.evaluate(() => localStorage.getItem("ay.filter"))).toBe("");
     } finally {
       await ctx.close();
     }

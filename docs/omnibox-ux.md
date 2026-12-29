@@ -7,7 +7,7 @@ Today there are two input surfaces in `lab/ui/index.html`:
 
 | surface | what it is |
 | --- | --- |
-| `#q` (`:2219`) | always-visible filter box in the left header, `autofocus`. Grammar lives in `matchesQuery` (`lab/ui/console-logic.js:460`): space = AND, bare tokens match a haystack (pid / cli / cwd / status / host / room / dirty), plus `key:value` tags — `room:`, `device:`/`dev:`, `user:`, and dynamic ones like `repo:`. Persisted in `localStorage` under `ay.filter` (`:6280`). |
+| `#q` (`:2219`) | always-visible filter box in the left header. Not focused on load: what is typed there by accident is saved and hides agents. When it hides all of them, the list names it and offers "Clear filter". Grammar lives in `matchesQuery` (`lab/ui/console-logic.js:460`): space = AND, bare tokens match a haystack (pid / cli / cwd / status / host / room / dirty), plus `key:value` tags — `room:`, `device:`/`dev:`, `user:`, and dynamic ones like `repo:`. Persisted in `localStorage` under `ay.filter` (`:6280`). |
 | `#omni` (`:2547`) | Cmd+K modal palette: free-text agent search with workspace rows mixed in, `↑↓` preview that swaps the terminal to the highlighted agent (restoring on Esc), `⏎` open, `⌘⏎` spawn here. Slash commands `/restart`, `/kill` (both act on `omniAnchor()` — the agent open when the palette launched, deliberately pinned so arrowing around does not move the target), `/fork [topic]`, `/ws`, `/new`, `/filter [tokens…]` (`:7507`, writes its args into `#q`). Unknown `/foo` already falls through to search. |
 
 This spec collapses them. It is a presentation change: **the filter grammar in
@@ -122,8 +122,7 @@ that are not agents — command rows, `/ws` workspaces, provision rows, the
 pin-preview row, the saved-filter list. Smaller surface, and mobile stops being a
 special case (no full-screen overlay fighting the list).
 
-**The dropdown opens on input or `⌘K`, never on bare focus** — otherwise
-`autofocus` pops a panel on every page load.
+**The dropdown opens on input or `⌘K`, never on bare focus.**
 
 ## Sharing a filtered view
 

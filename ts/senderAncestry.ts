@@ -32,6 +32,7 @@
 
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { ownEnv } from "./ownEnv.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -126,6 +127,7 @@ async function readProcessTable(): Promise<Map<number, ProcRow>> {
     throw new Error("no process table reader on win32");
   }
   const { stdout } = await execFileAsync("ps", ["-A", "-o", "pid=,ppid=,etime="], {
+    env: ownEnv(),
     timeout: 5000,
     maxBuffer: 8 * 1024 * 1024,
   });

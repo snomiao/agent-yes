@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -73,3 +73,63 @@ it("wakes ls --watch on event appends even when raw.log and the pid index stay u
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+// Each watched file gets its own `tail -f` follower. On macOS `tail -f` only
+// notices a closed stdout when the followed file next grows, so a follower
+// that outlives `ay ls --watch` lingers forever on a quiet file.
+for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+  it(`leaves no tail follower behind when ls --watch is stopped by ${signal}`, async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-stream-watch-"));
+    const log = path.join(dir, "1111.raw.log");
+    const events = path.join(dir, "1111.events.jsonl");
+    const followers = (): string[] => {
+      try {
+        return execFileSync("pgrep", ["-f", `tail -f -n 0 ${dir}/`], { encoding: "utf8" })
+          .split("\n")
+          .filter(Boolean);
+      } catch {
+        return []; // pgrep exits 1 when nothing matches
+      }
+    };
+    let child: ReturnType<typeof spawn> | undefined;
+    try {
+      await writeFile(log, "assistant: working\n");
+      await writeFile(events, '{"type":"turn_start","turn":1,"ts":0}\n');
+      await writeFile(
+        path.join(dir, "pids.jsonl"),
+        JSON.stringify({
+          pid: process.pid,
+          cli: "claude",
+          mode: "stream",
+          cwd: dir,
+          log_file: log,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+        }) + "\n",
+      );
+      child = spawn("bun", [path.resolve("ts/cli.ts"), "ls", String(process.pid), "--watch"], {
+        env: { ...process.env, AGENT_YES_HOME: dir },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      child.stdout!.on("data", (chunk) => (out += chunk.toString()));
+      const until = async (ok: () => boolean, ms: number): Promise<void> => {
+        const deadline = Date.now() + ms;
+        while (!ok() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+      };
+      await until(() => out.includes('"active"') && followers().length >= 2, 10_000);
+      expect(followers().length).toBeGreaterThanOrEqual(2);
+      const exited = new Promise((r) => child!.once("exit", r));
+      child.kill(signal);
+      await exited;
+      await until(() => followers().length === 0, 3000);
+      expect(followers()).toEqual([]);
+    } finally {
+      if (child?.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      for (const pid of followers()) process.kill(Number(pid), "SIGKILL");
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+}

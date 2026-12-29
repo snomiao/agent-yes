@@ -5,6 +5,7 @@
 // runs never try to launch a browser they can't show (they just print the link).
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { ownCwd, ownEnv } from "./ownEnv.ts";
 
 /**
  * The platform command that opens `url` in the default browser, or null when we
@@ -36,7 +37,14 @@ export function openInBrowser(
   if (!opener) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
     try {
-      const child = spawn(opener.cmd, opener.args, { stdio: "ignore", detached: true });
+      const child = spawn(opener.cmd, opener.args, {
+        stdio: "ignore",
+        detached: true,
+        // The link has a secret in it, and the browser stays open: not the one a
+        // .env file names in BROWSER, nor in this directory.
+        env: ownEnv(),
+        cwd: ownCwd(),
+      });
       child.once("error", () => resolve(false)); // missing opener binary
       child.once("spawn", () => {
         child.unref();

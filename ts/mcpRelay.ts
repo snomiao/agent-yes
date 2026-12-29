@@ -24,6 +24,7 @@ import {
   type RelayCall,
   type RelayHello,
 } from "./mcpTools.ts";
+import { ownFetch } from "./ownFetch.ts";
 
 export const DEFAULT_MCP_RELAY = "https://agent-yes.com";
 const PING_MS = 25_000;
@@ -274,8 +275,8 @@ export interface McpRelayOptions extends RunToolOptions {
   onStopped?: (why: string) => void;
   /** Test seam: open the socket. Defaults to Bun's WebSocket. */
   connect?: RelayConnect;
-  /** Test seam: confirm the device token over HTTPS. Defaults to fetch. */
-  fetchImpl?: typeof fetch;
+  /** Test seam: confirm the device token over HTTPS. Defaults to ownFetch. */
+  fetchImpl?: typeof ownFetch;
 }
 
 export interface McpRelayHandle {
@@ -293,7 +294,7 @@ export interface McpRelayHandle {
 export async function checkDeviceToken(
   relay: string,
   token: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof ownFetch = ownFetch,
 ): Promise<"ok" | "unauthorized" | "unreachable"> {
   try {
     const res = await fetchImpl(`${relayOrigin(relay)}/api/mcp/device/whoami`, {
@@ -314,7 +315,7 @@ export function startMcpRelay(opts: McpRelayOptions): McpRelayHandle {
   const url = `${u.protocol === "http:" ? "ws:" : "wss:"}//${u.host}${MCP_RELAY_PATH}`;
   const connect = opts.connect ?? bunConnect;
   const log = opts.log ?? (() => {});
-  const fetchImpl = opts.fetchImpl ?? fetch;
+  const fetchImpl = opts.fetchImpl ?? ownFetch;
 
   let stopped = false;
   let sock: RelaySocket | null = null;
