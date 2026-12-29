@@ -912,6 +912,19 @@ impl From<OnlyJs> for ResolveError {
     }
 }
 
+/// The error for a keyword that matches only exited agents (mirrors
+/// `exitedAgentHint` in ts/subcommands.ts).
+fn exited_agent_hint(kw: &str, pid: u32, cli: &str, count: usize) -> String {
+    let more = if count > 1 {
+        format!(" (and {} more; see `ay ls --all`)", count - 1)
+    } else {
+        String::new()
+    };
+    format!(
+        "no agent matched \"{kw}\" among live agents: pid {pid} ({cli}) has exited{more}. Its log is still readable: ay cat --all {pid}"
+    )
+}
+
 pub(crate) fn resolve_one(
     keyword: Option<&str>,
     opts: &ListOpts,
@@ -943,6 +956,22 @@ pub(crate) fn resolve_one(
             return Err(ResolveError::Message(format!(
                 "no live agent has id \"{kw}\"{suffix} — it is unknown or stale: an agent whose wrapper restarted gets a new id. Find the current one with `ay ls`; nothing was sent."
             )));
+        }
+        // Live-only lookups (`ay tail`) miss an agent that has exited: name it
+        // and where its log is still readable (mirrors resolveOne in ts/subcommands.ts).
+        if !opts.all {
+            let mut all_opts = opts.clone();
+            all_opts.all = true;
+            all_opts.active = false;
+            let gone = list_records(Some(kw), &all_opts)?;
+            if let Some(first) = gone.first() {
+                return Err(ResolveError::Message(exited_agent_hint(
+                    kw,
+                    first.record.pid,
+                    &first.record.cli,
+                    gone.len(),
+                )));
+            }
         }
         let all_candidates = list_records(None, opts)?;
         let near = suggest_agents(&all_candidates, kw, 3);
@@ -3320,6 +3349,16 @@ fn annotate(args: &[String]) -> Native<i32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exited_agent_hint_matches_the_typescript_text() {
+        assert_eq!(
+            super::exited_agent_hint("1111", 1111, "claude", 1),
+            "no agent matched \"1111\" among live agents: pid 1111 (claude) has exited. Its log is still readable: ay cat --all 1111"
+        );
+        assert!(super::exited_agent_hint("alpha", 1111, "claude", 2)
+            .contains("(and 1 more; see `ay ls --all`)"));
+    }
+
     use super::*;
     use crate::log_files::ENV_LOCK;
 
