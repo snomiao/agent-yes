@@ -92,6 +92,10 @@ ay tail <keyword>                      # render recent terminal output
 ay read <keyword>                      # paginated rendered log
 ay status <keyword> --wait             # block until needs_input | idle | stuck | stopped
 ay send <keyword> "next: run tests"    # deliver a message to an agent
+ay on-idle 3m --name ci "Check CI"      # inside a running agent, after work stops
+ay on-idle 25m "/compact"              # request native compaction once
+ay on-idle                             # list your pending messages
+ay on-idle --cancel ci                 # withdraw a named message
 ay attach <keyword>                    # interactive attach (detach: Ctrl-\)
 ay stop <keyword>                      # graceful shutdown
 ```

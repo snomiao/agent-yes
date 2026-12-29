@@ -626,6 +626,41 @@ machines.
 
 See [docs/remote-mcp.md](docs/remote-mcp.md) for the protocol and security model.
 
+### Send yourself a message after work stops (`ay on-idle`)
+
+Run these commands **inside an interactive agent started by ay** on macOS or
+Linux. Each message belongs to the current session and fires at most once.
+
+```bash
+ay on-idle 3m --name ci "Check CI results"
+ay on-idle 10m --name ci "Check CI again"   # replace the earlier CI reminder
+ay on-idle 25m "/compact"
+ay on-idle                                   # list pending messages
+ay on-idle --json
+ay on-idle --cancel ci
+ay on-idle --cancel all
+```
+
+The countdown starts when the agent finishes working. If already idle, it
+starts at registration. More work, including a scheduled turn, starts a fresh
+countdown when it ends. Delivery waits for an empty prompt. Leave automatic
+responses enabled. The wrapper drops the registration before sending, so a
+failed delivery never triggers a retry loop. Listing shows pending messages,
+not proof that a model processed them.
+
+A plain message starts another model turn and may cost tokens. The default
+name is `default`. Use different names to keep up to eight messages. A chain
+can start up to three work turns before another external submission.
+`/compact` has its own slot named `compact` and fires at most once per
+external submission. The wrapper skips compaction in the last minute before
+an idle exit. It sends the command directly to the CLI. For Claude and agy you can
+include instructions, e.g. `ay on-idle 15m "/compact Keep failing test names"`.
+Other slash commands, shell escapes and multiline messages are rejected.
+
+Registration requires a live, verified parent wrapper and access to its
+private Unix socket. Hooks are held in memory and expire on exit or restart.
+Use `ay cron` for persistent wall-clock reminders.
+
 ### Recurring reminders (`ay cron`)
 
 Send a message to an agent on a 5-field cron (timezone `$AY_CRON_TZ`, default Asia/Tokyo):

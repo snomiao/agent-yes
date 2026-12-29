@@ -13,7 +13,7 @@ function setPlatform(p: string) {
   Object.defineProperty(process, "platform", { value: p, configurable: true });
 }
 
-// The bun-only-no-node path (sym003): pm2/oxmgr bins are `#!/usr/bin/env node`
+// The bun-only-no-node path: pm2/oxmgr bins are `#!/usr/bin/env node`
 // scripts, so with no node on PATH they die at the shebang. ensureNodeRuntime
 // must bridge that with a node→bun shim in ay's own bin dir.
 describe("ensureNodeRuntime", () => {

@@ -116,7 +116,7 @@ export interface DecideInput {
   env: StdinEnv;
   /** The harness's `promptArg` setting. */
   promptArg: string | undefined;
-  /** A nested spawn (AGENT_YES_PID is a pid): never delayed. */
+  /** A nested spawn (AGENT_YES_PID is a pid): never delayed, but for the text of a file. */
   nested: boolean;
   /**
    * Is a person watching: stdout or stderr is a terminal? When neither is (a
@@ -141,10 +141,13 @@ export function decideStdin(input: DecideInput): StdinPlan {
   if (input.stream) return { mode: "legacy", why: "stream" };
   if (input.swarm) return { mode: "legacy", why: "swarm" };
   if (input.promptArg === "typed") return { mode: "legacy", why: "shell harness" };
+  // It always ends, so nobody waits for its text in vain. (node reads it in a thread.)
+  const isFile = input.kind === "file";
+  const usual = input.interactive || isFile ? DEFAULT_GRACE_MS : 0;
   return {
     mode: "message",
     compose: promptViaArgv(input.promptArg),
-    graceMs: input.nested ? 0 : (input.graceMs ?? (input.interactive ? DEFAULT_GRACE_MS : 0)),
+    graceMs: input.nested && !isFile ? 0 : (input.graceMs ?? usual),
     capUnits: input.capUnits ?? DEFAULT_INITIAL_CAP,
   };
 }

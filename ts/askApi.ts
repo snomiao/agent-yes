@@ -124,7 +124,7 @@ export interface AnswerInput {
  * fresh `TodoStore` (via `openStore`), which has NO registered gates of its
  * own — `registerGate()` is an in-memory, per-process registration a
  * consuming project makes on ITS OWN store instance (e.g. Part B registering
- * `sym003-canary-green`), invisible to a store opened here. For `code`/
+ * `host-a-canary-green`), invisible to a store opened here. For `code`/
  * `doc`/`investigation` kinds, a `blocked-by-human` block can sit on a task
  * whose CURRENT state's gated edge is actually a registered, automated gate
  * in the real deployment (verifying->done via a CI/QA check) — blindly

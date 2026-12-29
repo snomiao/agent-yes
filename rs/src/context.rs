@@ -2,6 +2,7 @@
 
 use crate::codex_sessions;
 use crate::config::CliConfig;
+use crate::idle_hooks::IdleHooks;
 use crate::idle_waiter::IdleWaiter;
 use crate::log_files::LogWriter;
 use crate::messaging::{send_ctrl_c, send_esc, send_text, submit_text, MessageContext};
@@ -489,6 +490,11 @@ pub struct AgentContext {
     /// `echo y | AGENT_YES_STDIN=raw ay claude` is not lost to a startup race.
     queue_until_ready: bool,
     queued_input: Vec<u8>,
+
+    /// Messages the agent registered with `ay on-idle` (see idle_hooks.rs).
+    idle_hooks: IdleHooks,
+    /// Tell typing from terminal chatter for them: FIFO and local terminal.
+    idle_input: [StdinReplyTracker; 2],
 }
 
 /// The most input held back before the agent is ready.
@@ -574,6 +580,7 @@ impl AgentContext {
         render_plain: bool,
         initial_input: Option<String>,
     ) -> Self {
+        let idle_hooks = IdleHooks::new(&cli);
         Self {
             cli,
             cli_config,
@@ -671,6 +678,8 @@ impl AgentContext {
             tty: None,
             queue_until_ready: false,
             queued_input: Vec::new(),
+            idle_hooks,
+            idle_input: Default::default(),
         }
     }
 
@@ -691,6 +700,7 @@ impl AgentContext {
         parent_pid: Option<u32>,
         parent_agent_id: Option<String>,
     ) {
+        self.idle_hooks.set_agent_id(agent_id.clone());
         self.agent_id = agent_id;
         self.started_at_ms = started_at_ms;
         self.prompt = prompt;
@@ -704,6 +714,7 @@ impl AgentContext {
     /// vterm screen from a [`crate::hot_upgrade::HandoffState`] after `execve()`.
     pub async fn restore_from_handoff(&mut self, state: &crate::hot_upgrade::HandoffState) {
         self.agent_id = state.agent_id.clone();
+        self.idle_hooks.set_agent_id(state.agent_id.clone());
         self.started_at_ms = state.started_at;
         self.prompt = state.prompt.clone();
         self.spawner_id = state.spawner_id.clone();
@@ -851,6 +862,13 @@ impl AgentContext {
             "SIGUSR2: hot-upgrading in-place via {:?} (pid={}, child_pid={}, master_fd={})",
             exe, self.pid, child_pid, master_fd
         );
+        if self.idle_hooks.pending() > 0 {
+            // They are never written to disk, the handoff file included.
+            warn!(
+                "SIGUSR2: {} pending `ay on-idle` message(s) end with this process image",
+                self.idle_hooks.pending()
+            );
+        }
 
         let err = crate::hot_upgrade::exec_self_handoff(&exe, master_fd, child_pid, &state_path);
         // exec_self_handoff only returns on error: roll back cleanly and keep running.
@@ -1211,6 +1229,12 @@ impl AgentContext {
         // Drop our extra clone so the channel closes once both readers stop.
         drop(stdin_tx);
 
+        // `ay on-idle` requests; without a listener the arm below never fires.
+        #[cfg(unix)]
+        let (_idle_listener, mut idle_calls) = self.listen_idle_hooks().unzip();
+        #[cfg(not(unix))]
+        let mut idle_calls: Option<mpsc::Receiver<crate::idle_hooks::Call>> = None;
+
         // Main loop
         let mut heartbeat = tokio::time::interval(Duration::from_millis(HEARTBEAT_INTERVAL_MS));
         let mut force_ready_sent = false;
@@ -1388,6 +1412,10 @@ impl AgentContext {
             // stop reading the keyboard (the channel applies backpressure) instead of
             // silently dropping what arrives.
             let queue_full = self.queue_until_ready && self.queued_input.len() >= QUEUED_INPUT_MAX;
+            // An idle message is typed and its Enter is still due. Nothing else may
+            // reach the input box in between: keys and `ay send` wait in their
+            // channels, in order, for that second or so.
+            let idle_delivery = self.idle_hooks.delivering();
             tokio::select! {
                 // SIGUSR2: in-place hot-upgrade
                 Some(()) = async {
@@ -1395,7 +1423,7 @@ impl AgentContext {
                     { match sigusr2.as_mut() { Some(s) => s.recv().await, None => std::future::pending().await } }
                     #[cfg(not(unix))]
                     { std::future::pending::<Option<()>>().await }
-                } => {
+                }, if !idle_delivery => {
                     #[cfg(unix)]
                     {
                         self.handle_sigusr2_hot_upgrade(
@@ -1459,6 +1487,15 @@ impl AgentContext {
                         break;
                     }
 
+                    // No point in compacting a session that is about to exit.
+                    let now = Instant::now();
+                    let idle = self.idle_hooks.exit_idle_ms(self.idle_waiter.idle_time_ms(), now);
+                    let compaction = idle_action.is_some()
+                        || timeout_ms.is_none_or(|t| {
+                            t.saturating_sub(idle) >= crate::idle_hooks::EXIT_MARGIN_MS
+                        });
+                    self.idle_hooks_tick(&msg_ctx, compaction, now).await?;
+
                     // Force ready after timeout
                     if !force_ready_sent && self.start_time.elapsed().as_millis() > FORCE_READY_TIMEOUT_MS as u128 {
                         if !self.stdin_ready.is_ready().await {
@@ -1483,6 +1520,22 @@ impl AgentContext {
                     crate::pty_spawner::write_current_ptysize(std::process::id(), cols, rows);
                 }
 
+                // `ay on-idle` asks to add, list or cancel
+                Some((request, reply)) = async {
+                    match idle_calls.as_mut() {
+                        Some(calls) => calls.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let answer = if self.ndjson_bridge.is_some() {
+                        crate::idle_hooks::error_reply("Idle messages need an interactive session")
+                    } else {
+                        let view = self.idle_view();
+                        self.idle_hooks.handle(request, &view, Instant::now())
+                    };
+                    let _ = reply.send(answer);
+                }
+
                 // Stdin data
                 Some((data, local)) = async {
                     tokio::select! {
@@ -1490,7 +1543,7 @@ impl AgentContext {
                         Some(data) = fifo_rx.recv() => Some((data, false)),
                         else => None,
                     }
-                } => {
+                }, if !idle_delivery => {
                     if let Some(ref mut bridge) = self.ndjson_bridge {
                         if local {
                             crate::fifo::touch_stdin_activity(self.pid);
@@ -1571,6 +1624,10 @@ impl AgentContext {
                     // or a `/auto` line inside it is message content (see
                     // paste_scan.rs).
                     let scan = self.paste_scan.scan(&data);
+                    if self.idle_input[usize::from(local)].is_human(&data) {
+                        let enter = scan.outside.contains(&b'\r');
+                        self.idle_hooks.on_input(local, data.len(), enter, Instant::now());
+                    }
                     // Check for Ctrl+C
                     if scan.ctrl_c > 0 {
                         // Only abort if stdin not ready (still loading)
@@ -1645,6 +1702,9 @@ impl AgentContext {
                         self.stdin_line_buffer.push_str(&typed);
                         let has_enter = typed.contains('\r') || typed.contains('\n');
                         let is_auto_cmd = has_enter && self.stdin_line_buffer.trim() == "/auto";
+                        if has_enter && matches!(self.stdin_line_buffer.trim(), "/clear" | "/new") {
+                            self.idle_hooks.on_session_reset();
+                        }
                         if has_enter {
                             self.stdin_line_buffer.clear();
                         }
@@ -1729,14 +1789,20 @@ impl AgentContext {
                     self.maybe_flush_title();
 
                     // Check for idle timeout
+                    // (not between an idle message and its Enter: an exit command
+                    // would be appended to it).
                     if let Some(sent) = idle_exit_sent {
                         if sent.elapsed() > exit_grace() {
                             info!("CLI did not exit within {:?} of the exit command", exit_grace());
                             exit_code = 0;
                             break;
                         }
-                    } else if let Some(timeout) = timeout_ms {
-                        let idle = self.idle_waiter.idle_time_ms();
+                    } else if let Some(timeout) =
+                        timeout_ms.filter(|_| !self.idle_hooks.delivering())
+                    {
+                        let idle = self
+                            .idle_hooks
+                            .exit_idle_ms(self.idle_waiter.idle_time_ms(), Instant::now());
                         // Log idle time every 2 seconds for debugging
                         if self.start_time.elapsed().as_secs() % 2 == 0 {
                             debug!("Idle time: {}ms / {}ms timeout", idle, timeout);
@@ -1755,6 +1821,7 @@ impl AgentContext {
                                     submit_text(&msg_ctx, action).await?;
                                     self.idle_waiter.ping();
                                     self.mark_stdin_sent();
+                                    self.idle_hooks.on_own_submission(Instant::now());
                                 } else {
                                     info!("Idle timeout reached ({}ms > {}ms), exiting", idle, timeout);
                                     for cmd in &self.cli_config.exit_command {
@@ -2643,6 +2710,150 @@ impl AgentContext {
         Ok(())
     }
 
+    /// Open the `ay on-idle` socket. None (and only that command stops working)
+    /// when this CLI is not supported, the agent has no identity to check
+    /// requests against, or the socket cannot be created.
+    #[cfg(unix)]
+    fn listen_idle_hooks(
+        &self,
+    ) -> Option<(
+        crate::idle_hooks::Listener,
+        mpsc::Receiver<crate::idle_hooks::Call>,
+    )> {
+        if !crate::idle_hooks::supported(&self.cli) || self.agent_id.is_none() {
+            return None;
+        }
+        let dir = crate::log_files::global_dir()?.join("idle");
+        crate::idle_hooks::listen(&dir, std::process::id())
+            .map_err(|e| warn!("`ay on-idle` is unavailable: {}", e))
+            .ok()
+    }
+
+    /// The rendered screen as the idle messages need to see it.
+    fn idle_view(&self) -> crate::idle_hooks::View {
+        let screen = self.vterm.contents();
+        let any = |patterns: &[regex::Regex]| patterns.iter().any(|p| p.is_match(&screen));
+        let config = &self.cli_config;
+        let menu = self.subagent_approval.visible
+            || any(&config.needs_input)
+            || any(&config.enter_exclude)
+            || config.typing_respond.values().any(|p| any(p))
+            // opencode's permission dialogs are only listed as auto-answered.
+            || (self.cli == "opencode" && any(&config.enter));
+        crate::idle_hooks::View::read(
+            &self.cli,
+            &self.vterm.typed_rows(self.cli == "agy"),
+            any(&config.working),
+            menu,
+            any(&config.scrolled_up),
+        )
+    }
+
+    /// Something the wrapper itself has going on with this prompt comes first:
+    /// a retry, a quota wait, a dialog it is answering, a restart.
+    async fn idle_hooks_blocked(&self) -> bool {
+        !self.auto_yes_enabled
+            || !self.stdin_ready.is_ready().await
+            || self.ndjson_bridge.is_some()
+            || self.auto_retry_next_at.is_some()
+            || self.quota.wait.is_some()
+            || self
+                .restored_quota_wait_until_ms
+                .is_some_and(|until| until > chrono::Utc::now().timestamp_millis())
+            || self.pending_enter
+            || self.typing_sent_at.is_some()
+            || self.codex_restart.is_some()
+            || self.stall_force_restart
+            || self.unresponsive
+            || !self.queued_input.is_empty()
+    }
+
+    /// One heartbeat for the `ay on-idle` messages (idle_hooks.rs): follow the
+    /// end of work, type a message that is due, see it land, press Enter.
+    /// `compaction` is false while a `/compact` is not worth starting.
+    async fn idle_hooks_tick(
+        &mut self,
+        msg_ctx: &MessageContext,
+        compaction: bool,
+        now: Instant,
+    ) -> Result<()> {
+        use crate::idle_hooks::Step;
+        if !self.idle_hooks.wants_tick(now) {
+            return Ok(());
+        }
+        let view = self.idle_view();
+        if self.idle_hooks.delivering() {
+            let work = self.idle_hooks.delivering_work();
+            let name = self.idle_hooks.delivery_name().to_string();
+            match self.idle_hooks.step(&view, now) {
+                Step::Wait => {}
+                Step::Enter => self.idle_hooks_write(msg_ctx, b"\r", work)?,
+                Step::Done => info!("on-idle: sent {:?}", name),
+                Step::Abandon { reason, clear } => {
+                    warn!("on-idle: gave up on {:?}: {}", name, reason);
+                    if clear {
+                        // Ctrl+U: the box was empty before we typed into it.
+                        self.idle_hooks_write(msg_ctx, b"\x15", false)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        self.idle_hooks.observe(&view, now);
+        let Some(index) = self.idle_hooks.ready(&view, compaction, now) else {
+            return Ok(());
+        };
+        if self.idle_hooks_blocked().await {
+            return Ok(());
+        }
+        // The same lock `ay send` holds from its look at the input box to its
+        // Enter. Messages it has parked go first.
+        let lock = if cfg!(test) {
+            Some(crate::cli_control::IpcLock::none())
+        } else if crate::cli_control::has_parked_messages(self.pid) {
+            None
+        } else {
+            crate::cli_control::try_ipc_lock(self.pid)
+        };
+        let Some(lock) = lock else {
+            return Ok(());
+        };
+        let idle_ms = self.idle_waiter.idle_time_ms();
+        let bytes = self.idle_hooks.begin(index, lock, idle_ms, now);
+        let work = self.idle_hooks.delivering_work();
+        info!("on-idle: typing {:?}", self.idle_hooks.delivery_name());
+        self.idle_hooks_write(msg_ctx, &bytes, work)
+    }
+
+    /// `work`: this starts a turn, so it is activity like any other input.
+    /// Maintenance must not look like that (see `exit_idle_ms`).
+    fn idle_hooks_write(
+        &mut self,
+        msg_ctx: &MessageContext,
+        bytes: &[u8],
+        work: bool,
+    ) -> Result<()> {
+        {
+            let mut w = msg_ctx
+                .writer
+                .lock()
+                .map_err(|e| anyhow::anyhow!("Lock: {}", e))?;
+            w.write_all(bytes)?;
+            w.flush()?;
+        }
+        if work {
+            if self.cli_config.quota_wait {
+                self.quota.on_input(bytes, Instant::now());
+            }
+            if !cfg!(test) {
+                crate::fifo::touch_input_activity(self.pid);
+            }
+            self.idle_waiter.ping();
+            self.mark_stdin_sent();
+        }
+        Ok(())
+    }
+
     /// Mirror the tracker's wait into this agent's pid record (`ay ls`).
     fn publish_quota_wait(&self) {
         let rec = self
@@ -3376,17 +3587,165 @@ mod tests {
                 _dir: dir,
             }
         }
-        async fn screen(&mut self, frame: &str) {
+        async fn output(&mut self, frame: &str) {
             self.ctx
                 .handle_output(frame, &mut self.msg, &self.tx)
                 .await
                 .unwrap();
+        }
+        /// A frame that comes a while after the one before.
+        async fn screen(&mut self, frame: &str) {
+            self.ctx.last_output_check_at = None;
+            self.output(frame).await;
         }
         /// Let `ms` pass, then run one heartbeat (what the main loop does).
         async fn tick(&mut self, ms: u64) {
             tokio::time::sleep(Duration::from_millis(ms)).await;
             self.ctx.heartbeat_check(&mut self.msg).await.unwrap();
         }
+    }
+
+    // ---- `ay on-idle` ------------------------------------------------------
+    // The real per-CLI configs, with the clock passed in.
+
+    const CLAUDE_FOOTER: &str = "  ? for shortcuts";
+    const CODEX_FOOTER: &str = "  gpt-5.5 high · /repo/alpha";
+
+    /// A whole frame: transcript line, input box holding `typed`, footer.
+    fn idle_frame(cli: &str, above: &str, typed: &str) -> String {
+        let rule = "─".repeat(40);
+        match cli {
+            "codex" => format!("\x1b[2J\x1b[H{above}\r\n\r\n› {typed}\r\n\r\n{CODEX_FOOTER}"),
+            _ => {
+                let glyph = if cli == "agy" { ">" } else { "❯" };
+                format!(
+                    "\x1b[2J\x1b[H{above}\r\n{rule}\r\n{glyph} {typed}\r\n{rule}\r\n{CLAUDE_FOOTER}"
+                )
+            }
+        }
+    }
+
+    struct IdleRig {
+        h: Harness,
+        cli: &'static str,
+        t0: Instant,
+    }
+
+    impl IdleRig {
+        async fn new(cli: &'static str) -> Self {
+            let mut h = Harness::with_cli(cli);
+            h.ctx.set_identity(Some("a1".into()), 0, None, None, None);
+            h.screen(&idle_frame(cli, "• done", "")).await;
+            assert!(h.ctx.stdin_ready.is_ready().await, "{cli} is ready");
+            h.out.take();
+            Self {
+                h,
+                cli,
+                t0: Instant::now(),
+            }
+        }
+        fn set(&mut self, name: &str, message: &str, delay_ms: u64, at_ms: u64) {
+            let request = serde_json::from_value(serde_json::json!({
+                "agentId": "a1", "op": "set", "name": name, "message": message, "delayMs": delay_ms,
+            }))
+            .unwrap();
+            let view = self.h.ctx.idle_view();
+            let now = self.t0 + Duration::from_millis(at_ms);
+            let reply = self.h.ctx.idle_hooks.handle(request, &view, now);
+            assert_eq!(reply["ok"], true, "{reply}");
+        }
+        async fn show(&mut self, above: &str, typed: &str) {
+            let frame = idle_frame(self.cli, above, typed);
+            self.h.screen(&frame).await;
+        }
+        /// Ticks every 50ms from `from` to `to`; what was written to the PTY.
+        async fn run(&mut self, from: u64, to: u64) -> String {
+            for ms in (from..=to).step_by(50) {
+                let now = self.t0 + Duration::from_millis(ms);
+                let ctx = &mut self.h.ctx;
+                ctx.idle_hooks_tick(&self.h.msg, true, now).await.unwrap();
+            }
+            self.h.out.take()
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_message_is_pasted_then_entered_on_every_prompt_style() {
+        for cli in ["claude", "codex", "agy"] {
+            let mut rig = IdleRig::new(cli).await;
+            rig.set("ci", "Check CI", 5000, 0);
+            assert_eq!(rig.run(0, 4950).await, "", "{cli}: not yet");
+            let typed = rig.run(5000, 5000).await;
+            assert_eq!(typed, "\x1b[200~Check CI\x1b[201~", "{cli}");
+            assert!(rig.h.ctx.idle_hooks.delivering());
+            assert_eq!(rig.run(5050, 6000).await, "", "{cli}: not echoed yet");
+            rig.show("• done", "Check CI").await;
+            assert_eq!(rig.run(6050, 6050).await, "\r", "{cli}");
+            rig.show("• Working (0s • esc to interrupt) esc to cancel", "")
+                .await;
+            assert_eq!(rig.run(6100, 9000).await, "", "{cli}: one Enter");
+            assert!(!rig.h.ctx.idle_hooks.delivering());
+            assert_eq!(rig.h.ctx.idle_hooks.pending(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_compaction_is_typed_and_leaves_the_exit_clock_alone() {
+        for cli in ["claude", "codex", "agy"] {
+            let mut rig = IdleRig::new(cli).await;
+            rig.h.ctx.idle_waiter.advance(60_000);
+            rig.set("compact", "/compact", 2000, 0);
+            assert_eq!(rig.run(0, 2000).await, "/compact", "{cli}");
+            rig.show("• done", "/compact").await;
+            assert_eq!(rig.run(2050, 2500).await, "\r", "{cli}");
+            // The echo and the compaction are visible output.
+            assert!(rig.h.ctx.idle_waiter.idle_time_ms() < 60_000);
+            let now = rig.t0 + Duration::from_millis(2500);
+            let idle = rig.h.ctx.idle_waiter.idle_time_ms();
+            assert!(rig.h.ctx.idle_hooks.exit_idle_ms(idle, now) >= 60_000);
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_message_waits_for_drafts_menus_and_retries() {
+        let mut rig = IdleRig::new("claude").await;
+        rig.set("ci", "Check CI", 1, 0);
+        rig.show("• done", "btw how").await;
+        assert_eq!(rig.run(0, 5000).await, "", "a draft");
+        rig.h
+            .screen("\x1b[2J\x1b[HProceed?\r\n❯ 2. No\r\n  1. Maybe")
+            .await;
+        assert_eq!(rig.run(5050, 9000).await, "", "a menu");
+        rig.show("• done", "").await;
+        rig.h.ctx.auto_retry_next_at = Some(Instant::now());
+        assert_eq!(rig.run(9050, 13_000).await, "", "a retry is scheduled");
+        rig.h.ctx.auto_retry_next_at = None;
+        rig.h.ctx.pending_enter = true;
+        assert_eq!(rig.run(13_050, 14_000).await, "", "an Enter is due");
+        rig.h.ctx.pending_enter = false;
+        assert_eq!(
+            rig.run(14_050, 14_300).await,
+            "\x1b[200~Check CI\x1b[201~",
+            "nothing in the way any more"
+        );
+        // It never shows up: the box is emptied and no Enter is pressed.
+        assert_eq!(rig.run(14_350, 20_000).await, "\x15");
+        assert!(!rig.h.ctx.idle_hooks.delivering());
+    }
+
+    #[tokio::test]
+    async fn idle_message_restarts_its_delay_when_the_agent_works_again() {
+        let mut rig = IdleRig::new("codex").await;
+        rig.show("• Working (3s • esc to interrupt)", "").await;
+        rig.set("ci", "Check CI", 5000, 0);
+        assert_eq!(rig.run(0, 20_000).await, "");
+        rig.show("• done", "").await;
+        assert_eq!(rig.run(20_050, 24_000).await, "");
+        rig.show("• Working (1s • esc to interrupt)", "").await;
+        assert_eq!(rig.run(24_050, 30_000).await, "");
+        rig.show("• done again", "").await;
+        assert_eq!(rig.run(30_050, 35_000).await, "");
+        assert_eq!(rig.run(35_050, 35_550).await, "\x1b[200~Check CI\x1b[201~");
     }
 
     fn quota_frame(id: &str) -> String {
@@ -3613,6 +3972,18 @@ mod tests {
         h.tick(600).await;
         assert!(!h.ctx.pending_enter);
         assert_eq!(h.out.take(), "", "a queued Enter must not pick an answer");
+    }
+
+    #[tokio::test]
+    async fn a_frame_right_after_another_waits_for_the_next_heartbeat() {
+        let mut h = Harness::new();
+        h.output("One moment").await;
+        // However long that took, the next one comes right after it.
+        h.ctx.last_output_check_at = Some(Instant::now() + Duration::from_secs(60));
+        h.output(&trust_frame(false)).await;
+        assert_eq!(h.out.take(), "");
+        h.tick(0).await;
+        assert_eq!(h.out.take(), DOWN);
     }
 
     #[tokio::test]

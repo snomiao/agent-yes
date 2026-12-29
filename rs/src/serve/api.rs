@@ -1778,7 +1778,7 @@ async fn handle_send(body: &str) -> ApiResponse {
 fn hostname() -> String {
     #[cfg(unix)]
     {
-        // Keep the FULL hostname (e.g. "tak.local") — the TS daemon reports
+        // Keep the FULL hostname (e.g. "laptop.local") — the TS daemon reports
         // os.hostname() verbatim, and the console dedupes agents by host
         // label; a stripped domain would make the same machine look like two
         // hosts.

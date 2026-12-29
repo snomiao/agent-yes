@@ -220,6 +220,30 @@ describe("console DOM behaviour", () => {
     }
   });
 
+  it("names a filter that hides every agent and clears it with one click", async () => {
+    const { ctx, page } = await openConsole(browser, url);
+    try {
+      // Typing right after the page loads is not meant for the filter.
+      expect(await page.evaluate(() => document.activeElement?.id)).not.toBe("q");
+      await page.keyboard.type("x");
+      expect(await page.inputValue("#q")).toBe("");
+
+      await page.fill("#q", "<b>zz");
+      await expect.poll(() => page.locator(".list .row").count()).toBe(0);
+      // It is saved, so a later visit starts with the empty list too.
+      await page.reload({ waitUntil: "domcontentloaded" });
+      const empty = page.locator("#list .empty");
+      await expect.poll(() => empty.innerText()).toContain("No agents match “<b>zz”");
+
+      await empty.getByRole("button", { name: "Clear filter" }).click();
+      await expect.poll(() => page.locator(".list .row").count()).toBe(3);
+      expect(await page.inputValue("#q")).toBe("");
+      expect(await page.evaluate(() => localStorage.getItem("ay.filter"))).toBe("");
+    } finally {
+      await ctx.close();
+    }
+  });
+
   it("restores the filter and the selected agent across a reload", async () => {
     const { ctx, page } = await openConsole(browser, url);
     try {

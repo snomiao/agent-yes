@@ -92,7 +92,7 @@ describe("configShared", () => {
     // Real screen excerpt from OpenCode 1.18.15 (focus defaults to Confirm,
     // footer advertises "enter confirm" — a bare Enter accepts).
     const dialog =
-      "△ Always allow\n\nThis will allow the following patterns until OpenCode is restarted\n\n- /Users/sno/*\n\n Confirm   Cancel                                  ⇆ select  enter confirm";
+      "△ Always allow\n\nThis will allow the following patterns until OpenCode is restarted\n\n- /Users/dev/*\n\n Confirm   Cancel                                  ⇆ select  enter confirm";
     expect(clis.opencode.enter?.some((regex) => regex.test(dialog))).toBe(true);
     // Prose merely mentioning the buttons must not trigger an Enter.
     expect(

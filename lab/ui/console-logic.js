@@ -157,8 +157,8 @@ export function ident(e, cap) {
 // identity is user@host:owner/repo/branch. The device (user@host) comes from the
 // codehost peer label on `_host`; the path (owner/repo/branch) from the cwd.
 
-// Split a codehost device label into { user, host }. "sno@taka" → both parts;
-// "taka" (no @) → host only; "" / missing → both empty (a local/unknown device).
+// Split a codehost device label into { user, host }. "alice@laptop" → both parts;
+// "laptop" (no @) → host only; "" / missing → both empty (a local/unknown device).
 export function deviceParts(host) {
   if (!host) return { user: "", host: "" };
   const at = String(host).indexOf("@");
@@ -206,7 +206,7 @@ export const IDENT_CAP = 12;
 // field is clipped to `cap` chars (compact one-liner) and BLANKED when uniform
 // across the list — but the separators (@ : / /) are kept so the string stays
 // machine-parseable: e.g. all on one device → "@:agent-yes/main", a mixed-device
-// list → "sno@taka:agent-yes/main". A purely local list (no devices anywhere)
+// list → "alice@laptop:agent-yes/main". A purely local list (no devices anywhere)
 // falls back to the legacy "owner/repo/branch" with no device prefix.
 //
 // `parent` is this row's tree parent entry (a subagent's superagent), when it
@@ -615,8 +615,8 @@ export function matches(e, toks) {
         return String(e._host || "")
           .toLowerCase()
           .includes(v);
-      // user: matches just the username half of the device label ("sno@taka"
-      // → "sno"), unlike host:/device: which match the whole label.
+      // user: matches just the username half of the device label ("alice@laptop"
+      // → "alice"), unlike host:/device: which match the whole label.
       if (k === "user") return deviceParts(e._host).user.toLowerCase().includes(v);
       return tagsFor(e).some(([tk, tv]) => tk === k && tv.toLowerCase().includes(v));
     }

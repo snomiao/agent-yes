@@ -373,6 +373,6 @@ mod tests {
         assert!(parse(Some("0"), None).is_err());
         assert!(parse(Some("70000"), None).is_err());
         assert!(parse(Some("udp"), None).is_err());
-        assert!(parse(None, Some("tak.local")).is_err());
+        assert!(parse(None, Some("laptop.local")).is_err());
     }
 }

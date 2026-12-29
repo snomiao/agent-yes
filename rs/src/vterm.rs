@@ -307,6 +307,43 @@ impl VTermProxy {
         self.parser.screen().contents()
     }
 
+    /// Every visible row as `(text, typed)`: the row's text, and the same row
+    /// with ghost text blanked out. A TUI draws a placeholder or suggestion in
+    /// its input box with SGR 2 (dim); agy uses bright black (`gray_is_ghost`).
+    /// Typed input is neither. An inverse cell is the TUI's own cursor: with
+    /// ghost text after it, it sits on the ghost's first character, otherwise on
+    /// something typed. Follows the cell rules in ts/composerGuard.ts.
+    pub fn typed_rows(&self, gray_is_ghost: bool) -> Vec<(String, String)> {
+        let screen = self.parser.screen();
+        let (rows, cols) = screen.size();
+        let ghost = |cell: &vt100_ctt::Cell| {
+            !cell.contents().trim().is_empty()
+                && (cell.dim() || (gray_is_ghost && cell.fgcolor() == vt100_ctt::Color::Idx(8)))
+        };
+        (0..rows)
+            .map(|row| {
+                let cells: Vec<_> = (0..cols)
+                    .filter_map(|col| screen.cell(row, col))
+                    .filter(|cell| !cell.is_wide_continuation())
+                    .collect();
+                let last_ghost = cells.iter().rposition(|cell| ghost(cell));
+                let mut text = String::with_capacity(cells.len());
+                let mut typed = String::with_capacity(cells.len());
+                for (i, cell) in cells.into_iter().enumerate() {
+                    let shown = match cell.contents() {
+                        "" => " ",
+                        shown => shown,
+                    };
+                    text.push_str(shown);
+                    let cursor_on_ghost = cell.inverse() && last_ghost.is_some_and(|g| i < g);
+                    let hidden = ghost(cell) || cursor_on_ghost;
+                    typed.push_str(if hidden { " " } else { shown });
+                }
+                (text.trim_end().to_string(), typed.trim_end().to_string())
+            })
+            .collect()
+    }
+
     /// Get the last N lines of the rendered terminal.
     pub fn tail(&self, n: usize) -> String {
         let screen = self.parser.screen();
@@ -622,6 +659,33 @@ mod tests {
         vt.process(b"49hfirst\x1b[?1049l");
         assert!(!vt.alternate_screen());
         assert!(vt.used_alt_screen());
+    }
+
+    #[test]
+    fn typed_rows_blank_out_ghost_text_but_keep_a_draft_under_the_cursor() {
+        let first_row = |text: &str, gray: bool| {
+            let mut vt = VTermProxy::new(2, 40);
+            vt.process(text.as_bytes());
+            vt.typed_rows(gray)[0].clone()
+        };
+        // Dim suggestion, the cursor drawn inverse on its first character.
+        let (text, typed) = first_row("> \x1b[7mw\x1b[27m\x1b[2mater the plants\x1b[22m", false);
+        assert_eq!(text, "> water the plants");
+        assert_eq!(typed, ">");
+        // A one-letter draft with the cursor on it is still a draft.
+        assert_eq!(first_row("> \x1b[7ma\x1b[27m", false).1, "> a");
+        assert_eq!(
+            first_row("\x1b[2m>\x1b[22m \x1b[7ma\x1b[27m", false).1,
+            "  a"
+        );
+        // Gray is ghost text for agy only.
+        assert_eq!(first_row("> \x1b[90mAuto mode\x1b[0m", true).1, ">");
+        assert_eq!(
+            first_row("> \x1b[90mAuto mode\x1b[0m", false).1,
+            "> Auto mode"
+        );
+        // Wide characters are read once.
+        assert_eq!(first_row("> 配额 ok", false).1, "> 配额 ok");
     }
 
     #[test]
