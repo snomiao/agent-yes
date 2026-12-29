@@ -4,6 +4,7 @@
 // all pages. A message goes to every agent that joined the channel; agents
 // reply with `ay ext say <ch>`, and everything lands in the channel history.
 import {
+  GM_addValueChangeListener,
   GM_getTab,
   GM_getValue,
   GM_openInTab,
@@ -21,7 +22,7 @@ import { nodeToMd, selectionToMd } from "./selection";
 import { css } from "./style";
 import { trustedHTML } from "./tt";
 import { rank } from "../../ts/ext/suggest.ts";
-import { RELAY_BEAT_MS, shouldOpenRelay } from "../../ts/ext/relay.ts";
+import { RELAY_ANSWER_MS, RELAY_BEAT_MS, relayStep } from "../../ts/ext/relay.ts";
 
 declare const __AY_EXT_ORIGIN__: string;
 declare const __AY_EXT_BASE__: string;
@@ -77,17 +78,35 @@ const prodStandby = () => (document.documentElement.dataset.ayExtProd = "standby
 /** Set by the dev loader on <html> before it fetches the build (no shared storage needed). */
 const devPresent = () => document.documentElement.dataset.ayExtDev === "1";
 
+/**
+ * The hub's base URL, e.g. https://host/agent-yes-ext (no trailing slash). The
+ * setting holds the whole URL; older installs stored only the origin.
+ */
+const HUB = () => {
+  const hub = GM_getValue<string>("hub", "");
+  if (hub) return hub.replace(/\/+$/, "");
+  const origin = GM_getValue<string>("origin", "") || __AY_EXT_ORIGIN__;
+  return `${origin.replace(/\/+$/, "")}${__AY_EXT_BASE__}`;
+};
+
+// A hub set in the settings brings its own console; the default is the build's.
+const relayUrl = () => new URL(GM_getValue<string>("hub", "") ? `${HUB()}/w/` : __AY_EXT_RELAY__);
+const isRelay = () => {
+  const u = relayUrl();
+  return (
+    location.origin === u.origin &&
+    [u.pathname, `${u.pathname}index.html`].includes(location.pathname)
+  );
+};
+const relayBeat = () => GM_setValue("relayBeat", Date.now());
+// A console tab says it's open at once, and again whenever a page asks. Not in start(),
+// which waits on a timer: Chrome can run a hidden tab's timers minutes late.
+if (isRelay()) {
+  relayBeat();
+  GM_addValueChangeListener("relayPing", relayBeat);
+}
+
 function start() {
-  /**
-   * The hub's base URL, e.g. https://host/agent-yes-ext (no trailing slash). The
-   * setting holds the whole URL; older installs stored only the origin.
-   */
-  const HUB = () => {
-    const hub = GM_getValue<string>("hub", "");
-    if (hub) return hub.replace(/\/+$/, "");
-    const origin = GM_getValue<string>("origin", "") || __AY_EXT_ORIGIN__;
-    return `${origin.replace(/\/+$/, "")}${__AY_EXT_BASE__}`;
-  };
   const API = () => `${HUB()}/api/ext`;
   const token = () => GM_getValue<string>("token", "");
   const IS_LANDING = !!document.querySelector('meta[name="ay-ext-landing"]');
@@ -1381,20 +1400,11 @@ function start() {
   // can't, so one console tab is kept alive. It stamps a heartbeat in the shared
   // storage; a page that finds it stale opens it in the background. ts/ext/relay.ts
   // decides when, so a slow or sleeping tab doesn't make pages open more of them.
-  // A hub set in the settings brings its own console; the default is the build's.
-  const relayUrl = () => new URL(GM_getValue<string>("hub", "") ? `${HUB()}/w/` : __AY_EXT_RELAY__);
   const keepW = () => GM_getValue<boolean>("keepW", true);
   $<HTMLInputElement>("keepw").checked = keepW();
   $<HTMLInputElement>("keepw").addEventListener("change", (e) =>
     GM_setValue("keepW", (e.target as HTMLInputElement).checked),
   );
-  const isRelay = () => {
-    const u = relayUrl();
-    return (
-      location.origin === u.origin &&
-      [u.pathname, `${u.pathname}index.html`].includes(location.pathname)
-    );
-  };
   function ensureRelay(asked = false) {
     if (!keepW() || !token() || isRelay() || document.hidden) return;
     const now = Date.now();
@@ -1402,16 +1412,22 @@ function start() {
     const state = {
       beat: GM_getValue<number>("relayBeat", 0),
       opened: GM_getValue<number>("relayOpening", 0),
+      ping: GM_getValue<number>("relayPing", 0),
       opens,
     };
-    if (!shouldOpenRelay(state, now, asked)) return;
+    const step = relayStep(state, now, asked);
+    if (step === "ping") GM_setValue("relayPing", now);
+    // The user is waiting: look again as soon as the console has had time to answer.
+    if (step === "ping" && asked)
+      setTimeout(() => !retired && ensureRelay(true), RELAY_ANSWER_MS + 100);
+    if (step !== "open") return;
     GM_setValue("relayOpening", now);
     GM_setValue("relayOpens", opens + 1);
     GM_openInTab(relayUrl().href, { active: false, insert: true, setParent: true });
   }
   if (isRelay()) {
     const beat = () => {
-      GM_setValue("relayBeat", Date.now());
+      relayBeat();
       // The user is looking at it, so earlier tabs aren't piling up unseen.
       if (!document.hidden && GM_getValue<number>("relayOpens", 0)) GM_setValue("relayOpens", 0);
     };
