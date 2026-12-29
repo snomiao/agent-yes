@@ -93,15 +93,15 @@ describe("readGitBranch", () => {
 describe("formatIdentity", () => {
   it("renders user@host:path:branch#pid", async () => {
     const repo = await gitFixture("fmt", "ref: refs/heads/main\n");
-    const id = formatIdentity({ user: "sno", host: "Mac", cwd: repo, pid: 30402 });
-    expect(id).toBe(`sno@Mac:${repo}:main#30402`);
+    const id = formatIdentity({ user: "alice", host: "Mac", cwd: repo, pid: 30402 });
+    expect(id).toBe(`alice@Mac:${repo}:main#30402`);
   });
 
   it("omits the branch segment outside a repo", async () => {
     const plain = path.join(root, "nofmt");
     await mkdir(plain, { recursive: true });
-    const id = formatIdentity({ user: "sno", host: "Mac", cwd: plain, pid: 7 });
-    expect(id).toBe(`sno@Mac:${plain}#7`);
+    const id = formatIdentity({ user: "alice", host: "Mac", cwd: plain, pid: 7 });
+    expect(id).toBe(`alice@Mac:${plain}#7`);
   });
 
   it("accepts an explicit branch (and null to suppress detection)", () => {

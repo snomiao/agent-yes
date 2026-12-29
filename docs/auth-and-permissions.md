@@ -55,8 +55,8 @@ in the first cut):
 4. **Per-agent / per-repo scoping.** Share _one_ running agent (or every agent
    under one repo/cwd), not the whole machine. This should be the **default**
    scope of a shared link, not `machine`.
-5. **Account-bound share (OAuth).** `snomiao@gmail.com` shares an agent such that
-   **only** `ki.shouzet@gmail.com` (verified via Google) may sign in. Optionally a
+5. **Account-bound share (OAuth).** `alice@example.com` shares an agent such that
+   **only** `bob@example.com` (verified via Google) may sign in. Optionally a
    Google Workspace hosted-domain (`hd=acme.com`) instead of a single address.
 6. **Time-boxed + revocable.** A link that expires (TTL) and/or can be revoked
    now (`ay shares revoke <id>`) without disturbing other shares.
@@ -123,7 +123,7 @@ interface CapabilityGrant {
   scope: Scope;
   expiresAt?: number; // unix seconds
   jti?: string; // id, for the revocation denylist
-  caveats?: Record<string, unknown>; // e.g. { oidcEmail: "ki.shouzet@gmail.com" }
+  caveats?: Record<string, unknown>; // e.g. { oidcEmail: "bob@example.com" }
 }
 ```
 
@@ -249,7 +249,7 @@ The E2E channel is **anonymous at connect time**; identity is proven _after_ the
 channel exists, so the relay never sees it.
 
 1. Owner mints a link with an allowlist caveat: `oidcIssuer=accounts.google.com`,
-   `email=ki.shouzet@gmail.com` (or `hd=acme.com`).
+   `email=bob@example.com` (or `hd=acme.com`).
 2. Browser opens the link, establishes the E2E DataChannel (anonymous).
 3. **Host** sends an encrypted `auth.challenge` over the channel: `{ nonce,
    audience, allowedIssuers }`. The `nonce` is bound to the channel transcript.
@@ -287,7 +287,7 @@ For _capabilities_ (host-issued, scoped, possibly attenuated):
 | PASETO (v4) | JWT-without-footguns; simple signed scoped grants. **Good default** for local caps.         |
 | Macaroons   | **Offline attenuation** + caveats ("share but narrowed"); HMAC → host-verifies; niche.      |
 | Biscuit     | Public-key verify + Datalog caveats; most expressive; larger tokens; heavier for a default. |
-| UCAN        | Built for user→user delegation (snomiao→ki.shouzet); DIDs/chains get big for URLs.          |
+| UCAN        | Built for user→user delegation (alice→bob); DIDs/chains get big for URLs.                   |
 
 **Pick:** start with a **simple signed capability envelope (PASETO or equivalent)**
 signed by the local serve key; adopt **macaroons/biscuit** later _if_ offline
@@ -304,7 +304,7 @@ use **OIDC JWT only as an identity proof**, never as the capability itself.
   "perms": ["agent:list", "agent:read"],
   "scope": { "kind": "agent", "agentId": "…" },
   "exp": 1790000000,
-  "oidc": { "iss": "https://accounts.google.com", "email": "ki.shouzet@gmail.com" },
+  "oidc": { "iss": "https://accounts.google.com", "email": "bob@example.com" },
 }
 ```
 

@@ -207,7 +207,7 @@ describe("repoBranch", () => {
     // Without normalization the regex never matches a Windows host's cwd, so its
     // agents render as a bare "user@host://" with no repo/branch identity.
     expect(
-      repoBranch(agent({ cwd: "C:\\Users\\snomi\\ws\\snomiao\\agent-yes\\tree\\main" })),
+      repoBranch(agent({ cwd: "C:\\Users\\alice\\ws\\snomiao\\agent-yes\\tree\\main" })),
     ).toEqual({ owner: "snomiao", repo: "agent-yes", branch: "main", sub: "" });
   });
 });
@@ -229,7 +229,7 @@ describe("ident", () => {
 
 describe("deviceParts", () => {
   it("splits user@host", () => {
-    expect(deviceParts("sno@taka")).toEqual({ user: "sno", host: "taka" });
+    expect(deviceParts("alice@laptop")).toEqual({ user: "alice", host: "laptop" });
   });
   it("treats a bare label as host-only", () => {
     expect(deviceParts("laptop")).toEqual({ user: "", host: "laptop" });
@@ -242,9 +242,9 @@ describe("deviceParts", () => {
 
 describe("identFields", () => {
   it("combines device (user/host) and path (owner/repo/branch)", () => {
-    expect(identFields(agent({ _host: "sno@taka" }))).toEqual({
-      user: "sno",
-      host: "taka",
+    expect(identFields(agent({ _host: "alice@laptop" }))).toEqual({
+      user: "alice",
+      host: "laptop",
       owner: "snomiao",
       repo: "agent-yes",
       branch: "main",
@@ -273,8 +273,8 @@ describe("compactIdent (omit-if-uniform, separators kept)", () => {
   });
   it("all on one device: device blanked but @ : kept", () => {
     const list = [
-      agent({ _host: "sno@taka" }),
-      agent({ _host: "sno@taka", cwd: "/x/me/widgets/tree/dev" }),
+      agent({ _host: "alice@laptop" }),
+      agent({ _host: "alice@laptop", cwd: "/x/me/widgets/tree/dev" }),
     ];
     const ctx = identContext(list);
     expect(compactIdent(list[0], ctx)).toBe("@:snomiao/agent-yes/main");
@@ -282,13 +282,13 @@ describe("compactIdent (omit-if-uniform, separators kept)", () => {
   });
   it("mixed devices: device shown and capped; uniform user blanked", () => {
     const list = [
-      agent({ _host: "sno@taka" }),
-      agent({ _host: "sno@beelink", cwd: "/x/me/widgets/tree/dev" }),
+      agent({ _host: "alice@laptop" }),
+      agent({ _host: "alice@desktop", cwd: "/x/me/widgets/tree/dev" }),
     ];
     const ctx = identContext(list);
-    // user "sno" is uniform → blanked; host differs → shown.
-    expect(compactIdent(list[0], ctx)).toBe("@taka:snomiao/agent-yes/main");
-    expect(compactIdent(list[1], ctx)).toBe("@beelink:me/widgets/dev");
+    // user "alice" is uniform → blanked; host differs → shown.
+    expect(compactIdent(list[0], ctx)).toBe("@laptop:snomiao/agent-yes/main");
+    expect(compactIdent(list[1], ctx)).toBe("@desktop:me/widgets/dev");
   });
   it("uniform owner blanked in a local list (separators kept)", () => {
     const list = [agent(), agent({ cwd: "/home/u/ws/snomiao/widgets/tree/dev" })];
@@ -481,7 +481,7 @@ describe("foldSummaries (collapsed subagent roll-up)", () => {
 
 describe("fullIdent / hasIdent / deviceCount", () => {
   it("fullIdent is uncapped with device prefix only when present", () => {
-    expect(fullIdent(agent({ _host: "sno@taka" }))).toBe("sno@taka:snomiao/agent-yes/main");
+    expect(fullIdent(agent({ _host: "alice@laptop" }))).toBe("alice@laptop:snomiao/agent-yes/main");
     expect(fullIdent(agent())).toBe("snomiao/agent-yes/main");
   });
   it("hasIdent is false for separator-only strings", () => {
@@ -648,24 +648,24 @@ describe("matches", () => {
     expect(matches(agent({ cli: "claude" }), ["cli:claude"])).toBe(false);
   });
   it("matches a bare token against the device label (user@host) and room", () => {
-    const a = agent({ _host: "sno@taka", _room: "office" });
-    expect(matches(a, ["taka"])).toBe(true);
-    expect(matches(a, ["sno"])).toBe(true);
+    const a = agent({ _host: "alice@laptop", _room: "office" });
+    expect(matches(a, ["laptop"])).toBe(true);
+    expect(matches(a, ["alice"])).toBe(true);
     expect(matches(a, ["office"])).toBe(true);
-    expect(matches(agent(), ["taka"])).toBe(false);
+    expect(matches(agent(), ["laptop"])).toBe(false);
   });
   it("user: matches only the username half of the device label", () => {
-    const a = agent({ _host: "sno@taka" });
-    expect(matches(a, ["user:sno"])).toBe(true);
-    expect(matches(a, ["user:taka"])).toBe(false);
-    // host-only label ("taka", no @) has no user part
-    expect(matches(agent({ _host: "taka" }), ["user:taka"])).toBe(false);
-    expect(matches(agent(), ["user:sno"])).toBe(false);
+    const a = agent({ _host: "alice@laptop" });
+    expect(matches(a, ["user:alice"])).toBe(true);
+    expect(matches(a, ["user:laptop"])).toBe(false);
+    // host-only label ("laptop", no @) has no user part
+    expect(matches(agent({ _host: "laptop" }), ["user:laptop"])).toBe(false);
+    expect(matches(agent(), ["user:alice"])).toBe(false);
   });
   it("host: still matches the whole device label", () => {
-    const a = agent({ _host: "sno@taka" });
-    expect(matches(a, ["host:taka"])).toBe(true);
-    expect(matches(a, ["host:sno"])).toBe(true);
+    const a = agent({ _host: "alice@laptop" });
+    expect(matches(a, ["host:laptop"])).toBe(true);
+    expect(matches(a, ["host:alice"])).toBe(true);
   });
 });
 
@@ -952,11 +952,11 @@ describe("layeredRows (rooms>peers>agents folding)", () => {
   });
 
   it("single room, ≥2 peers: peer headers appear, no room header", () => {
-    const rows = layeredRows([a(1, { _host: "sno@taka" }), a(2, { _host: "sno@mini" })]);
+    const rows = layeredRows([a(1, { _host: "alice@laptop" }), a(2, { _host: "alice@server" })]);
     expect(rows.filter((r) => r.kind === "room").length).toBe(0);
     expect(rows.filter((r) => r.kind === "peer").map((r) => r.label)).toEqual([
-      "sno@taka",
-      "sno@mini",
+      "alice@laptop",
+      "alice@server",
     ]);
     // Peer headers are top-level roots (no rail); the agent under each is railed.
     const peerRows = rows.filter((r) => r.kind === "peer");

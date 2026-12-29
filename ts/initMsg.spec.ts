@@ -41,7 +41,7 @@ describe("replyTargetOf", () => {
  * assertions stay machine-independent — see buildInitMsg's `identity` param. */
 const ID = "u@h:/repo:main#4242";
 /** The identity pinned by tests/fixtures/ay-init-msg.golden.txt. */
-const GOLDEN_ID = "sno@Mac:~/ws/repo:main#4242";
+const GOLDEN_ID = "alice@Mac:~/ws/repo:main#4242";
 
 describe("buildInitMsg", () => {
   it("returns the prompt untouched when there is no spawner (top-level agent)", () => {
