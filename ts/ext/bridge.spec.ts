@@ -7,6 +7,7 @@ import {
   SeenIds,
   consentAllows,
   grantConsent,
+  isHubVersion,
   revokeConsent,
   shouldLead,
   validateReq,
@@ -107,5 +108,21 @@ describe("consent", () => {
       false,
     );
     expect(consentAllows(undefined, "https://shop.example")).toBe(false);
+  });
+});
+
+describe("isHubVersion", () => {
+  it("accepts a hub with or without a local build", () => {
+    expect(isHubVersion(200, { mtime: 1234.5, pid: 1111 })).toBe(true);
+    expect(isHubVersion(200, { mtime: null, pid: 1111 })).toBe(true);
+  });
+
+  it("refuses another program on the hub's port", () => {
+    expect(isHubVersion(403, { error: "Only for the owner" })).toBe(false);
+    expect(isHubVersion(200, {})).toBe(false);
+    expect(isHubVersion(200, { version: "1.0.0" })).toBe(false);
+    expect(isHubVersion(200, { pid: 1111 })).toBe(false);
+    expect(isHubVersion(200, "ok")).toBe(false);
+    expect(isHubVersion(0, null)).toBe(false);
   });
 });

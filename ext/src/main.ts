@@ -13,7 +13,7 @@ import {
   unsafeWindow,
 } from "$";
 import { audience } from "../../ts/ext/envelope.ts";
-import { grantConsent, revokeConsent, type Consent } from "../../ts/ext/bridge.ts";
+import { grantConsent, isHubVersion, revokeConsent, type Consent } from "../../ts/ext/bridge.ts";
 import { K_CONSENT } from "../../ts/ext/bridgehost.ts";
 import { bridgeCall, startBridgeLeader } from "./bridge";
 import { runJob } from "./runner";
@@ -121,10 +121,40 @@ function start() {
   }
   let hubDownUntil = 0;
 
-  function hubCall<T = any>(
+  /**
+   * Another program can hold the hub's port and answer for it. Ask who it is, without
+   * the token, before sending anything; a server that isn't a hub counts as no hub.
+   */
+  let hubSeen = { api: "", at: 0 };
+  let hubProbe: { api: string; ok: Promise<boolean> } | null = null;
+  function hubAnswers(): Promise<boolean> {
+    const api = API();
+    if (hubSeen.api === api && Date.now() - hubSeen.at < 30_000) return Promise.resolve(true);
+    if (hubProbe?.api === api) return hubProbe.ok;
+    const ok = hubRequest("version", undefined, 5_000, false).then((r) => {
+      const is = isHubVersion(r.status, r.data);
+      if (is) hubSeen = { api, at: Date.now() };
+      hubProbe = null;
+      return is;
+    });
+    hubProbe = { api, ok };
+    return ok;
+  }
+
+  async function hubCall<T = any>(
     route: string,
     body?: unknown,
     timeout = 15_000,
+  ): Promise<{ status: number; data: T }> {
+    if (!(await hubAnswers())) return { status: 0, data: { error: "no ay hub answered" } as any };
+    return hubRequest<T>(route, body, timeout);
+  }
+
+  function hubRequest<T = any>(
+    route: string,
+    body: unknown,
+    timeout: number,
+    withToken = true,
   ): Promise<{ status: number; data: T }> {
     return new Promise((resolve) => {
       GM_xmlhttpRequest({
@@ -132,7 +162,7 @@ function start() {
         url: `${API()}/${route}`,
         headers: {
           "content-type": "application/json",
-          "x-ay-ext-token": token(),
+          ...(withToken ? { "x-ay-ext-token": token() } : {}),
           ...(route === "pair" ? { "x-ay-ext-pair": "1" } : {}),
         },
         data: body === undefined ? undefined : JSON.stringify(body),

@@ -58,6 +58,9 @@ leader     ── window.__ayBridge.send/read/agents ──▶ the console's own
 agents     ── `ay ch` (E2E) ──▶ replies and eval code ──▶ leader ──▶ page
 ```
 
+- **A hub has to say it is one.** Another program may hold the hub's port. The
+  script asks for `version`, without its token, before anything else; a server that
+  doesn't answer like a hub counts as no hub.
 - **Secrets stay in the console origin.**
   - The console exports a command-only `window.__ayBridge`: `agents()`,
     `send(ref, text)`, `read(ref, n)` and `onChange(cb)`.
