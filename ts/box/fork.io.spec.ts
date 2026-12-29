@@ -38,6 +38,7 @@ import {
   RUN_ENV,
   updateRecord,
   writeRecord,
+  type BoxRecord,
 } from "./fork.ts";
 import { prepareBoxLaunch } from "./launch.ts";
 import { workPlan } from "./run.ts";
@@ -561,5 +562,47 @@ describe.skipIf(process.platform === "win32")("box launch: modes and resume", ()
     });
     await launch(repo, [], ["--resume", "0b5f3c1e-aaaa"]);
     expect(process.env[RUN_ENV]).not.toBe("20261218-zzzz");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("preserveRunLogs", () => {
+  it("moves the session logs out of a clone and re-points the agents' records", async () => {
+    const { preserveRunLogs, runLogsDir } = await import("./fork.ts");
+    const clone = path.join(tmp, "tree", "ay-box-20261218-a1b2");
+    mkdirSync(path.join(clone, ".agent-yes"), { recursive: true });
+    mkdirSync(path.join(clone, "pkg", ".agent-yes"), { recursive: true });
+    writeFileSync(path.join(clone, ".agent-yes", "s1.log"), "top log\n");
+    writeFileSync(path.join(clone, "pkg", ".agent-yes", "s2.log"), "pkg log\n");
+    const records = [
+      { pid: 1111, log_file: path.join(clone, ".agent-yes", "s1.log") },
+      { pid: 2222, log_file: path.join(clone, "pkg", ".agent-yes", "s2.log") },
+      { pid: 3333, log_file: path.join(tmp, "elsewhere", ".agent-yes", "s3.log") },
+      { pid: 4444, log_file: null },
+    ];
+    const updates: [number, string][] = [];
+    const n = await preserveRunLogs({ id: "20261218-a1b2", clone } as BoxRecord, {
+      read: async () => records,
+      update: async (pid, f) => void updates.push([pid, f]),
+    });
+    expect(n).toBe(2);
+    const dest = runLogsDir("20261218-a1b2");
+    expect(updates).toEqual([
+      [1111, path.join(dest, ".agent-yes", "s1.log")],
+      [2222, path.join(dest, "pkg-.agent-yes", "s2.log")],
+    ]);
+    for (const [, f] of updates) expect(existsSync(f)).toBe(true);
+    expect(readFileSync(updates[1]![1], "utf8")).toBe("pkg log\n");
+    expect(existsSync(path.join(clone, ".agent-yes"))).toBe(false);
+  });
+
+  it("does nothing for a run without logs in its clone", async () => {
+    const { preserveRunLogs } = await import("./fork.ts");
+    const n = await preserveRunLogs({ id: "x", clone: path.join(tmp, "none") } as BoxRecord, {
+      read: async () => [{ pid: 1111, log_file: path.join(tmp, "other", "a.log") }],
+      update: async () => {
+        throw new Error("must not update");
+      },
+    });
+    expect(n).toBe(0);
   });
 });
