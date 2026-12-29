@@ -10,7 +10,6 @@ use crate::pty_spawner::{get_terminal_size, PtyContext};
 use crate::queued_immediate::QueuedImmediate;
 use crate::ready_manager::ReadyManager;
 use crate::subagent_approval::SubagentApproval;
-use crate::utils::sleep_ms;
 use crate::vterm::VTermProxy;
 use anyhow::Result;
 use crossterm::terminal;
@@ -1407,10 +1406,19 @@ impl AgentContext {
                 .map_err(|e| warn!("Failed to register SIGUSR2 handler: {}", e))
                 .ok();
 
+        // Reap promptly without a separate 10 ms polling loop. The existing
+        // heartbeat also covers other platforms, missed signals, and children
+        // that exited before signal registration.
+        #[cfg(unix)]
+        let mut sigchld = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())
+            .map_err(|e| warn!("Failed to register SIGCHLD handler: {}", e))
+            .ok();
+
         loop {
             // Raw-mode input held back before readiness is bounded: while it is full,
             // stop reading the keyboard (the channel applies backpressure) instead of
             // silently dropping what arrives.
+            let mut check_child = false;
             let queue_full = self.queue_until_ready && self.queued_input.len() >= QUEUED_INPUT_MAX;
             // An idle message is typed and its Enter is still due. Nothing else may
             // reach the input box in between: keys and `ay send` wait in their
@@ -1456,8 +1464,16 @@ impl AgentContext {
                     break;
                 }
 
+                Some(()) = async {
+                    #[cfg(unix)]
+                    { match sigchld.as_mut() { Some(s) => s.recv().await, None => std::future::pending().await } }
+                    #[cfg(not(unix))]
+                    { std::future::pending::<Option<()>>().await }
+                } => { check_child = true; }
+
                 // Heartbeat for pattern detection
                 _ = heartbeat.tick() => {
+                    check_child = true;
                     self.heartbeat_check(&mut msg_ctx).await?;
 
                     // Input held back before the agent was ready goes in now.
@@ -1744,98 +1760,101 @@ impl AgentContext {
                     }
                 }
 
-                // Process-exit/liveness housekeeping. PTY output itself has an
-                // event-driven arm below, so it no longer waits for this tick.
-                _ = sleep_ms(10) => {
-                    if self.codex_restart.as_ref().is_some_and(|r| r.requested.elapsed() > Duration::from_secs(15)) {
-                        if let Some(mut request) = self.codex_restart.take() {
-                            let _ = request.event("cancelled");
-                            eprintln!("\ray: Codex did not exit. Restart cancelled. Clear the input and retry /restart.\r");
-                        }
+                Some(output) = pty.recv_output() => {
+                    self.handle_output(&output, &mut msg_ctx, &stdout_tx).await?;
+                }
+            }
+            if check_child {
+                if self
+                    .codex_restart
+                    .as_ref()
+                    .is_some_and(|r| r.requested.elapsed() > Duration::from_secs(15))
+                {
+                    if let Some(mut request) = self.codex_restart.take() {
+                        let _ = request.event("cancelled");
+                        eprintln!("\ray: Codex did not exit. Restart cancelled. Clear the input and retry /restart.\r");
                     }
-                    // Check if process has exited
-                    if let Ok(Some(status)) = pty.try_wait() {
-                        let code = status.exit_code() as i32;
-                        if status.success()
-                            && crate::cli::is_codex_family(&self.cli)
-                            && self.codex_restart.is_none()
-                        {
-                            // The process can exit before the PTY reader publishes
-                            // its final bytes. Drain to EOF or a short deadline if
-                            // another process inherited the slave.
-                            let _ = tokio::time::timeout(Duration::from_millis(100), async {
-                                while let Some(output) = pty.recv_output().await {
-                                    self.record_output(&output, &stdout_tx).await;
-                                }
-                            })
-                            .await;
+                }
+                // Check if process has exited
+                if let Ok(Some(status)) = pty.try_wait() {
+                    let code = status.exit_code() as i32;
+                    if self.codex_restart.is_none() {
+                        // SIGCHLD can beat the PTY reader. Bound how long we
+                        // accept new bytes from an inherited slave, then finish
+                        // recording every queued chunk. A slow render must not
+                        // cut off the tail. Restarts have their own drain below.
+                        let deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+                        while let Some(output) = pty.recv_final_output(deadline).await {
+                            self.record_output(&output, &stdout_tx).await;
+                        }
+                        if status.success() && crate::cli::is_codex_family(&self.cli) {
                             self.codex_update_completed = self.detect_codex_startup_update();
                         }
-                        if self.is_user_abort {
-                            exit_code = 130;
-                        } else {
-                            exit_code = code;
-                        }
+                    }
+                    if self.is_user_abort {
+                        exit_code = 130;
+                    } else {
+                        exit_code = code;
+                    }
+                    break;
+                }
+
+                // Liveness check runs here — after the PTY drain above (so a
+                // just-arrived byte clears the stall) and after the exit
+                // check (so a clean exit never flashes "unresponsive").
+                self.check_responsiveness();
+
+                // A title change that arrived during the write-throttle
+                // window flushes here even if the CLI goes quiet after it.
+                self.maybe_flush_title();
+
+                // Check for idle timeout
+                // (not between an idle message and its Enter: an exit command
+                // would be appended to it).
+                if let Some(sent) = idle_exit_sent {
+                    if sent.elapsed() > exit_grace() {
+                        info!(
+                            "CLI did not exit within {:?} of the exit command",
+                            exit_grace()
+                        );
+                        exit_code = 0;
                         break;
                     }
+                } else if let Some(timeout) = timeout_ms.filter(|_| !self.idle_hooks.delivering()) {
+                    let idle = self
+                        .idle_hooks
+                        .exit_idle_ms(self.idle_waiter.idle_time_ms(), Instant::now());
+                    // Log idle time every 2 seconds for debugging
+                    if self.start_time.elapsed().as_secs() % 2 == 0 {
+                        debug!("Idle time: {}ms / {}ms timeout", idle, timeout);
+                    }
+                    if idle > timeout {
+                        // Check if still working
+                        let screen = self.vterm.contents();
+                        let is_working =
+                            self.cli_config.working.iter().any(|p| p.is_match(&screen));
 
-                    // Liveness check runs here — after the PTY drain above (so a
-                    // just-arrived byte clears the stall) and after the exit
-                    // check (so a clean exit never flashes "unresponsive").
-                    self.check_responsiveness();
+                        debug!(
+                            "Idle check: idle={}ms, timeout={}ms, is_working={}",
+                            idle, timeout, is_working
+                        );
 
-                    // A title change that arrived during the write-throttle
-                    // window flushes here even if the CLI goes quiet after it.
-                    self.maybe_flush_title();
-
-                    // Check for idle timeout
-                    // (not between an idle message and its Enter: an exit command
-                    // would be appended to it).
-                    if let Some(sent) = idle_exit_sent {
-                        if sent.elapsed() > exit_grace() {
-                            info!("CLI did not exit within {:?} of the exit command", exit_grace());
-                            exit_code = 0;
-                            break;
-                        }
-                    } else if let Some(timeout) =
-                        timeout_ms.filter(|_| !self.idle_hooks.delivering())
-                    {
-                        let idle = self
-                            .idle_hooks
-                            .exit_idle_ms(self.idle_waiter.idle_time_ms(), Instant::now());
-                        // Log idle time every 2 seconds for debugging
-                        if self.start_time.elapsed().as_secs() % 2 == 0 {
-                            debug!("Idle time: {}ms / {}ms timeout", idle, timeout);
-                        }
-                        if idle > timeout {
-                            // Check if still working
-                            let screen = self.vterm.contents();
-                            let is_working = self.cli_config.working.iter()
-                                .any(|p| p.is_match(&screen));
-
-                            debug!("Idle check: idle={}ms, timeout={}ms, is_working={}", idle, timeout, is_working);
-
-                            if !is_working {
-                                if let Some(action) = idle_action {
-                                    info!("Idle timeout reached, performing idle action: {}", action);
-                                    submit_text(&msg_ctx, action).await?;
-                                    self.idle_waiter.ping();
-                                    self.mark_stdin_sent();
-                                    self.idle_hooks.on_own_submission(Instant::now());
-                                } else {
-                                    info!("Idle timeout reached ({}ms > {}ms), exiting", idle, timeout);
-                                    for cmd in &self.cli_config.exit_command {
-                                        submit_text(&msg_ctx, cmd).await?;
-                                    }
-                                    idle_exit_sent = Some(Instant::now());
+                        if !is_working {
+                            if let Some(action) = idle_action {
+                                info!("Idle timeout reached, performing idle action: {}", action);
+                                submit_text(&msg_ctx, action).await?;
+                                self.idle_waiter.ping();
+                                self.mark_stdin_sent();
+                                self.idle_hooks.on_own_submission(Instant::now());
+                            } else {
+                                info!("Idle timeout reached ({}ms > {}ms), exiting", idle, timeout);
+                                for cmd in &self.cli_config.exit_command {
+                                    submit_text(&msg_ctx, cmd).await?;
                                 }
+                                idle_exit_sent = Some(Instant::now());
                             }
                         }
                     }
-                }
-
-                Some(output) = pty.recv_output() => {
-                    self.handle_output(&output, &mut msg_ctx, &stdout_tx).await?;
                 }
             }
         }

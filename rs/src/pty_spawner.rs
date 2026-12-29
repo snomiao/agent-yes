@@ -545,6 +545,24 @@ pub fn get_terminal_size() -> (u16, u16) {
         .unwrap_or((80, 24))
 }
 
+// On exit a descendant may still hold the slave. Stop accepting more
+// output at the deadline, even if that descendant keeps writing. Closing
+// the receiver leaves the buffered chunks available in their original order.
+async fn final_chunk(
+    rx: &mut mpsc::UnboundedReceiver<String>,
+    deadline: tokio::time::Instant,
+) -> Option<String> {
+    if !rx.is_closed() {
+        if tokio::time::Instant::now() < deadline {
+            if let Ok(next) = tokio::time::timeout_at(deadline, rx.recv()).await {
+                return next;
+            }
+        }
+        rx.close();
+    }
+    rx.recv().await
+}
+
 /// PTY process context
 pub struct PtyContext {
     pub master: Box<dyn MasterPty + Send>,
@@ -577,6 +595,14 @@ impl PtyContext {
     /// Wait for the next PTY output chunk without a polling floor.
     pub async fn recv_output(&mut self) -> Option<String> {
         self.output_rx.recv().await
+    }
+
+    /// After child exit, apply the deadline only to incoming PTY data.
+    pub(crate) async fn recv_final_output(
+        &mut self,
+        deadline: tokio::time::Instant,
+    ) -> Option<String> {
+        final_chunk(&mut self.output_rx, deadline).await
     }
 
     /// Get a cloned writer for async writing
@@ -1241,6 +1267,50 @@ mod tests {
 
     use super::*;
     use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn final_chunk_preserves_backlog_and_stops_new_writes() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        for i in 0..512 {
+            tx.send(i.to_string()).unwrap();
+        }
+        let deadline = tokio::time::Instant::now();
+        for i in 0..512 {
+            assert_eq!(final_chunk(&mut rx, deadline).await, Some(i.to_string()));
+            assert!(tx.is_closed());
+        }
+        assert!(tx.send("late".into()).is_err());
+        assert_eq!(final_chunk(&mut rx, deadline).await, None);
+    }
+
+    #[tokio::test]
+    async fn final_chunk_accepts_the_readers_last_bytes_before_eof() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            tx.send("last".into()).unwrap();
+        });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        assert_eq!(
+            final_chunk(&mut rx, deadline).await.as_deref(),
+            Some("last")
+        );
+        assert_eq!(final_chunk(&mut rx, deadline).await, None);
+    }
+
+    #[tokio::test]
+    async fn final_chunk_does_not_wait_for_an_inherited_writer() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(5);
+        let next = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            final_chunk(&mut rx, deadline),
+        )
+        .await
+        .expect("held writer stalled the final drain");
+        assert_eq!(next, None);
+        assert!(tx.is_closed());
+    }
 
     // Serialize tests that mutate env vars — std::env::set_var is not thread-safe
     static ENV_MUTEX: Mutex<()> = Mutex::new(());
