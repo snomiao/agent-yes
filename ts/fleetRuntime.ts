@@ -32,12 +32,13 @@ export type FleetRuntime = {
   preflight: (role: FleetRole) => Promise<void>;
   envelopeCost: (row: FleetRecord, body: string) => Promise<number>;
   spawn: (
-    role: FleetRole,
+    role: FleetRole & { laneManaged?: boolean },
     prompt: string,
     shared: boolean,
     id?: string,
   ) => Promise<{ agentId?: string; pid?: number; launchAckAt?: number; cwd: string }>;
   send: (row: FleetRecord, body: string) => Promise<"queued" | "unconfirmed" | void>;
+  sendGuarded?: (row: FleetRecord, body: string) => Promise<"queued" | "unconfirmed" | void>;
   stop: (row: FleetRecord, force: boolean) => Promise<void>;
 };
 // Only definite rejections may release a launch reservation automatically.
@@ -250,6 +251,9 @@ export function fleetRuntime(deps: FleetDeps): FleetRuntime {
       await ay(
         [
           "--detach",
+          // A lane manages recovery itself. An inner retry would bypass
+          // on-demand completion, explicit holds and the restart budget.
+          ...(r.laneManaged ? ["--robust", "false"] : []),
           ...(r.yes ? ["-y"] : []),
           r.cli,
           ...(r.model ? ["--model", r.model] : []),
@@ -262,6 +266,12 @@ export function fleetRuntime(deps: FleetDeps): FleetRuntime {
         { env, cwd },
       );
       return { agentId: id!, cwd };
+    },
+    async sendGuarded(row, body) {
+      if (!row.pid || row.remoteSpec) throw new Error("Expected a local lane owner");
+      // Use the exact registration and keep normal send guards. In particular,
+      // do not turn a failed recent-read check into a forced send.
+      return ay(["send", "--stdin", "--cwd", row.cwd, String(row.pid)], {}, body);
     },
     async send(row, body) {
       const target = row.agentId ?? String(row.pid);
