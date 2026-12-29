@@ -55,6 +55,13 @@ export async function moduleArgs(argv: string[]): Promise<string[] | undefined> 
   return ["run", name, ...argv.slice(3)];
 }
 
+// current_exe() in the module may be an npm platform runner. Give manager
+// callbacks the JS entry from this package, independent of PATH.
+function workerEnv({ env, launcher }: { env: ReturnType<typeof ownEnv>; launcher: string }) {
+  if (!env.AGENT_YES_JS_CLI && existsSync(launcher)) env.AGENT_YES_JS_CLI = launcher;
+  return env;
+}
+
 export async function runModuleCommand(args: string[], replaceCli = false): Promise<number> {
   try {
     if (process.platform !== "darwin" && process.platform !== "linux") {
@@ -74,18 +81,17 @@ export async function runModuleCommand(args: string[], replaceCli = false): Prom
     // An older runner refuses this CLI name, even when the tail includes
     // launcher options. A novel flag alone would be forwarded to an agent.
     const workerArgs = ["--cli=ay-mod-v1", "--", ...args];
-    const env = ownEnv();
-    // current_exe() in the module may be an npm platform runner. Give
-    // manager callbacks the JS entry from this package, independent of PATH.
     const launcher = path.resolve(import.meta.dirname ?? import.meta.dir, "../dist/agent-yes.js");
-    if (!env.AGENT_YES_JS_CLI && existsSync(launcher)) env.AGENT_YES_JS_CLI = launcher;
     // Only the executable entry can replace itself. An embedded caller of
     // runSubcommand must keep its own process even under Bun.
     if (replaceCli && process.versions.bun) {
       const { execReplace } = await import("./execReplace.ts");
-      execReplace(binary, workerArgs, env);
+      execReplace(binary, workerArgs, workerEnv({ env: ownEnv(), launcher }));
     }
-    const child = spawnSync(binary, workerArgs, { stdio: "inherit", env });
+    const child = spawnSync(binary, workerArgs, {
+      stdio: "inherit",
+      env: workerEnv({ env: ownEnv(), launcher }),
+    });
     if (child.error) throw child.error;
     if (child.signal) return 128 + constants.signals[child.signal];
     return child.status ?? 1;

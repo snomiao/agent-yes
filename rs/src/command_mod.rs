@@ -353,10 +353,9 @@ mod unix {
                 invoke(&library(&dir, &record.current), &args[1..])
             }
             ("run", _) => {
-                let mut child = Command::new(env::current_exe()?);
                 // Replace only this CLI invocation. A long-running command
                 // keeps the PID, terminal and signal target of the caller.
-                let error = own_env::own_env(&mut child)
+                let error = own_env::own_env(&mut Command::new(env::current_exe()?))
                     .args([WORKER, "--"])
                     .args(args)
                     .exec();
