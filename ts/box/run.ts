@@ -48,6 +48,8 @@ import {
   forkMounts,
   handBack,
   handBackSummary,
+  indexedAgentPid,
+  preserveRunLogs,
   readRecord,
   removeClone,
   RUN_ENV,
@@ -247,10 +249,51 @@ async function handBackAndReport(
   const after = readRecord(id) ?? r;
   let pruned = false;
   if (h.ok && after.pruneOnExit && after.clone) {
-    removeClone(after);
+    await pruneAfterOwner(after);
     pruned = true;
   }
-  log(`\n${handBackSummary(after, h, pruned)}`);
+  const { readGlobalPids } = await import("../globalPidIndex.ts");
+  const indexed = new Set((await readGlobalPids().catch(() => [])).map((x) => x.pid));
+  log(
+    `\n${handBackSummary(after, h, pruned, indexedAgentPid(indexed, process.pid, after.ownerPid))}`,
+  );
+}
+
+/**
+ * Prune a handed-back clone without losing the ay session log inside it. The
+ * runner that owns this shim is still alive and writes its final log there
+ * when it exits, so a detached `box-exec --prune-after` waits for it, then
+ * moves the logs out (`preserveRunLogs`) and removes the clone. With the
+ * owner already gone, that happens here.
+ */
+async function pruneAfterOwner(r: BoxRecord): Promise<void> {
+  const owner = r.ownerPid;
+  if (owner && owner !== process.pid && pidAlive(owner)) {
+    const { boxExecEntry } = await import("./launch.ts");
+    spawn(process.execPath, [boxExecEntry(), "--prune-after", r.id, String(owner)], {
+      detached: true,
+      stdio: "ignore",
+      env: ownEnv(),
+    }).unref();
+    return;
+  }
+  await finishPrune(r.id);
+}
+
+/** Move a run's logs out of its clone, then remove the clone. Idempotent. */
+export async function finishPrune(id: string): Promise<void> {
+  const r = readRecord(id);
+  if (!r?.clone || r.pruned) return;
+  await preserveRunLogs(r);
+  removeClone(r);
+}
+
+/** `box-exec --prune-after <id> <pid>`: wait (up to 30 min) for pid to exit, then prune. */
+export async function pruneAfter(id: string, pid: number, maxWaitMs = 30 * 60_000): Promise<void> {
+  const until = Date.now() + maxWaitMs;
+  while (pidAlive(pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 500));
+  if (pidAlive(pid)) return; // still running: leave it to `ay box gc`
+  await finishPrune(id);
 }
 
 /**

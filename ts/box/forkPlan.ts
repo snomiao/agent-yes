@@ -42,6 +42,52 @@ export function boxFlagArity(word: string): 0 | 1 | null {
   return null;
 }
 
+/**
+ * Flags of a CLI that share a name with a box flag. ay takes such a flag
+ * (`pullBoxFlags` says so in a note). None today: checked against
+ * `claude --help`, `codex --help` and `codex exec --help`.
+ */
+export const BOX_FLAG_COLLISIONS: Readonly<Record<string, readonly string[]>> = {
+  claude: [],
+  codex: [],
+};
+
+/**
+ * Lift box flags (and their values) out of the words after the CLI name, so
+ * `ay box claude --branch x -p …` means the same as `ay box --branch x claude -p …`.
+ * A literal `--` ends the search: it and everything after it stay with the CLI.
+ * Returns the box words (for `takeBoxFlags`), the CLI's words, and a note per
+ * flag the CLI has too. Pure.
+ */
+export function pullBoxFlags(
+  cli: string,
+  words: string[],
+  collisions: readonly string[] = BOX_FLAG_COLLISIONS[cli] ?? [],
+): { box: string[]; rest: string[]; notes: string[] } {
+  const box: string[] = [];
+  const rest: string[] = [];
+  const notes: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    if (w === "--") {
+      rest.push(...words.slice(i));
+      break;
+    }
+    const arity = boxFlagArity(w);
+    if (arity === null) {
+      rest.push(w);
+      continue;
+    }
+    const name = w.includes("=") ? w.slice(0, w.indexOf("=")) : w;
+    if (collisions.includes(name))
+      notes.push(`ay box: ${name} is taken as ay's box flag, not ${cli}'s\n`);
+    box.push(w);
+    // The value goes with it; a missing one is reported by takeBoxFlags.
+    if (arity === 1 && i + 1 < words.length && words[i + 1] !== "--") box.push(words[++i]!);
+  }
+  return { box, rest, notes };
+}
+
 /** Take box flags out of the words before the CLI name; the rest are ay flags. */
 export function takeBoxFlags(words: string[]): { flags: BoxRunFlags; rest: string[] } {
   const flags: BoxRunFlags = { includeDirty: false, include: [], skipDirtyWarning: false };

@@ -108,6 +108,10 @@ clis:
         flags: m
     fatal:
       - "^error: unknown option"
+      # `ay box` could not start the box (engine down, image, credentials):
+      # not a crash of the CLI, so restarting would only fail again.
+      - pattern: "^ay box: cannot start:"
+        flags: m
     # Recoverable API errors: instead of exiting, agent-yes types "retry" with
     # exponential backoff (8s, 16, 32 … capped) for up to 8h (claude's usage
     # limit window is ~5h). Checked before `fatal`, so these never kill the run.
@@ -478,6 +482,10 @@ clis:
         flags: m
     fatal:
       - "Error: The cursor position could not be read within"
+      # `ay box` could not start the box (engine down, image, credentials):
+      # not a crash of the CLI, so restarting would only fail again.
+      - pattern: "^ay box: cannot start:"
+        flags: m
     defaultArgs:
       - --search
     noEOL: true

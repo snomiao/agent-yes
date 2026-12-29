@@ -28,7 +28,7 @@ export const BOX_HELP = `Usage: ay box [box flags] <cli> [args…]   run an agen
        ay box doctor               check engine, image, credentials, the mode, and that isolation holds
        ay box ls                   list runs and where their work went
        ay box apply <run> [path…]  apply a run's changes onto your working copy (uncommitted)
-       ay box drop <run>           discard a run: its ay/box branch or patch, its clone, its record
+       ay box drop [--yes] <run>…  discard runs: ay/box branch or patch, clone, record (asks first)
        ay box gc                   finish interrupted hand-backs, remove leftovers and handed-back clones
 
 Modes (default from config \`mode\`, fork unless changed):
@@ -37,12 +37,15 @@ Modes (default from config \`mode\`, fork unless changed):
            into your repo as branch ay/box/<id> (non-repo folder: a patch).
   --rw     the real folder, read-write (edits land in your checkout directly)
   --ro     the real folder, read-only (analysis only)
-Fork flags:
+Fork flags (box flags go before or after <cli>; a literal \`--\` ends them):
   --branch <name>       work on <name> (made from HEAD if new; continued if it exists)
   --include-dirty       carry staged, unstaged and untracked changes in (default: HEAD only)
   --include <path>      also copy this (ignored) file in, e.g. .env.local; repeatable
   --skip-dirty-warning  no warning when uncommitted changes are left out
   --prune-on-exit       delete the clone once its work is fetched (--keep: keep it)
+
+A run with -p (or without a terminal on stdin) ends by itself once the agent is
+done, then hands back (--timeout <t> to change the 30s idle, --timeout 0 to keep it).
 
 CLIs: claude (--dangerously-skip-permissions), codex (--dangerously-bypass-approvals-and-sandbox).
 The box reaches the internet but not the host, LAN, tailnet, other containers or
@@ -56,7 +59,9 @@ Examples:
   ay box claude -- "fix the failing test"
   ay box --branch feat/parser codex
   ay box --ro claude -p "explain the build"
+  ay box claude --branch feat/parser -p "finish the parser"
   ay box apply 20261218-a1b2
+  ay box drop 20261218-a1b2 --yes
 See docs/box.md.
 `;
 
@@ -75,25 +80,38 @@ export async function cmdBox(rest: string[]): Promise<number> {
         return await runDoctor();
       }
       case "gc": {
+        verbArgs("gc", args, []);
         const { gcBoxFull } = await import("./run.ts");
         const removed = await gcBoxFull(loadPrefs().prefs);
         process.stdout.write(removed.length ? `${removed.join("\n")}\n` : "nothing to remove\n");
         return 0;
       }
       case "ls": {
+        verbArgs("ls", args, []);
         const { formatList, listRecords } = await import("./fork.ts");
         process.stdout.write(formatList(listRecords()));
         return 0;
       }
       case "apply": {
+        const { pos } = verbArgs("apply", args, []);
+        if (!pos[0]) throw new Error(`usage: ${VERB_USAGE.apply}`);
         const { applyRun } = await import("./fork.ts");
-        process.stdout.write(await applyRun(args[0]!, args.slice(1)));
+        process.stdout.write(await applyRun(pos[0], pos.slice(1)));
         return 0;
       }
       case "drop": {
-        if (!args[0]) throw new Error("usage: ay box drop <run>");
-        const { dropRun } = await import("./fork.ts");
-        for (const id of args) process.stdout.write(await dropRun(id));
+        const { pos, flags } = verbArgs("drop", args, ["--yes"]);
+        if (!pos.length) throw new Error(`usage: ${VERB_USAGE.drop}`);
+        const { dropRun, describeDrop, mustRecord } = await import("./fork.ts");
+        const runs = pos.map(mustRecord); // every id checked before anything is removed
+        if (!flags.has("--yes") && stdin.isTTY && stdout.isTTY) {
+          process.stdout.write(runs.map((r) => `${describeDrop(r)}\n`).join(""));
+          if (!(await confirm(`drop ${runs.length === 1 ? "it" : `these ${runs.length}`}?`))) {
+            process.stdout.write("kept\n");
+            return 1;
+          }
+        }
+        for (const r of runs) process.stdout.write(await dropRun(r.id));
         return 0;
       }
       case "config":
@@ -105,8 +123,68 @@ export async function cmdBox(rest: string[]): Promise<number> {
         return 1;
     }
   } catch (e) {
+    if (e instanceof UsageRequest) {
+      process.stdout.write(`usage: ${e.message}\n`);
+      return 0;
+    }
     process.stderr.write(`ay box: ${e instanceof Error ? e.message : String(e)}\n`);
     return 1;
+  }
+}
+
+/** One line of usage per management verb that takes runs or flags. */
+export const VERB_USAGE: Record<string, string> = {
+  ls: "ay box ls",
+  gc: "ay box gc",
+  apply: "ay box apply <run> [path…]",
+  drop: "ay box drop [--yes] <run>…   (asks first on a terminal; --yes, -y: don't ask)",
+};
+
+const SHORT: Record<string, string> = { "-y": "--yes" };
+
+/**
+ * Split a verb's words into its flags (from `known`, any position) and its
+ * positionals. `--` ends the flags; an unknown flag is an error that names the
+ * verb's usage, so `drop --yes` is never read as a run called `--yes`. Pure.
+ */
+export function verbArgs(
+  verb: string,
+  args: string[],
+  known: string[],
+): { flags: Set<string>; pos: string[] } {
+  const flags = new Set<string>();
+  const pos: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") {
+      pos.push(...args.slice(i + 1));
+      break;
+    }
+    if (a.startsWith("-") && a !== "-") {
+      const name = SHORT[a] ?? a;
+      if (known.includes(name)) {
+        flags.add(name);
+        continue;
+      }
+      if (name === "-h" || name === "--help") throw new UsageRequest(VERB_USAGE[verb] ?? verb);
+      throw new Error(`unknown flag ${a} for \`ay box ${verb}\` (usage: ${VERB_USAGE[verb]})`);
+    }
+    pos.push(a);
+  }
+  return { flags, pos };
+}
+
+/** `ay box <verb> --help`: print the usage and exit 0. */
+class UsageRequest extends Error {}
+
+async function confirm(q: string): Promise<boolean> {
+  const rl = createInterface({ input: stdin, output: stdout });
+  try {
+    return /^y(es)?$/i.test((await rl.question(`${q} [y/N] `)).trim());
+  } catch {
+    return false;
+  } finally {
+    rl.close();
   }
 }
 

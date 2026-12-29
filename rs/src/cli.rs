@@ -600,7 +600,11 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
 
     // Parse timeout (check all aliases)
     let timeout_str = args.timeout.or(args.idle_timeout).or(args.exit_on_idle);
-    let timeout_ms = timeout_str.map(|s| parse_duration(&s)).transpose()?;
+    // `--timeout 0` means no idle timeout, as in the TypeScript runtime.
+    let timeout_ms = timeout_str
+        .map(|s| parse_duration(&s))
+        .transpose()?
+        .filter(|&ms| ms > 0);
 
     // Parse prompt from remaining args (after --)
     let raw_cli_args = remaining_args.clone();
@@ -1241,6 +1245,15 @@ mod tests {
         args.timeout = Some("5m".into());
         let result = resolve_args(args, "agent-yes").unwrap();
         assert_eq!(result.timeout_ms, Some(300000));
+    }
+
+    #[test]
+    fn test_resolve_args_timeout_zero_is_no_timeout() {
+        for zero in ["0", "0s"] {
+            let mut args = default_args();
+            args.timeout = Some(zero.into());
+            assert_eq!(resolve_args(args, "agent-yes").unwrap().timeout_ms, None);
+        }
     }
 
     #[test]

@@ -105,6 +105,16 @@ export function shouldHandleRobustExit(
 }
 
 /** Give the child two seconds to exit, including time spent waiting for input readiness. */
+/**
+ * How long a CLI may take to exit after its exit command before it is killed:
+ * `AGENT_YES_EXIT_GRACE_MS`, default 2 s. `ay box` sets it long enough for a
+ * run to hand its work back. Mirrors `exit_grace` in rs/src/context.rs.
+ */
+export function exitGraceMs(v = process.env.AGENT_YES_EXIT_GRACE_MS): number {
+  const n = Number(v?.trim());
+  return v?.trim() && Number.isFinite(n) && n >= 0 ? n : 2000;
+}
+
 export async function shutdownAgent(
   context: MessageContext,
   commands: readonly string[],
@@ -122,7 +132,7 @@ export async function shutdownAgent(
       } catch (error) {
         reject(error);
       }
-    }, 2000);
+    }, exitGraceMs());
   });
   const sendExitCommands = async () => {
     for (const command of commands) {
