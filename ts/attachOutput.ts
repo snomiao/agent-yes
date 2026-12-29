@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, fstatSync, openSync, watch, type Stats } from "node:fs";
 import { open } from "node:fs/promises";
+import { ConptyModeFilter } from "./conptyModeFilter.ts";
 import { ownEnv } from "./ownEnv.ts";
 
 const CHUNK_BYTES = 64 * 1024;
@@ -310,6 +311,26 @@ export function disableStdoutOpost(opts: DisableStdoutOpostOptions = {}): () => 
     restored = true;
     runStty(["opost"], false);
   };
+}
+
+/**
+ * What this terminal gets to see of the agent's live output. A wrapper older than
+ * the filter leaves its ConPTY's own announcements in the log, and the Windows
+ * console we print to acts on them: the size of our redraw nudge shrinks it, we
+ * report that shrunken size as ours, and the agent never gets the real one back.
+ * Elsewhere the sequence can be the program's own request, so every byte passes
+ * through untouched.
+ * A sequence that is still unfinished at the very end stays behind on purpose:
+ * printed, it would swallow the first characters of what the shell prints next.
+ */
+export function createAttachOutputFilter(
+  platform: NodeJS.Platform = process.platform,
+): (chunk: Buffer) => Buffer {
+  if (platform !== "win32") return (chunk) => chunk;
+  const filter = new ConptyModeFilter();
+  // latin1 maps each byte to one character and back, so UTF-8 split between two
+  // chunks survives the round trip.
+  return (chunk) => Buffer.from(filter.feed(chunk.toString("latin1")), "latin1");
 }
 
 /** Keep unread output on disk until the previous chunk has flushed. */

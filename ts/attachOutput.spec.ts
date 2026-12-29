@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ATTACH_KITTY_KEYBOARD_PUSH,
+  createAttachOutputFilter,
   createKittyKeyboardTracker,
   detectAltScreenActive,
   disableStdoutOpost,
@@ -52,6 +53,28 @@ it("bounds the backlog under a blocked consumer and delivers each byte once", as
     unblock();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+describe("createAttachOutputFilter", () => {
+  // The agent's ConPTY announcing 119 columns, between UTF-8 text and a cursor
+  // move that begins the same way.
+  const output = Buffer.from("日本\x1b[8;40;119t語\x1b[8;40H😀");
+
+  it("keeps the agent's window size from resizing the Windows console we print to", () => {
+    for (let split = 0; split <= output.length; split++) {
+      const toTerminal = createAttachOutputFilter("win32");
+      const seen = Buffer.concat([
+        toTerminal(output.subarray(0, split)),
+        toTerminal(output.subarray(split)),
+      ]);
+      expect(seen.toString("utf8")).toBe("日本語\x1b[8;40H😀");
+    }
+  });
+
+  it("passes the agent's bytes through untouched on other platforms", () => {
+    expect(createAttachOutputFilter("linux")(output)).toBe(output);
+    expect(createAttachOutputFilter("darwin")(output)).toBe(output);
+  });
 });
 
 it("detects alt-screen even when 1049h was emitted in the log header before the replay tail", () => {
