@@ -860,6 +860,56 @@ await np.close();
   foreign.stop(true);
 }
 
+// a first-time user pairs inside the open panel: replies must show without reopening it
+{
+  await ctx.route("https://fresh.example/**", (r) =>
+    r.fulfill({ contentType: "text/html", body: "<!doctype html><title>Fresh</title><h1>Hi</h1>" }),
+  );
+  const f = await ctx.newPage();
+  const fsh = (sel: string) => f.locator(`ay-ext-root >> ${sel}`);
+  await f.goto("https://fresh.example/");
+  await f.evaluate(prod);
+  await fsh(".fab").click();
+  await fsh('[data-k="pair"]').click();
+  await fsh(".chs button").first().waitFor();
+  const joined = await ayExt(["ch", "join", "https://fresh.example/", AGENTS[2]!]);
+  const id = joined.stdout.match(/u-[0-9a-f]{8}/)?.[0] ?? "";
+  await f.waitForTimeout(500);
+  await ayExt(["say", id, "first reply"], asAgent(AGENTS[2]!));
+  await fsh('[data-k="hist"] >> text=first reply')
+    .waitFor({ timeout: 8_000 })
+    .catch(() => {});
+  check(
+    "after pairing in the open panel, a reply shows without reopening it",
+    ((await fsh('[data-k="hist"]').textContent()) ?? "").includes("first reply"),
+    { id, hist: await fsh('[data-k="hist"]').textContent() },
+  );
+  await f.close();
+
+  // With no hub, that button is the site's consent: it has to say so.
+  await ctx.route("https://nohub.example/**", (r) =>
+    r.fulfill({ contentType: "text/html", body: "<!doctype html><title>No hub</title>" }),
+  );
+  const n = await ctx.newPage();
+  await n.goto("https://nohub.example/");
+  await n.evaluate(() =>
+    localStorage.setItem("__gm", JSON.stringify({ origin: "http://127.0.0.1:9", token: "" })),
+  );
+  await n.evaluate(prod);
+  const nPair = n.locator('ay-ext-root >> [data-k="pair"]');
+  await n.locator("ay-ext-root >> .fab").click();
+  await n
+    .locator("ay-ext-root >> text=Allow this site")
+    .waitFor({ timeout: 8_000 })
+    .catch(() => {});
+  check(
+    "with no hub, a new user is asked to allow the site, not to pair",
+    (await nPair.textContent()) === "Allow this site",
+    await nPair.textContent(),
+  );
+  await n.close();
+}
+
 // settings show the hub as a full base URL, not just the host
 if (!(await sh(".panel").isVisible())) await sh(".fab").click();
 await sh('[data-k="gear"]').click();

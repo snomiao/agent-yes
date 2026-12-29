@@ -120,6 +120,8 @@ function start() {
     });
   }
   let hubDownUntil = 0;
+  /** Nothing is paired yet and no hub answered: the pair button allows this site instead. */
+  let noHub = false;
 
   /**
    * Another program can hold the hub's port and answer for it. Ask who it is, without
@@ -752,7 +754,7 @@ function start() {
       el(
         "b",
         "",
-        e.from.kind === "user" ? e.from.label : agentName(e.from.agentId ?? e.from.label),
+        e.from.kind === "user" || !e.from.agentId ? e.from.label : agentName(e.from.agentId),
       ),
     );
     h.append(
@@ -827,7 +829,7 @@ function start() {
   function showPaired(paired: boolean) {
     (root.querySelector(".unpaired") as HTMLElement).hidden = paired;
     // Through the console (chosen, or because the hub stopped answering): ask for this site.
-    const viaConsole = usingBridge() || Date.now() < hubDownUntil;
+    const viaConsole = usingBridge() || noHub || Date.now() < hubDownUntil;
     $("unpairedmsg").textContent = viaConsole
       ? "This site can't use the agents in your agent-yes console yet."
       : "Not paired with the ay hub.";
@@ -1044,12 +1046,20 @@ function start() {
     GM_setValue("did_open", true);
     if (withSelection) captureSelection();
     showPaired(!!token());
-    if (token()) {
-      void loadAgents().then(refreshOpen);
-      clearInterval(openTimer);
-      openTimer = window.setInterval(refreshOpen, 2500);
-    }
+    if (token()) startRefresh();
+    else
+      // Say what the button will do: with no hub, it allows this site to use the console.
+      void hubAnswers().then((ok) => {
+        noHub = !ok && !GM_getValue<string>("hub", "");
+        if (!token()) showPaired(false);
+      });
     $<HTMLTextAreaElement>("text").focus();
+  }
+  /** Keep the open panel current; also after pairing in it, not only on the next open. */
+  function startRefresh() {
+    void loadAgents().then(refreshOpen);
+    clearInterval(openTimer);
+    if (!panel.hidden) openTimer = window.setInterval(refreshOpen, 2500);
   }
   function close() {
     panel.hidden = true;
@@ -1122,7 +1132,7 @@ function start() {
     if (await pair(true)) {
       $("pairerr").textContent = "";
       showPaired(true);
-      void loadAgents().then(refreshOpen);
+      startRefresh();
     } else
       $("pairerr").textContent = GM_getValue<string>("hub", "")
         ? `Could not reach the hub at ${HUB()}/ — is \`ay ext up\` running?`

@@ -69,7 +69,7 @@ ${o.hosted ? "" : `      <a class="btn alt" href="${o.pageBase}/dev.user.js">Ins
   </div>
   <p id="ay-ext-hint" class="hint" hidden></p>
   <p class="mut" style="margin:10px 0 0">Install shows raw code instead of an install dialog? Use the manager's install page: <a href="${via("agent-yes.user.js")}">install</a>${o.hosted ? "" : ` · <a href="${via("dev.user.js")}">install dev build</a>`} (works with Tampermonkey and ScriptCat).</p>
-  <p class="mut" style="margin:10px 0 0">Needs ScriptCat, Tampermonkey or Violentmonkey. In Chrome, the manager also needs “Allow User Scripts” turned on in its extension details.${o.hosted ? "" : " The dev build fetches the latest build on every page load."}</p>
+  <p class="mut" style="margin:10px 0 0">Needs ScriptCat, Tampermonkey or Violentmonkey. In Chrome, the manager also needs “Allow User Scripts” turned on in its extension details. Still “userscript not detected” after installing or updating? Check that the script is switched on in the manager, then reload.${o.hosted ? "" : " The dev build fetches the latest build on every page load."}</p>
 </div>
 
 <h2>How to use it</h2>
