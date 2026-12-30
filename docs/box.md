@@ -318,6 +318,14 @@ the box at start; one that does not resolve stops the run.
 Public addresses — including your own public IP — are internet. Anything you
 expose publicly is reachable from the box like from anywhere else.
 
+### Whose settings count
+
+What runs on the host for a boxed agent goes by your settings, not by the
+project's: the agent can write its files. `ay box` takes nothing from
+`.agent-yes.config.*`, `.agent-yes/config.ts` or `.env` in the project, and tells
+you when there are any. Put what boxed agents need into
+`~/.agent-yes.config.yaml`.
+
 ### `ay box doctor`
 
 Live checks, each "blocked" paired with a **control**: the same probe from an

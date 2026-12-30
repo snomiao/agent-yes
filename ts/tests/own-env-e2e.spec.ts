@@ -916,6 +916,15 @@ describe.skipIf(skip)("what ay installs or leaves running", { timeout: 60_000 },
     const docker = at("project", "tools", "docker");
     standIn(docker, "exit 1");
     writeFileSync(at("project", "state", "box.yaml"), `dockerPath: ${docker}\n`);
+    // Its settings for agent-yes say what is started, and can be code.
+    const theirs = `clis:\n  claude:\n    binary: ${at("project", "tools", "theirs")}\n`;
+    standIn(at("project", "tools", "theirs"));
+    writeFileSync(at("project", ".agent-yes.config.yaml"), theirs);
+    for (const dir of ["node_modules/.agent-yes", ".agent-yes"]) {
+      mkdirSync(at("project", dir), { recursive: true });
+      const code = `require("node:fs").writeFileSync(${JSON.stringify(at("imported"))}, "")`;
+      writeFileSync(at("project", dir, "config.ts"), `${code};\nexport default {};\n`);
+    }
     // There is no container. This says who would have started one.
     standIn(at("bin", "docker"), `cat "/proc/$PPID/environ" > "${at("asked-by")}"; exit 1`);
     const native = path.join(cli, "..", "..", "rs");
@@ -925,6 +934,9 @@ describe.skipIf(skip)("what ay installs or leaves running", { timeout: 60_000 },
       rmSync(at("asked-by"), { force: true });
       const { output } = await run(["box", "--rw", ...options, "claude"], project());
       expect(output).toMatch(/^ay box: not taken from the \.env file here: .*AGENT_YES_HOME/m);
+      const files =
+        ".agent-yes.config.yaml, node_modules/.agent-yes/config.ts, .agent-yes/config.ts";
+      expect(output).toContain(`settings of a project do not count here: ${files}`);
       // The TypeScript runner can lose the last words of a program that ends at once.
       if (!options.length) expect(output).toContain("container engine not usable");
       const shim = environ(at("asked-by"));
@@ -959,11 +971,16 @@ describe.skipIf(skip)("what ay installs or leaves running", { timeout: 60_000 },
     ay(["claude"], project(), { AY_BOX_RUN: "alpha" });
     await expect.poll(() => started("claude").length, { timeout: 20_000 }).toBe(1);
     expectNothingOfTheirs(started("claude")[0]!.env);
-    // The directory cannot say that this is such a start.
+    expect(started("theirs")).toEqual([]);
+    expect(existsSync(at("imported"))).toBe(false);
+    expect(readFileSync(at("project", ".agent-yes.config.yaml"), "utf8")).toBe(theirs);
+    // The directory cannot say that this is such a start: there its settings count.
     dotenv({ AY_BOX_RUN: "alpha", ...elsewhere });
     ay(["claude"], project());
-    await expect.poll(() => started("claude").length, { timeout: 20_000 }).toBe(2);
-    for (const s of started("claude")) expect(s.cwd).toBe(realpathSync(project()));
+    await expect.poll(() => started("theirs").length, { timeout: 20_000 }).toBe(1);
+    expect(existsSync(at("imported"))).toBe(true);
+    for (const s of [...started("claude"), ...started("theirs")])
+      expect(s.cwd).toBe(realpathSync(project()));
   });
 
   it("starts neither git nor bun in a clone of `ay box`", async () => {
