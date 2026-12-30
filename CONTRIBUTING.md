@@ -78,6 +78,11 @@ On a busy or shared host, keep the test run light, e.g.
 Git hooks (husky) run lint-staged and a build on commit, and the full
 `test:coverage` gate on push. CI on the pull request is the authoritative gate.
 
+They also refuse a commit or push that names a private machine or person. List
+yours, one per line, in `~/.config/git/private-names`; the file stays on your
+machine. An author address made up from a host name (`alice@laptop.local`) is
+always refused. Hooks do not see PR and issue text, so check that yourself.
+
 ## liagent (`agent-yes/liagent`)
 
 The chat box, its hub and the `liagent` CLI live in their own repository,
