@@ -1613,7 +1613,11 @@ async function buildAgentContextSection(self: GlobalPidRecord): Promise<string> 
   );
 }
 
-export async function cmdHelp(managerCommands = true): Promise<number> {
+/**
+ * The management help. `rs/src/ay-help.txt` is the same text for the binary:
+ * `bun ts/frontDoor/corpus.ts --write` writes it, and a spec compares the two.
+ */
+export function helpText(managerCommands = true): string {
   // `setup` is manager-only — hide it when invoked through a cli-bound alias
   // (cy/claude-yes/…), where `cy setup` runs the agent instead of managing the host.
   const setupLine = managerCommands
@@ -1651,115 +1655,118 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
   const wakeAliasNote = managerCommands
     ? ``
     : `                                        (\`ay wake\` only — \`cy wake …\` is a prompt)\n`;
+  return (
+    `ay - agent-yes CLI: a meta-harness for agent harnesses\n` +
+    `\n` +
+    `  ay [--profile=QUERY] codex-cloud     live Codex Cloud terminal (codex for local)\n` +
+    `  ay auth profiles codex --help        register, select and inspect Codex logins\n` +
+    `Management:\n` +
+    `  ay ls [keyword]                     list running agents (remotes from cache, refreshed\n` +
+    `      [--waitFor=all|local|<alias>]     in the background; --waitFor blocks for fresh rows)\n` +
+    `  ay ls .                             list only local agents in this exact directory\n` +
+    `  ay ls --hosts [--json]              list machines instead: local, each remote, each room\n` +
+    `  ay ls --versions                    add WRAP (agent-yes build each wrapper runs) and VER (CLI version)\n` +
+    `                                        member — online/offline, agents, version, OS\n` +
+    `  ay ps [keyword]                     per-agent CPU/RSS, rolled up over each\n` +
+    `                                        agent's whole process tree, + box vitals\n` +
+    `  ay usage [--json]                   workspace token/quota observations\n` +
+    `  ay usage pace [adaptive|manual|off]  control admission pacing in this workspace\n` +
+    `  ay tail [-f] [-n N] <keyword> [--latest]       smart tail, -f to follow\n  ay tail --all [keyword]             snapshots of matching live agents\n` +
+    `  ay tail <keyword> --until TEXT      block until TEXT is printed, then exit 0\n` +
+    `      [--timeout 10m] [-q] [--regex]    (1 = agent exited without it, 2 = no match,\n` +
+    `      [--fail-on TEXT] [--count N]       3 = --fail-on hit first)\n` +
+    `  ay read <keyword> [page opts]       paginate: --last/--head N, --range A:B,\n` +
+    `                                        --before-line L [--limit N]\n` +
+    readAliasNote +
+    `  ay cat <keyword>                    full log\n` +
+    `  ay head <keyword>                   first N lines\n` +
+    `  ay hist [-n 6] [--all] [--json]     past agent conversations (claude/codex\n` +
+    `                                        transcripts, incl. exited sessions);\n` +
+    `                                        this cwd unless --all\n` +
+    `  ay send <keyword> <msg>             send a message (keyword '.' = agent in this cwd)\n` +
+    `  ay wake <dir> <cli> <prompt>        send to the <cli> agents in <dir>, or start one there\n` +
+    wakeAliasNote +
+    `  ay msgs [keyword] [--in|--out]      inter-agent message log (sent + received)\n` +
+    `  ay reply <nonce> <msg|->            answer the <ay-msg-NONCE> you received (route from your inbox)\n` +
+    `  ay ch mk|join|send|read|tail <topic>  local-first E2E channels: AI ↔ humans on a topic (ay ch help)\n` +
+    `  ay term embed <pid>                 <script> to embed a live read-only agent terminal in a page (ay term help)\n` +
+    `  ay widget ls | read selection|dom   read an opted-in page widget's context (selection/DOM) (ay widget help)\n` +
+    `  ay mint <target> --caps ...         mint a scoped, short-TTL capability token (embeddable in a page)\n` +
+    `  ay key <keyword> <key...>           send raw keystrokes (down/up/enter/esc/…) — drives menus\n` +
+    `  ay submit <keyword>                 press Enter on text left in its input box\n` +
+    `  ay select <keyword> <N>             pick option N of a needs_input selection menu\n` +
+    `  ay attach <keyword...>              interactive attach (detach: Ctrl-\\)\n` +
+    `  ay stop <keyword>                   graceful shutdown (/exit for claude/codex)\n` +
+    `  ay exit <keyword> [reason]          graceful shutdown, recording who/why (= 'ay send <kw> exit')\n` +
+    `  ay restart <keyword> [--fresh]      stop (if live) + relaunch resuming the session; --fresh replays the prompt\n` +
+    `  ay restart <keyword> --foreground   restart in place: same pid, FIFO and terminal (Rust wrapper)\n` +
+    `  ay kill <pid> [--dry-run]           SIGKILL an agent + its process group, like the console's\n` +
+    `                                        Kill (exact pid from ay ls; never the calling shell)\n` +
+    killAliasNote +
+    `  ay status <keyword>                 agent status snapshot\n` +
+    `  ay notify watch --unread            get notified when sub-agents finish/stuck/crash (writes to inbox)\n` +
+    `  ay my login|logout|auth              manage this machine's account token (ay my help)\n` +
+    `  ay my webhooks <command>             manage account webhooks and durable agent routes\n` +
+    `  ay on-idle 3m "Check CI"            send yourself one message after work stops (no args lists hooks)\n` +
+    `  ay whoami [--json]                  (inside an agent) your own registry identity + reply address\n` +
+    `  ay result <keyword> [--wait]        pull an agent's structured result envelope\n` +
+    `  ay result set '<json>'              (inside an agent) deposit your result envelope\n` +
+    `  ay reap                             kill process groups leaked by dead agents\n` +
+    `  ay gc                               reclaim old-version binary cache dirs + stale session logs\n` +
+    `  ay gc --compact-logs                losslessly compress orphan logs in this workspace\n` +
+    `  ay dsh-legacy [args...]              launch the DeepSeek Harness terminal client (dsh-tui)\n` +
+    wsLines +
+    `\n` +
+    `Remote:\n` +
+    (managerCommands ? "  ay feedback [message|-]             send anonymous feedback\n" : "") +
+    setupLine +
+    `  ay share                            how this machine is shared (+ ay share help)\n` +
+    `  ay share ls [--json]                every way this machine is shared: daemon, HTTP, each URL\n` +
+    `  ay share new <mode>                 share this machine: one URL for web console + CLI\n` +
+    `                                        (local|portless|lan|tailscale|webrtc)\n` +
+    `  ay share invite [--member]          write this machine's room link to a 0600 file\n` +
+    `  ay share join <file|link> --name N  host in another machine's room as a member\n` +
+    `  ay share rotate [--room|--join]     new serve token (or room), restart, verify\n` +
+    `  ay share members | edit | rm <mode> the room's member hosts; change or stop a share\n` +
+    `  ay connect <share-url> [alias]      save another machine's share URL as a remote\n` +
+    shareAliasNote +
+    `  ay schedule <when> <cli> -- <msg>   run an agent on a schedule (HH:MM or cron)\n` +
+    `  ay serve [--port N]                 start HTTP API server (prints token)\n` +
+    `  ay serve status                     show serve daemon/server status\n` +
+    `  ay remote add <alias> http://<token>@<host>:<port>\n` +
+    `  ay remote ls / rm <alias>           manage saved remotes\n` +
+    `  ay expose <port>                    share localhost:<port> at https://<id>.agent-yes.com (private link)\n` +
+    `  ay share mcp login                  sign this machine in for remote MCP (agent-yes.com/mcp)\n` +
+    `  ay serve --mcp                      relay this machine's agents to cloud MCP clients\n` +
+    `  ay callback --expires 7d           mint an embeddable message-me widget for one agent\n` +
+    `  ay ls   <token>@<host>:<port>       connect inline (no alias needed)\n` +
+    `  ay send <token>@<host>:<port>:<kw> <msg>\n` +
+    `\n` +
+    `Drive a harness (bare 'ay' shows this help):\n` +
+    `  ay [agent-yes options] <claude|codex|...> [harness options] -- [prompt]\n` +
+    `  ay claude -- "fix the bug in auth.ts"\n` +
+    `  ay --stream claude "task"           use the Claude stream JSON protocol\n` +
+    `  producer | ay codex explain these   piped text reaches the agent with the prompt; lines that\n` +
+    `                                        arrive later stream in as messages; you can still type\n` +
+    `                                        (AGENT_YES_STDIN=raw keeps the old raw bytes, =off ignores the pipe)\n` +
+    `  ay --detach claude -- "…"           start it in the background and return at once\n` +
+    `                                        (e.g. over ssh); prints its pid + how to drive it\n` +
+    `  Legacy cy / <harness>-yes aliases are deprecated; use ay <harness>.\n` +
+    `  ay claude --help                    full agent-runner options\n` +
+    `\n` +
+    `Labs (examples at https://github.com/snomiao/agent-yes/tree/main/lab):\n` +
+    `  local-role-play/   designer + builder on one machine\n` +
+    `  http-remote/       ay serve remote access demo\n` +
+    `  p2p-pairing/       libp2p P2P  (needs: cargo build --features swarm)\n`
+  );
+}
+
+export async function cmdHelp(managerCommands = true): Promise<number> {
   // Only agents carry AGENT_YES_PID — a human shell never sets it — so this
   // section is skipped entirely (no async work at all) for interactive use.
   const self = process.env.AGENT_YES_PID ? await resolveSender() : null;
   const agentSection = self ? await buildAgentContextSection(self) : "";
-  process.stdout.write(
-    agentSection +
-      `ay - agent-yes CLI: a meta-harness for agent harnesses\n` +
-      `\n` +
-      `  ay [--profile=QUERY] codex-cloud     live Codex Cloud terminal (codex for local)\n` +
-      `  ay auth profiles codex --help        register, select and inspect Codex logins\n` +
-      `Management:\n` +
-      `  ay ls [keyword]                     list running agents (remotes from cache, refreshed\n` +
-      `      [--waitFor=all|local|<alias>]     in the background; --waitFor blocks for fresh rows)\n` +
-      `  ay ls .                             list only local agents in this exact directory\n` +
-      `  ay ls --hosts [--json]              list machines instead: local, each remote, each room\n` +
-      `  ay ls --versions                    add WRAP (agent-yes build each wrapper runs) and VER (CLI version)\n` +
-      `                                        member — online/offline, agents, version, OS\n` +
-      `  ay ps [keyword]                     per-agent CPU/RSS, rolled up over each\n` +
-      `                                        agent's whole process tree, + box vitals\n` +
-      `  ay usage [--json]                   workspace token/quota observations\n` +
-      `  ay usage pace [adaptive|manual|off]  control admission pacing in this workspace\n` +
-      `  ay tail [-f] [-n N] <keyword> [--latest]       smart tail, -f to follow\n  ay tail --all [keyword]             snapshots of matching live agents\n` +
-      `  ay tail <keyword> --until TEXT      block until TEXT is printed, then exit 0\n` +
-      `      [--timeout 10m] [-q] [--regex]    (1 = agent exited without it, 2 = no match,\n` +
-      `      [--fail-on TEXT] [--count N]       3 = --fail-on hit first)\n` +
-      `  ay read <keyword> [page opts]       paginate: --last/--head N, --range A:B,\n` +
-      `                                        --before-line L [--limit N]\n` +
-      readAliasNote +
-      `  ay cat <keyword>                    full log\n` +
-      `  ay head <keyword>                   first N lines\n` +
-      `  ay hist [-n 6] [--all] [--json]     past agent conversations (claude/codex\n` +
-      `                                        transcripts, incl. exited sessions);\n` +
-      `                                        this cwd unless --all\n` +
-      `  ay send <keyword> <msg>             send a message (keyword '.' = agent in this cwd)\n` +
-      `  ay wake <dir> <cli> <prompt>        send to the <cli> agents in <dir>, or start one there\n` +
-      wakeAliasNote +
-      `  ay msgs [keyword] [--in|--out]      inter-agent message log (sent + received)\n` +
-      `  ay reply <nonce> <msg|->            answer the <ay-msg-NONCE> you received (route from your inbox)\n` +
-      `  ay ch mk|join|send|read|tail <topic>  local-first E2E channels: AI ↔ humans on a topic (ay ch help)\n` +
-      `  ay term embed <pid>                 <script> to embed a live read-only agent terminal in a page (ay term help)\n` +
-      `  ay widget ls | read selection|dom   read an opted-in page widget's context (selection/DOM) (ay widget help)\n` +
-      `  ay mint <target> --caps ...         mint a scoped, short-TTL capability token (embeddable in a page)\n` +
-      `  ay key <keyword> <key...>           send raw keystrokes (down/up/enter/esc/…) — drives menus\n` +
-      `  ay submit <keyword>                 press Enter on text left in its input box\n` +
-      `  ay select <keyword> <N>             pick option N of a needs_input selection menu\n` +
-      `  ay attach <keyword...>              interactive attach (detach: Ctrl-\\)\n` +
-      `  ay stop <keyword>                   graceful shutdown (/exit for claude/codex)\n` +
-      `  ay exit <keyword> [reason]          graceful shutdown, recording who/why (= 'ay send <kw> exit')\n` +
-      `  ay restart <keyword> [--fresh]      stop (if live) + relaunch resuming the session; --fresh replays the prompt\n` +
-      `  ay restart <keyword> --foreground   restart in place: same pid, FIFO and terminal (Rust wrapper)\n` +
-      `  ay kill <pid> [--dry-run]           SIGKILL an agent + its process group, like the console's\n` +
-      `                                        Kill (exact pid from ay ls; never the calling shell)\n` +
-      killAliasNote +
-      `  ay status <keyword>                 agent status snapshot\n` +
-      `  ay notify watch --unread            get notified when sub-agents finish/stuck/crash (writes to inbox)\n` +
-      `  ay my login|logout|auth              manage this machine's account token (ay my help)\n` +
-      `  ay my webhooks <command>             manage account webhooks and durable agent routes\n` +
-      `  ay on-idle 3m "Check CI"            send yourself one message after work stops (no args lists hooks)\n` +
-      `  ay whoami [--json]                  (inside an agent) your own registry identity + reply address\n` +
-      `  ay result <keyword> [--wait]        pull an agent's structured result envelope\n` +
-      `  ay result set '<json>'              (inside an agent) deposit your result envelope\n` +
-      `  ay reap                             kill process groups leaked by dead agents\n` +
-      `  ay gc                               reclaim old-version binary cache dirs + stale session logs\n` +
-      `  ay gc --compact-logs                losslessly compress orphan logs in this workspace\n` +
-      `  ay dsh-legacy [args...]              launch the DeepSeek Harness terminal client (dsh-tui)\n` +
-      wsLines +
-      `\n` +
-      `Remote:\n` +
-      (managerCommands ? "  ay feedback [message|-]             send anonymous feedback\n" : "") +
-      setupLine +
-      `  ay share                            how this machine is shared (+ ay share help)\n` +
-      `  ay share ls [--json]                every way this machine is shared: daemon, HTTP, each URL\n` +
-      `  ay share new <mode>                 share this machine: one URL for web console + CLI\n` +
-      `                                        (local|portless|lan|tailscale|webrtc)\n` +
-      `  ay share invite [--member]          write this machine's room link to a 0600 file\n` +
-      `  ay share join <file|link> --name N  host in another machine's room as a member\n` +
-      `  ay share rotate [--room|--join]     new serve token (or room), restart, verify\n` +
-      `  ay share members | edit | rm <mode> the room's member hosts; change or stop a share\n` +
-      `  ay connect <share-url> [alias]      save another machine's share URL as a remote\n` +
-      shareAliasNote +
-      `  ay schedule <when> <cli> -- <msg>   run an agent on a schedule (HH:MM or cron)\n` +
-      `  ay serve [--port N]                 start HTTP API server (prints token)\n` +
-      `  ay serve status                     show serve daemon/server status\n` +
-      `  ay remote add <alias> http://<token>@<host>:<port>\n` +
-      `  ay remote ls / rm <alias>           manage saved remotes\n` +
-      `  ay expose <port>                    share localhost:<port> at https://<id>.agent-yes.com (private link)\n` +
-      `  ay share mcp login                  sign this machine in for remote MCP (agent-yes.com/mcp)\n` +
-      `  ay serve --mcp                      relay this machine's agents to cloud MCP clients\n` +
-      `  ay callback --expires 7d           mint an embeddable message-me widget for one agent\n` +
-      `  ay ls   <token>@<host>:<port>       connect inline (no alias needed)\n` +
-      `  ay send <token>@<host>:<port>:<kw> <msg>\n` +
-      `\n` +
-      `Drive a harness (bare 'ay' shows this help):\n` +
-      `  ay [agent-yes options] <claude|codex|...> [harness options] -- [prompt]\n` +
-      `  ay claude -- "fix the bug in auth.ts"\n` +
-      `  ay --stream claude "task"           use the Claude stream JSON protocol\n` +
-      `  producer | ay codex explain these   piped text reaches the agent with the prompt; lines that\n` +
-      `                                        arrive later stream in as messages; you can still type\n` +
-      `                                        (AGENT_YES_STDIN=raw keeps the old raw bytes, =off ignores the pipe)\n` +
-      `  ay --detach claude -- "…"           start it in the background and return at once\n` +
-      `                                        (e.g. over ssh); prints its pid + how to drive it\n` +
-      `  Legacy cy / <harness>-yes aliases are deprecated; use ay <harness>.\n` +
-      `  ay claude --help                    full agent-runner options\n` +
-      `\n` +
-      `Labs (examples at https://github.com/snomiao/agent-yes/tree/main/lab):\n` +
-      `  local-role-play/   designer + builder on one machine\n` +
-      `  http-remote/       ay serve remote access demo\n` +
-      `  p2p-pairing/       libp2p P2P  (needs: cargo build --features swarm)\n`,
-  );
+  process.stdout.write(agentSection + helpText(managerCommands));
   return 0;
 }
 

@@ -60,7 +60,7 @@ it("compares timestamped sessions without hiding missing archives or extra sessi
   expect(compareRuns(layout, a, b).map((d) => d.item)).toContain("4 work files");
 });
 
-it("does not take the build number of a CI version for a pid", () => {
+it("does not take the build number of a CI version or a limit for a pid", () => {
   const layout = { T: "/tmp/fixture" } as Parameters<typeof compareRuns>[0];
   const run = (name: string, started: number) =>
     ({
@@ -72,7 +72,12 @@ it("does not take the build number of a CI version for a pid", () => {
       },
       r: {
         started,
-        probe: null,
+        probe: {
+          ppid: started,
+          ancestors: [],
+          env: {},
+          limits: { RLIMIT_NPROC: [1111, 1666] },
+        },
         code: 0,
         stdout: `agent-yes v1.2.3-ci.1111\npid ${started}`,
         stderr: "",
@@ -81,6 +86,7 @@ it("does not take the build number of a CI version for a pid", () => {
         updateCache: null,
         updateCacheBefore: null,
         pids: [],
+        timedOut: false,
       },
     }) as Parameters<typeof compareRuns>[1];
   expect(compareRuns(layout, run("a", 1111), run("b", 2222))).toEqual([]);

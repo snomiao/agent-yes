@@ -439,6 +439,8 @@ function tagger(layout: Layout, leg: Leg, r: RunResult) {
     return out;
   };
   const value = (v: unknown, key = ""): unknown => {
+    // Numbers that can equal a pid: a Mac allows a user 2,088 processes.
+    if (key === "limits") return v;
     // A random id per session (pids.jsonl agent_id).
     if (typeof v === "string") return key === "agent_id" ? "<ID>" : text(v);
     if (typeof v === "number") {
@@ -636,7 +638,9 @@ export async function entryCheck(log: (s: string) => void): Promise<string[]> {
     // Exclude native Rust subcommands: the native front door handles them
     // in-process, whereas the JS entry (dist/agent-yes.js) runs subcommands
     // in TypeScript rather than spawning the Rust runner.
-    const natives = lines.filter((c) => c.outcome === "native" && !isNativeSubcommand(c.args));
+    const natives = lines.filter(
+      (c) => c.outcome === "native" && !isNativeSubcommand(c.runnerArgs!),
+    );
     const chosen = new Map<string, FixtureLine>();
     for (const c of sample(natives, 300)) chosen.set(c.id, c);
     for (const c of natives.filter((c) => c.id.startsWith("E-"))) chosen.set(c.id, c);
@@ -1304,8 +1308,8 @@ function matrixRows(): MatrixRow[] {
       prepare: ({ work }) => write(path.join(work, ".env"), "PNPM_HOME=x\n"),
       noStdout: true,
     },
-    { state: "ay --help", code: "help", args: ["--help"] },
-    { state: "ay", code: "bare", args: [] },
+    // An agent reads about itself first, and only the JavaScript has that.
+    { state: "ay in an agent", code: "subcommand", args: [], env: { AGENT_YES_PID: "1" } },
     { state: "ay spawn", code: "subcommand", args: ["spawn"] },
     { state: "ay claude -- --rust", code: "token-anywhere", args: ["claude", "--", "--rust"] },
     { state: "ay --cwd /x claude", code: "cwd-flag", args: ["--cwd", "/x", "claude"] },

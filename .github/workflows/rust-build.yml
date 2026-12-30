@@ -598,9 +598,9 @@ jobs:
         [native] ay --version => rust (release) !> ts; agents run in
         [native] ay -v => agent-yes v
         agent-yes --version => ts; agents run in rust (release) !> downloaded on first run
-        [handback] ay --help => ay setup
-        [handback] ay => ay - agent-yes CLI
-        [handback] ay help => ay - agent-yes CLI
+        [native] ay --help => ay setup
+        [native] ay => ay - agent-yes CLI
+        [native] ay help => ay - agent-yes CLI
         [handback] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
         [handback] [127] ay --verbose qwen => [rust] Using binary
         [handback] ay claude -h => Usage:
@@ -614,8 +614,8 @@ jobs:
       smoke-node-only: |
         ay --version
         [native:linux,darwin,win32-x64] ay -v => agent-yes v
-        [handback:linux,darwin,win32-x64] ay --help => ay setup
-        [handback:linux,darwin,win32-x64] ay help => ay - agent-yes CLI
+        [handback:linux,darwin,win32-x64] ay remote --help => ay remote add
+        [handback:linux,darwin,win32-x64] [1] ay nosuchcli => unknown subcommand or CLI
       # The front door's proof, on the four systems on which the binary starts
       # an agent itself, with the binaries that are packed: the native leg
       # against the JavaScript leg, the hand-back matrix and the relink leg of
