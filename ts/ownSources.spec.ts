@@ -70,6 +70,7 @@ const PROGRAMS: Record<string, Record<string, string>> = {
   },
   "ts/usageCli.ts": { "(cmd, args, { cwd,": SELF },
   "ts/versionChecker.ts": { "(installCmd, {": INSTALL, "AGENT_YES_UPDATED: version": SELF },
+  "ts/wake.ts": { "spawn(command[0]!": SELF },
 
   "rs/src/cli.rs": { "&self.target": SELF },
   "rs/src/cli_control.rs": { "&exe": "the Rust runner of an agent" },

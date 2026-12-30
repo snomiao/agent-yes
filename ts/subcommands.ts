@@ -66,7 +66,7 @@ import { buildAgentForest, flattenForest } from "./agentTree.ts";
 import { mayHoldTaskBlock, parseTaskCounts, type TaskCounts } from "./todoParse.ts";
 import { lastInputAt, touchInputActivity } from "./stdinActivity.ts";
 import { agentYesHome } from "./agentYesHome.ts";
-import { agentYesCommand, ayScriptOnPath } from "./ayScript.ts";
+import { agentYesCommand, ayScriptOnPath, selfCommand } from "./ayScript.ts";
 import { PidStore } from "./pidStore.ts";
 import {
   type MailParty,
@@ -833,6 +833,7 @@ const MANAGER_SUBCOMMANDS = new Set([
   "share",
   "connect",
   "kill",
+  "wake",
 ]);
 
 const IDLE_THRESHOLD_MS = 60 * 1000;
@@ -1296,6 +1297,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         return await (await import("./cmdKill.ts")).cmdKill(rest);
       case "note":
         return await cmdNote(rest);
+      case "wake":
+        return await cmdWakeEntry(rest);
       case "fleet": {
         const { runFleet } = await import("./fleet.ts");
         return await runFleet(rest, {
@@ -1608,6 +1611,9 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
   const killAliasNote = managerCommands
     ? ``
     : `                                        (\`ay kill\` only — \`cy kill …\` is a prompt)\n`;
+  const wakeAliasNote = managerCommands
+    ? ``
+    : `                                        (\`ay wake\` only — \`cy wake …\` is a prompt)\n`;
   // Only agents carry AGENT_YES_PID — a human shell never sets it — so this
   // section is skipped entirely (no async work at all) for interactive use.
   const self = process.env.AGENT_YES_PID ? await resolveSender() : null;
@@ -1640,6 +1646,8 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `                                        transcripts, incl. exited sessions);\n` +
       `                                        this cwd unless --all\n` +
       `  ay send <keyword> <msg>             send a message (keyword '.' = agent in this cwd)\n` +
+      `  ay wake <dir> <cli> <prompt>        send to the <cli> agents in <dir>, or start one there\n` +
+      wakeAliasNote +
       `  ay msgs [keyword] [--in|--out]      inter-agent message log (sent + received)\n` +
       `  ay reply <nonce> <msg|->            answer the <ay-msg-NONCE> you received (route from your inbox)\n` +
       `  ay ch mk|join|send|read|tail <topic>  local-first E2E channels: AI ↔ humans on a topic (ay ch help)\n` +
@@ -8308,6 +8316,8 @@ async function cmdSend(
     replyNonce?: string;
     /** Called when a --source batch gave up waiting for a draft (the stream must stop). */
     onDraftTimeout?: () => void;
+    /** The caller named this target exactly (`ay wake <dir> <cli>`), so it need not have read it. */
+    named?: boolean;
   } = {},
 ): Promise<number> {
   const y = yargs(rest)
@@ -8764,7 +8774,7 @@ async function cmdSend(
   const explicitForce = Boolean(argv.force) || process.env.AGENT_YES_FORCE_SEND === "1";
   const force = explicitForce || source !== undefined;
   const raw = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
-  const sender = await enforceSendGuards(record, force, self);
+  const sender = await enforceSendGuards(record, force || !!internal.named, self);
 
   // A message pinned to one exact session (a reply, or an exact local target) is
   // revalidated against the live registration before any early-return path acts.
@@ -9489,6 +9499,40 @@ interface DirectedMessage {
  * an ordinary `ay send` to the resolved target (same wrapping, queueing and exit
  * codes). Agent-only: the inbox is looked up under the calling agent's identity.
  */
+async function cmdWakeEntry(rest: string[]): Promise<number> {
+  const { cmdWake, startDetached } = await import("./wake.ts");
+  const known = await cliDefaults();
+  return cmdWake(rest, {
+    known,
+    isAgent: (cli) => isAgentSendTarget(cli, known),
+    live: () =>
+      listRecords(undefined, {
+        all: false,
+        active: true,
+        json: false,
+        latest: false,
+        cwdScope: null,
+      }),
+    self: async () => (await senderContext()).agent,
+    send: (record, prompt) =>
+      cmdSend([String(record.pid)], prompt, {
+        exactLocalTarget: { kind: "pid", value: record.pid, sentAt: Date.now() },
+        named: true,
+      }),
+    start: async (dir, args) => {
+      const { waitForRegistration } = await import("./forkNested.ts");
+      return startDetached([...selfCommand(), ...args], dir, (pid) =>
+        waitForRegistration(pid, 60_000, () => !isPidAlive(pid)),
+      );
+    },
+    readStdin: async () => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+      return Buffer.concat(chunks).toString("utf8").trimEnd();
+    },
+  });
+}
+
 async function cmdReply(rest: string[]): Promise<number> {
   const nonce = rest[0] === undefined ? undefined : normalizeReplyNonce(rest[0]);
   if (!nonce || nonce === "--help" || nonce === "-h") {

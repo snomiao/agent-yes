@@ -14,6 +14,7 @@ ay codex -- "review the change"
 ay qwen -- "run the tests"
 ay ls
 ay send <keyword> "continue with the next task"
+ay wake . claude "run the tests"   # send to claude here, or start it if it isn't running
 ```
 
 Install each harness you want to drive and configure its authentication as usual. Agent-yes uses that harness's own CLI and configuration.

@@ -97,6 +97,7 @@ pub const MANAGER_SUBCOMMANDS: &[&str] = &[
     "share",
     "connect",
     "kill",
+    "wake",
 ];
 
 /// Whether `name` is a management subcommand. `manager_commands` (true for the
