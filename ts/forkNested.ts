@@ -176,6 +176,16 @@ export function buildSpawnTutorial(cli: string, pid: number): string {
 }
 
 /**
+ * How long a start waits for its agent to register, while that lives. Under load, or
+ * where each new program is scanned first, it can take more than a few seconds, and an
+ * agent that is told that its helper never came up may start another one.
+ */
+export const REGISTRATION_LIMIT_MS = 30_000;
+
+/** After so long it says which agent that is: not everybody waits for the rest. */
+const SLOW_START_MS = 5_000;
+
+/**
  * Poll the global pid registry (`~/.agent-yes/pids.jsonl`) for `pid` to become
  * resolvable — the actual contract `ay tail`/`ay send` depend on (both resolve
  * through `readGlobalPids()`), not a proxy signal. The wrapper creates its
@@ -187,20 +197,26 @@ export function buildSpawnTutorial(cli: string, pid: number): string {
  * then immediately died, so it's no more "addressable" than never registering.
  * Resolves true once a live record for this pid appears, false on timeout or
  * if `aborted()` reports the child already died (so a startup failure fails
- * fast instead of waiting out the whole window).
+ * fast instead of waiting out the whole window). `say` gets one line when it
+ * takes long.
  */
 export async function waitForRegistration(
   pid: number,
-  timeoutMs = 5000,
+  timeoutMs = REGISTRATION_LIMIT_MS,
   aborted?: () => boolean,
+  say?: (line: string) => void,
 ): Promise<boolean> {
   const { readGlobalPids } = await import("./globalPidIndex.ts");
   const isRegistered = async () =>
     (await readGlobalPids()).some((r) => r.pid === pid && r.status !== "exited");
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  const start = Date.now();
+  while (Date.now() < start + timeoutMs) {
     if (aborted?.()) return false;
     if (await isRegistered()) return true;
+    if (say && Date.now() >= start + SLOW_START_MS) {
+      say(`Agent pid ${pid} is still starting. To look at it later: ay tail ${pid}`);
+      say = undefined;
+    }
     await new Promise((r) => setTimeout(r, 100));
   }
   return isRegistered();
