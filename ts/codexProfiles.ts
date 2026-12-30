@@ -123,7 +123,8 @@ async function inspect(
         login = { email, userId: result.userId };
         if (!limits) return { kind: "chatgpt", ...login, windows: undefined };
         send("account/rateLimits/read", {}, 3);
-      } else if (id === 3 && login && result?.rateLimits) {
+      } else if (id === 3) {
+        if (!login || !result?.rateLimits) break;
         return { kind: "chatgpt", ...login, windows: result.rateLimits as Snapshot };
       }
     }
