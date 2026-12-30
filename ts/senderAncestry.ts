@@ -67,7 +67,10 @@ export type SenderVia =
    * case it was built for. Unknown has to stay expressible AS unknown. */
   | "env-unverified"
   /** Nothing identified the caller; only its observable facts are recorded. */
-  | "observed";
+  | "observed"
+  /** Nothing identified the caller, and it has no terminal: nobody can be typing
+   * it (see senderTerminal.ts). A message, but not known to be the user's. */
+  | "unattended";
 
 /** One row of the process table: who its parent is, and how long it has run. */
 export interface ProcRow {

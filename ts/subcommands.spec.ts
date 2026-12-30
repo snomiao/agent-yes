@@ -17,6 +17,11 @@ vi.mock("os", async () => {
   };
 });
 
+// Whether a person's terminal is behind this process depends on where the suite
+// runs (CI has none). Here there is one, unless a test takes it away.
+const terminal = vi.hoisted(() => ({ present: true }));
+vi.mock("./senderTerminal.ts", () => ({ hasTerminal: () => terminal.present }));
+
 // The homedir mock covers the DEFAULT case completely: agentYesHome() falls back
 // to homedir() when $AGENT_YES_HOME is unset, so the fallback resolves into the
 // mock. It does NOT cover the case where the variable is set, because
@@ -6238,6 +6243,123 @@ describe("subcommands sender attribution: only real agents are senders", () => {
     process.env[envKey] = "777002";
     const { envelopeCostFor } = await loadModule();
     expect(await envelopeCostFor("hello", false)).toBeGreaterThan(0);
+  });
+});
+
+// Nobody types what a script sends, or `ssh box 'ay send …'`. Its text used to
+// arrive plain, so the receiving agent took it for its own user's words.
+describe("subcommands sender attribution: a send that nobody types", () => {
+  const NAME = /shell [\w.-]+@[\w.-]+:[^"]*#\d+/.source;
+  const wrapped = (body: string, attribution = "UNVERIFIED-SENDER") =>
+    new RegExp(
+      `^<ay-msg-([0-9a-f]{8}) from="${NAME}" t="[^"]+" reply='' attribution="${attribution}">${body}</ay-msg-\\1>$`,
+    );
+
+  beforeEach(() => {
+    terminal.present = false;
+    vi.stubEnv("AGENT_YES_PID", undefined);
+    vi.stubEnv("SSH_CONNECTION", undefined);
+  });
+  afterEach(() => {
+    terminal.present = true;
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  /** What the target reads after `ay send <pid> …args`, without paste marks and
+   * Enter; null where there is no mkfifo. */
+  async function delivered(args: string[], cli = "claude"): Promise<string | null> {
+    const fifo = await liveFifo(process.pid);
+    if (!fifo) return null;
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    await appendGlobalPid({
+      pid: process.pid,
+      cli,
+      prompt: null,
+      cwd: testHome, // its mailbox, too
+      log_file: null,
+      fifo_file: fifo,
+      status: "active",
+      exit_code: null,
+      exit_reason: null,
+      started_at: Date.now(),
+    });
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const target = String(process.pid);
+    await runSubcommand(["bun", "cli.js", "send", target, ...args, "--force", "--no-wait"]);
+    vi.restoreAllMocks();
+    const { readSync } = await import("fs");
+    const buf = Buffer.alloc(8192);
+    const text = buf.subarray(0, readSync(heldFifoFds.at(-1)!, buf)).toString();
+    return text.replace(PASTE_START, "").replace(PASTE_END, "").replace(/\r$/, "");
+  }
+
+  it("is wrapped, with no reply route, and marked as unverified", async () => {
+    const text = await delivered(["hello"]);
+    if (text === null) return;
+    expect(text).toMatch(wrapped("hello"));
+    const { envelopeCostFor } = await loadModule();
+    expect(await envelopeCostFor("hello", false)).toBe(text.length - "hello".length);
+    const { readMailbox } = await import("./messageLog.ts");
+    const [row] = await readMailbox(testHome, "inbox");
+    expect(row).toMatchObject({
+      from: null,
+      from_via: "unattended",
+      origin: "shell",
+      wrapped: true,
+      body: "hello",
+    });
+  });
+
+  it("says when it came over ssh, without the address", async () => {
+    vi.stubEnv("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22");
+    const text = await delivered(["hello"]);
+    if (text === null) return;
+    expect(text).toMatch(wrapped("hello", "UNVERIFIED-SENDER via ssh"));
+    expect(text).not.toContain("192.0.2");
+  });
+
+  it("stays plain when a person has a terminal", async () => {
+    terminal.present = true;
+    expect(["hello", null]).toContain(await delivered(["hello"]));
+  });
+
+  it.each([
+    ["a slash command", ["/compact"], "/compact"],
+    ["--raw", ["hello", "--raw"], "hello"],
+    ["a reminder the user scheduled", ["hello", "--user-text"], "hello"],
+  ])("stays plain for %s", async (_what, args, expected) => {
+    expect([expected, null]).toContain(await delivered(args));
+  });
+
+  it("types only the text itself into a shell", async () => {
+    expect(["make test", null]).toContain(await delivered(["make test", "--raw-keys"], "bash"));
+  });
+
+  it("leaves the envelope of a real agent as it was", async () => {
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    await appendGlobalPid({
+      pid: 777003,
+      cli: "claude",
+      prompt: null,
+      cwd: "/repo/alpha",
+      log_file: null,
+      fifo_file: null,
+      status: "active",
+      exit_code: null,
+      exit_reason: null,
+      started_at: Date.now(),
+      wrapper_pid: process.ppid,
+      agent_id: "ab12cd34ef56",
+    });
+    vi.stubEnv("AGENT_YES_PID", String(process.ppid));
+    const text = await delivered(["hello"]);
+    if (text === null) return;
+    expect(text).toMatch(/^<ay-msg-[0-9a-f]{8} from="claude [^"]*#777003" /);
+    expect(text).toContain(`reply='ay send ab12cd34ef56 "..."'>hello<`);
+    expect(text).not.toContain("attribution");
   });
 });
 

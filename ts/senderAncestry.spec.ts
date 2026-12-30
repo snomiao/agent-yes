@@ -222,4 +222,8 @@ describe("envelopeAttribution", () => {
     expect(envelopeAttribution("env")).toBe("");
     expect(envelopeAttribution("observed")).toBe("");
   });
+
+  it("marks text that nobody typed", () => {
+    expect(envelopeAttribution("unattended")).toContain("UNVERIFIED-SENDER");
+  });
 });

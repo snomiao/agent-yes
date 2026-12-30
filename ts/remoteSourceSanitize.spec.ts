@@ -2,6 +2,9 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+// The text of a person at a terminal: CI has none, so say that there is one.
+vi.mock("./senderTerminal.ts", () => ({ hasTerminal: () => true }));
+
 let home: string;
 let posts: Record<string, unknown>[];
 

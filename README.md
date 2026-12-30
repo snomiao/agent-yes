@@ -219,6 +219,12 @@ the body. Single-line messages can appear as
 It also works for sends from a shell, where `reply` is empty because there is no
 agent reply target. It cannot be combined with `--raw`.
 
+Text you type at a terminal reaches the agent plain, as your own words. A command
+that no agent sent and that has no terminal either, such as `ssh box 'ay send …'`
+or a script, is wrapped with an empty `reply` and
+`attribution="UNVERIFIED-SENDER"`, so that the agent does not take it for yours.
+Say who is sending with `--remark`, or pass `--raw` to deliver the text as it is.
+
 For example, a separately installed thread-watching tool can be composed through
 the shell (illustrative syntax; use that tool's own documentation):
 
