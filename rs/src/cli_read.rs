@@ -1490,7 +1490,36 @@ fn base_state(rec: &EnrichedRecord) -> Native<&'static str> {
         return Ok(if idle { "idle" } else { "active" });
     }
     let mtime = rec.log_file().and_then(file_mtime_ms);
-    Ok(state_by_mtime(mtime))
+    Ok(quiet_state(rec, mtime))
+}
+
+/// `TURN_SETTLE_MS` (ts/turnState.ts).
+const TURN_SETTLE_MS: f64 = 1500.0;
+
+/// `quietState`: the wrapper saw the turn end (`activity/<pid>.turn`, see
+/// ts/turnState.ts), or else the log has been quiet for a minute. The marker
+/// only ever makes `idle` come sooner.
+fn quiet_state(rec: &EnrichedRecord, mtime: Option<f64>) -> &'static str {
+    if turn_says_idle(rec, mtime) {
+        "idle"
+    } else {
+        state_by_mtime(mtime)
+    }
+}
+
+/// `readTurnState` + `turnSaysIdle`.
+fn turn_says_idle(rec: &EnrichedRecord, mtime: Option<f64>) -> bool {
+    let Some((agent_id, turn)) = crate::fifo::read_turn_state(rec.record.pid) else {
+        return false;
+    };
+    let ours = match (agent_id.as_deref(), rec.record.agent_id.as_deref()) {
+        (Some(theirs), Some(mine)) if !theirs.is_empty() && !mine.is_empty() => theirs == mine,
+        _ => turn.since_ms as f64 >= rec.record.started_at as f64,
+    };
+    let now = now_ms() as f64;
+    ours && turn.idle
+        && now - turn.since_ms as f64 >= TURN_SETTLE_MS
+        && mtime.is_none_or(|at| now - at >= TURN_SETTLE_MS)
 }
 
 fn state_by_mtime(mtime: Option<f64>) -> &'static str {
@@ -1577,7 +1606,7 @@ fn derive_live_state(rec: &EnrichedRecord, unreachable: &HashSet<u32>) -> Native
         return Ok(live);
     }
     let mtime = rec.log_file().and_then(file_mtime_ms);
-    live.state = state_by_mtime(mtime);
+    live.state = quiet_state(rec, mtime);
     live.screen = read_screen(rec)?;
     let screen = live.screen.as_deref();
     if cut_off {
@@ -2731,7 +2760,7 @@ fn status_snapshot(rec: &EnrichedRecord) -> Native<JsObj> {
             mtime = file_mtime_ms(&stream_events(rec));
         } else {
             mtime = rec.log_file().and_then(file_mtime_ms);
-            state = state_by_mtime(mtime);
+            state = quiet_state(rec, mtime);
             let screen = read_screen(rec)?;
             let screen = screen.as_deref();
             if let Some(units) = screen.and_then(screen::activity) {
@@ -3418,6 +3447,56 @@ mod tests {
             Some(v) => std::env::set_var("AGENT_YES_HOME", v),
             None => std::env::remove_var("AGENT_YES_HOME"),
         }
+    }
+
+    #[test]
+    fn quiet_state_reads_the_wrappers_turn_marker() {
+        with_temp_home(|_| {
+            use crate::fifo::{write_turn_state, TurnState};
+            let mut rec = sample_record(4646, "claude", "/repo/alpha", None, Some("a1"), "active");
+            rec.record.started_at = 0;
+            let now = now_ms() as u64;
+            let quiet = Some(now as f64 - 3_000.0);
+            let idle = |since_ms| TurnState {
+                idle: true,
+                since_ms,
+                last_idle: None,
+            };
+            assert_eq!(
+                quiet_state(&rec, quiet),
+                "active",
+                "no marker: a minute of quiet"
+            );
+            write_turn_state(4646, Some("a1"), &idle(now - 3_000));
+            assert_eq!(quiet_state(&rec, quiet), "idle", "the turn is over");
+            assert_eq!(
+                quiet_state(&rec, Some(now as f64 - 100.0)),
+                "active",
+                "the log is not quiet yet"
+            );
+            write_turn_state(4646, Some("a1"), &idle(now - 100));
+            assert_eq!(
+                quiet_state(&rec, quiet),
+                "active",
+                "the end has not settled"
+            );
+            write_turn_state(4646, Some("b2"), &idle(now - 3_000));
+            assert_eq!(quiet_state(&rec, quiet), "active", "another agent's marker");
+            rec.record.started_at = now as i64;
+            write_turn_state(4646, None, &idle(now - 3_000));
+            assert_eq!(quiet_state(&rec, quiet), "active", "older than the record");
+            let working = TurnState {
+                idle: false,
+                since_ms: now - 600_000,
+                last_idle: None,
+            };
+            write_turn_state(4646, Some("a1"), &working);
+            assert_eq!(
+                quiet_state(&rec, Some(now as f64 - 120_000.0)),
+                "idle",
+                "a marker never holds a quiet agent active"
+            );
+        });
     }
 
     #[test]

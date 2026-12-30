@@ -465,6 +465,11 @@ pub struct AgentContext {
     rows: u16,
     agent_id: Option<String>,
     started_at_ms: i64,
+    /// What `activity/<pid>.turn` says now: `Some(idle since)` or `None` for a
+    /// running turn; outer `None` until the first write. See `publish_turn`.
+    turn_published: Option<Option<Instant>>,
+    /// The latest finished idle stretch, unix-ms `(start, end)`.
+    turn_last_idle: Option<(u64, u64)>,
     prompt: Option<String>,
     spawner_id: Option<String>,
     spawner_pid: Option<u32>,
@@ -582,7 +587,10 @@ impl AgentContext {
         render_plain: bool,
         initial_input: Option<String>,
     ) -> Self {
-        let idle_hooks = IdleHooks::new(&cli);
+        let mut idle_hooks = IdleHooks::new(&cli);
+        if crate::idle_hooks::tracks_turns(&cli) && !cfg!(test) {
+            idle_hooks.track_turns();
+        }
         Self {
             cli,
             cli_config,
@@ -666,6 +674,8 @@ impl AgentContext {
             rows: term_rows,
             agent_id: None,
             started_at_ms: chrono::Utc::now().timestamp_millis(),
+            turn_published: None,
+            turn_last_idle: None,
             prompt: None,
             spawner_id: None,
             spawner_pid: None,
@@ -1516,6 +1526,7 @@ impl AgentContext {
                             t.saturating_sub(idle) >= crate::idle_hooks::EXIT_MARGIN_MS
                         });
                     self.idle_hooks_tick(&msg_ctx, compaction, now).await?;
+                    self.publish_turn();
 
                     // Force ready after timeout
                     if !force_ready_sent && self.start_time.elapsed().as_millis() > FORCE_READY_TIMEOUT_MS as u128 {
@@ -2067,6 +2078,7 @@ impl AgentContext {
         // below still answers it, but logging it bumps the log mtime that serve
         // and `ay ls` read as "last active". See vterm::is_query_only.
         if !crate::vterm::is_query_only(output.as_bytes()) {
+            self.idle_hooks.on_output();
             if let Some(end_offset) = self.log_writer.write(output) {
                 crate::live_output::publish(std::process::id(), end_offset, output.as_bytes());
             }
@@ -2847,6 +2859,41 @@ impl AgentContext {
         let work = self.idle_hooks.delivering_work();
         info!("on-idle: typing {:?}", self.idle_hooks.delivery_name());
         self.idle_hooks_write(msg_ctx, &bytes, work)
+    }
+
+    /// Write `activity/<pid>.turn` when the turn starts or ends, for `ay status`
+    /// (`--wait-idle` above all). Change-gated: steady state writes nothing.
+    ///
+    /// Right after start-up the CLI's first prompt is not the end of a turn: a
+    /// prompt given on its command line has not shown its busy marker yet. So
+    /// until a turn was seen, or for as long as a submission may take to show
+    /// one, this says "working" and readers fall back to the log's quiet time.
+    fn publish_turn(&mut self) {
+        if !crate::idle_hooks::tracks_turns(&self.cli) || cfg!(test) {
+            return;
+        }
+        let now = Instant::now();
+        let idle = self.idle_hooks.idle_since().filter(|_| {
+            self.idle_hooks.seen_work()
+                || self.start_time.elapsed() >= crate::idle_hooks::ASSUME_WORKING
+        });
+        if self.turn_published == Some(idle) {
+            return;
+        }
+        let unix_now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let unix = |at: Instant| {
+            unix_now.saturating_sub(now.saturating_duration_since(at).as_millis() as u64)
+        };
+        if let (Some(Some(start)), None) = (self.turn_published, idle) {
+            self.turn_last_idle = Some((unix(start), unix_now));
+        }
+        let state = crate::fifo::TurnState {
+            idle: idle.is_some(),
+            since_ms: idle.map_or(unix_now, unix),
+            last_idle: self.turn_last_idle,
+        };
+        crate::fifo::write_turn_state(self.pid, self.agent_id.as_deref(), &state);
+        self.turn_published = Some(idle);
     }
 
     /// `work`: this starts a turn, so it is activity like any other input.

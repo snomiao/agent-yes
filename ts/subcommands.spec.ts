@@ -4175,6 +4175,172 @@ describe("subcommands.cmdStatus", () => {
     ]);
     expect(code).toBe(2);
   });
+
+  // The wrapper publishes the end of a turn in activity/<pid>.turn (see
+  // ts/turnState.ts). Before it, idle meant "log quiet for 60s", so --wait-idle
+  // returned a minute after the agent was done.
+  describe("with the wrapper's turn marker", () => {
+    const AGENT = "aaaabbbbcccc";
+
+    async function agentQuietFor(ms: number): Promise<void> {
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const logFile = path.join(testHome, "turn.raw.log");
+      await writeFile(logFile, "screen\n");
+      const at = (Date.now() - ms) / 1000;
+      await utimes(logFile, at, at);
+      await appendGlobalPid({
+        pid: process.pid,
+        agent_id: AGENT,
+        cli: "claude",
+        prompt: "turn-marker",
+        cwd: process.cwd(),
+        log_file: logFile,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now() - 30_000,
+      });
+    }
+
+    async function writeTurn(turn: Record<string, unknown>): Promise<void> {
+      const file = path.join(process.env.AGENT_YES_HOME!, "activity", `${process.pid}.turn`);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(
+        file,
+        JSON.stringify({ agent_id: AGENT, idle_start: null, idle_end: null, ...turn }),
+      );
+    }
+
+    async function waitIdle(
+      ...extra: string[]
+    ): Promise<{ code: number | null; snap: any; ms: number }> {
+      const mod = await loadModule();
+      const stdout: string[] = [];
+      (process.stdout as any).write = (s: any) => {
+        stdout.push(String(s));
+        return true;
+      };
+      (process.stderr as any).write = () => true;
+      const t0 = Date.now();
+      const code = await mod.runSubcommand([
+        "bun",
+        "cli.js",
+        "status",
+        String(process.pid),
+        "--wait-idle",
+        "--interval=0.5",
+        ...extra,
+      ]);
+      const last = stdout.join("").trim().split("\n").pop()!;
+      return { code, snap: JSON.parse(last), ms: Date.now() - t0 };
+    }
+
+    it("returns as soon as the turn has ended, not a minute later", async () => {
+      await agentQuietFor(3_000);
+      await writeTurn({ state: "idle", since: Date.now() - 3_000 });
+      const { code, snap, ms } = await waitIdle("--timeout=5s");
+      expect(code).toBe(0);
+      expect(snap.state).toBe("idle");
+      expect(ms).toBeLessThan(2_000);
+    });
+
+    it("flips from active to idle on the poll after the turn ends", async () => {
+      await agentQuietFor(3_000);
+      await writeTurn({ state: "working", since: Date.now() - 20_000 });
+      const ended = setTimeout(() => {
+        void writeTurn({ state: "idle", since: Date.now() - 2_000 });
+      }, 700);
+      try {
+        const { code, snap, ms } = await waitIdle("--timeout=5s");
+        expect(code).toBe(0);
+        expect(snap.state).toBe("idle");
+        expect(ms).toBeGreaterThanOrEqual(700);
+        expect(ms).toBeLessThan(3_000);
+      } finally {
+        clearTimeout(ended);
+      }
+    });
+
+    it("does not return while the wrapper says the turn still runs", async () => {
+      // A quiet tool call: no output for a while, busy marker still on screen.
+      await agentQuietFor(10_000);
+      await writeTurn({ state: "working", since: Date.now() - 20_000 });
+      const { code, snap } = await waitIdle("--timeout=1200ms");
+      expect(code).toBe(2);
+      expect(snap.state).toBe("active");
+    });
+
+    it("waits for the turn's end to settle, and for the log to go quiet", async () => {
+      await agentQuietFor(3_000);
+      await writeTurn({ state: "idle", since: Date.now() - 200 });
+      expect((await waitIdle("--timeout=600ms")).code).toBe(2);
+      await agentQuietFor(100);
+      await writeTurn({ state: "idle", since: Date.now() - 10_000 });
+      expect((await waitIdle("--timeout=600ms")).code).toBe(2);
+    });
+
+    it("ignores a marker another agent left on a recycled pid", async () => {
+      await agentQuietFor(3_000);
+      await writeTurn({ state: "idle", since: Date.now() - 3_000, agent_id: "ddddeeeeffff" });
+      expect((await waitIdle("--timeout=600ms")).code).toBe(2);
+      // Without an id, a marker older than the record is not this agent's.
+      await writeTurn({ state: "idle", since: Date.now() - 60_000, agent_id: null });
+      expect((await waitIdle("--timeout=600ms")).code).toBe(2);
+    });
+
+    it("still falls back to a minute of quiet when the marker says working", async () => {
+      await agentQuietFor(5 * 60_000);
+      await writeTurn({ state: "working", since: Date.now() - 10 * 60_000 });
+      const { code, snap } = await waitIdle("--timeout=2s");
+      expect(code).toBe(0);
+      expect(snap.state).toBe("idle");
+    });
+
+    it("catches an idle stretch that ended between two polls", async () => {
+      await agentQuietFor(3_000);
+      await writeTurn({ state: "working", since: Date.now() - 20_000 });
+      // Done, then an on-idle message started the next turn before the next look.
+      const blip = setTimeout(() => {
+        const start = Date.now();
+        void writeTurn({
+          state: "working",
+          since: start + 1_600,
+          idle_start: start,
+          idle_end: start + 1_600,
+        });
+      }, 300);
+      try {
+        const { code, snap } = await waitIdle("--timeout=5s");
+        expect(code).toBe(0);
+        expect(snap.state).toBe("active");
+      } finally {
+        clearTimeout(blip);
+      }
+    });
+
+    it("does not count an idle stretch from before the wait", async () => {
+      await agentQuietFor(3_000);
+      const before = Date.now() - 10_000;
+      await writeTurn({
+        state: "working",
+        since: before + 5_000,
+        idle_start: before,
+        idle_end: before + 5_000,
+      });
+      expect((await waitIdle("--timeout=800ms")).code).toBe(2);
+    });
+
+    it("ay ls reads the same marker", async () => {
+      const mod = await loadModule();
+      await agentQuietFor(3_000);
+      await writeTurn({ state: "idle", since: Date.now() - 3_000 });
+      const { readGlobalPids } = await import("./globalPidIndex.ts");
+      const rec = (await readGlobalPids()).find((r) => r.pid === process.pid)!;
+      expect(await mod.deriveLiveStatus(rec)).toBe("idle");
+      await writeTurn({ state: "working", since: Date.now() - 3_000 });
+      expect(await mod.deriveLiveStatus(rec)).toBe("active");
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

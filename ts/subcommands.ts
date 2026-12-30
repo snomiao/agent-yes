@@ -65,6 +65,7 @@ import { hostedRoomMember, roomAliasPlaceholder } from "./roomReplyAlias.ts";
 import { buildAgentForest, flattenForest } from "./agentTree.ts";
 import { mayHoldTaskBlock, parseTaskCounts, type TaskCounts } from "./todoParse.ts";
 import { lastInputAt, touchInputActivity } from "./stdinActivity.ts";
+import { idleStretchSince, readTurnState, turnSaysIdle } from "./turnState.ts";
 import { agentYesHome } from "./agentYesHome.ts";
 import { agentYesCommand, ayScriptOnPath, selfCommand } from "./ayScript.ts";
 import { PidStore } from "./pidStore.ts";
@@ -3884,10 +3885,25 @@ export async function deriveLiveStatus(r: GlobalPidRecord): Promise<"active" | "
   if (r.mode === "stream")
     return (await readStreamSnapshot(r)).state === "idle" ? "idle" : "active";
   if (!r.log_file) return "active";
-  const mtime = await stat(r.log_file)
-    .then((s) => s.mtimeMs)
-    .catch(() => null);
-  return mtime !== null && Date.now() - mtime > IDLE_THRESHOLD_MS ? "idle" : "active";
+  const [mtime, turn] = await Promise.all([
+    stat(r.log_file)
+      .then((s) => s.mtimeMs)
+      .catch(() => null),
+    readTurnState(r),
+  ]);
+  return quietState(mtime, turn);
+}
+
+/**
+ * `idle` for a terminal agent: the wrapper saw its turn end (see turnState.ts),
+ * or, failing that, the log has been quiet longer than IDLE_THRESHOLD_MS.
+ */
+function quietState(
+  logMtimeMs: number | null,
+  turn: Awaited<ReturnType<typeof readTurnState>>,
+): "active" | "idle" {
+  if (turnSaysIdle(turn, logMtimeMs)) return "idle";
+  return logMtimeMs !== null && Date.now() - logMtimeMs > IDLE_THRESHOLD_MS ? "idle" : "active";
 }
 
 /**
@@ -11952,10 +11968,14 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
       .then((info) => info.mtimeMs)
       .catch(() => null);
   } else if (record.log_file) {
-    logMtimeMs = await stat(record.log_file)
-      .then((s) => s.mtimeMs)
-      .catch(() => null);
-    state = logMtimeMs !== null && Date.now() - logMtimeMs > IDLE_THRESHOLD_MS ? "idle" : "active";
+    const [mtime, turn] = await Promise.all([
+      stat(record.log_file)
+        .then((s) => s.mtimeMs)
+        .catch(() => null),
+      readTurnState(record),
+    ]);
+    logMtimeMs = mtime;
+    state = quietState(logMtimeMs, turn);
   } else {
     state = "active";
   }
@@ -12016,6 +12036,12 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
     exit_reason: record.exit_reason,
     log_file: record.log_file ?? null,
   };
+}
+
+/** The wrapper saw a whole idle stretch begin at or after `sinceMs` (turnState.ts). */
+async function endedSince(record: GlobalPidRecord, sinceMs: number): Promise<boolean> {
+  if (record.mode === "stream" || !record.log_file) return false;
+  return idleStretchSince(await readTurnState(record), sinceMs);
 }
 
 async function cmdStatus(rest: string[]): Promise<number> {
@@ -12101,6 +12127,12 @@ async function cmdStatus(rest: string[]): Promise<number> {
     const startedAt = Date.now();
     for (;;) {
       const snap = await snapshotStatus(record);
+      // Finished and already busy again (an `ay on-idle` message, another
+      // sender) between two looks: the turn we were waiting on did end.
+      if (snap.state === "active" && (await endedSince(record, startedAt))) {
+        emit(snap);
+        return 0;
+      }
       // `stuck` is a wedged agent — also the operator's court, so wake on it too
       // (it would otherwise have read as `idle`, which this loop already wakes on).
       if (
@@ -12127,6 +12159,11 @@ async function cmdStatus(rest: string[]): Promise<number> {
     const startedAt = Date.now();
     for (;;) {
       const snap = await snapshotStatus(record);
+      // See --wait: an idle stretch shorter than the poll interval still counts.
+      if (snap.state === "active" && (await endedSince(record, startedAt))) {
+        emit(snap);
+        return 0;
+      }
       // A wedged agent reads as `stuck` rather than `idle`; still treat it as
       // "quiet, your turn" so `--wait-idle` doesn't hang on a stalled stream.
       // Same for `unreachable`, which is terminal — see the --wait loop above.
