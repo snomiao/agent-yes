@@ -190,6 +190,7 @@ export async function defaultReadSys(name: string): Promise<string | null> {
 }
 
 export async function defaultReadPsTable(): Promise<string | null> {
+  if (process.platform === "win32") return null; // It has no ps.
   try {
     const { stdout } = await execFileAsync("ps", ["-eo", "pid=,ppid=,rss=,time=,state=,comm="], {
       env: ownEnv(),

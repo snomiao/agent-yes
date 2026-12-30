@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { ownCwd, ownEnv } from "./ownEnv.ts";
+import { windowsPowerShell } from "./windowsPrograms.ts";
 
 // Ends the daemon of a Windows `ayrs serve install`. `schtasks /end` stops only
 // the program the task started: without ay-spawn-hidden.exe that is cmd.exe,
@@ -78,13 +79,6 @@ export async function endLegacyAyrsDaemon(home: string, run: RunExit = runExit):
   }
   if (!Number.isSafeInteger(pid) || (pid as number) <= 0) return true;
   if (typeof errLog !== "string" && !launcherErrLogs(home).some(isHeld)) return true;
-  const powershell = path.join(
-    process.env.SystemRoot || "C:\\Windows",
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe",
-  );
-  const script = endDaemonScript(pid as number, receipt);
-  return (await run(powershell, ["-NoProfile", "-NonInteractive", "-Command", script])) === 0;
+  const { file, args } = windowsPowerShell(endDaemonScript(pid as number, receipt));
+  return (await run(file, args)) === 0;
 }

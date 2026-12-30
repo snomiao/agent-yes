@@ -228,6 +228,7 @@ import { gitLook, inBoxClone } from "./gitLook.ts";
 import { outside, RUN_ENV } from "./box/outside.ts";
 import { ownEnv, selfEnv, selfEnvOf } from "./ownEnv.ts";
 import { type GitInfo, parseGitStatus } from "./repoGitStatus.ts";
+import { programInPath } from "./windowsPrograms.ts";
 
 // ---------------------------------------------------------------------------
 // notes store  (~/.agent-yes/notes.jsonl)
@@ -453,12 +454,16 @@ function gitCommonDir(dir: string): string | null {
   let out: string | null = null;
   try {
     out =
-      execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
-        env: ownEnv(),
-        encoding: "utf8",
-        timeout: 5000,
-        stdio: ["ignore", "pipe", "ignore"],
-      })
+      execFileSync(
+        programInPath("git"),
+        ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        {
+          env: ownEnv(),
+          encoding: "utf8",
+          timeout: 5000,
+          stdio: ["ignore", "pipe", "ignore"],
+        },
+      )
         .trim()
         .replace(/\/+$/, "") || null;
   } catch {

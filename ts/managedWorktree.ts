@@ -7,6 +7,7 @@ import { inBoxClone, NOT_IN_A_CLONE } from "./gitLook.ts";
 import { getGlobalPidIndexPath } from "./globalPidIndex.ts";
 import { resolveWorkDir } from "./workDir.ts";
 import { ownEnv } from "./ownEnv.ts";
+import { programInPath } from "./windowsPrograms.ts";
 
 const exec = promisify(execFile);
 
@@ -42,7 +43,7 @@ function gitEnv() {
 }
 
 async function git(cwd: string, args: string[]) {
-  const result = await exec("git", ["-C", cwd, ...args], {
+  const result = await exec(programInPath("git"), ["-C", cwd, ...args], {
     env: gitEnv(),
     encoding: "utf8",
     timeout: 30_000,

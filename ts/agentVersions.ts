@@ -13,6 +13,7 @@
 import { execFile } from "child_process";
 import { open, readlink } from "fs/promises";
 import { ownEnv } from "./ownEnv.ts";
+import { windowsPowerShell } from "./windowsPrograms.ts";
 
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const SEMVER = String.raw`v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)`;
@@ -34,10 +35,10 @@ export function cliVersionFromLog(cli: string, logHead: string): string | null {
   return re ? (re.exec(logHead.replace(ANSI, ""))?.[1] ?? null) : null;
 }
 
-function run(file: string, args: string[]): Promise<string> {
+function run(file: string, args: string[], env = ownEnv()): Promise<string> {
   return new Promise((resolve) => {
     try {
-      execFile(file, args, { timeout: 8000, windowsHide: true, env: ownEnv() }, (_err, stdout) =>
+      execFile(file, args, { timeout: 8000, windowsHide: true, env }, (_err, stdout) =>
         resolve(String(stdout ?? "")),
       );
     } catch {
@@ -52,11 +53,10 @@ async function exePaths(pids: number[]): Promise<Map<number, string>> {
   if (!pids.length) return out;
   if (process.platform === "win32") {
     const filter = pids.map((p) => `ProcessId=${p}`).join(" OR ");
-    const text = await run("powershell", [
-      "-NoProfile",
-      "-Command",
+    const { file, args, env } = windowsPowerShell(
       `Get-CimInstance Win32_Process -Filter '${filter}' | ForEach-Object { "$($_.ProcessId)|$($_.ExecutablePath)" }`,
-    ]);
+    );
+    const text = await run(file, args, env);
     for (const line of text.split(/\r?\n/)) {
       const [pid, ...rest] = line.split("|");
       if (pid && /^\d+$/.test(pid) && rest.length) out.set(Number(pid), rest.join("|"));

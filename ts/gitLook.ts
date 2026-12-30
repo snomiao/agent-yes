@@ -17,6 +17,7 @@ import path from "node:path";
 import { agentYesHome } from "./agentYesHome.ts";
 import { ownEnv } from "./ownEnv.ts";
 import type { GitInfo } from "./repoGitStatus.ts";
+import { programInPath } from "./windowsPrograms.ts";
 
 /** Why it is not run in a clone, for who asks about one. */
 export const NOT_IN_A_CLONE = "a clone of `ay box`: git is not run in it on the host";
@@ -32,7 +33,7 @@ export async function gitLook(args: string[], cwd: string, timeout = 2000): Prom
   }
   return await new Promise((resolve) => {
     execFile(
-      "git",
+      programInPath("git"),
       ["-c", "safe.bareRepository=explicit", ...args],
       {
         cwd,

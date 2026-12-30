@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { GlobalPidRecord } from "./globalPidIndex.ts";
+import { windowsPowerShell } from "./windowsPrograms.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -14,7 +15,7 @@ export interface WindowsProcess {
 export type ExecFileFn = (
   file: string,
   args: string[],
-  options: { windowsHide: boolean; timeout: number },
+  options: { windowsHide: boolean; timeout: number; env: NodeJS.ProcessEnv },
 ) => Promise<{ stdout: string }>;
 
 /**
@@ -30,20 +31,14 @@ export async function readWindowsAgentProcesses(
     .map((pid) => `ProcessId=${pid} OR ParentProcessId=${pid}`)
     .join(" OR ");
   if (!filter) return [];
+  const { file, args, env } = windowsPowerShell(
+    `Get-CimInstance Win32_Process -ErrorAction Stop -Filter '${filter}' | ` +
+      "Select-Object ProcessId,ParentProcessId,Name," +
+      "@{n='started';e={if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }}} | " +
+      "ConvertTo-Json -Compress",
+  );
   try {
-    const { stdout } = await execFileImpl(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `Get-CimInstance Win32_Process -ErrorAction Stop -Filter '${filter}' | ` +
-          "Select-Object ProcessId,ParentProcessId,Name," +
-          "@{n='started';e={if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }}} | " +
-          "ConvertTo-Json -Compress",
-      ],
-      { windowsHide: true, timeout: 3000 },
-    );
+    const { stdout } = await execFileImpl(file, args, { windowsHide: true, timeout: 3000, env });
     const trimmed = stdout.trim();
     if (!trimmed) return [];
     const rows = JSON.parse(trimmed);

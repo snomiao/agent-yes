@@ -1,6 +1,12 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import type { GlobalPidRecord } from "./globalPidIndex.ts";
-import { readWindowsAgentProcesses, recoveredWindowsCli } from "./recoverWindowsAgent.ts";
+import {
+  type ExecFileFn,
+  readWindowsAgentProcesses,
+  recoveredWindowsCli,
+} from "./recoverWindowsAgent.ts";
 
 const record: GlobalPidRecord = {
   pid: 1111,
@@ -71,8 +77,9 @@ describe("readWindowsAgentProcesses", () => {
   });
 
   it("normalizes single-object and array JSON responses", async () => {
-    const singleExec = vi.fn(async () => ({ stdout: JSON.stringify(wrapper) }));
+    const singleExec = vi.fn<ExecFileFn>(async () => ({ stdout: JSON.stringify(wrapper) }));
     expect(await readWindowsAgentProcesses([1111], singleExec)).toEqual([wrapper]);
+    expect(singleExec.mock.calls[0]![0]).toMatch(/System32.+powershell\.exe$/);
 
     const arrayExec = vi.fn(async () => ({ stdout: JSON.stringify([wrapper, child]) }));
     expect(await readWindowsAgentProcesses([1111], arrayExec)).toEqual([wrapper, child]);
@@ -80,6 +87,18 @@ describe("readWindowsAgentProcesses", () => {
     const emptyExec = vi.fn(async () => ({ stdout: "   " }));
     expect(await readWindowsAgentProcesses([1111], emptyExec)).toEqual([]);
   });
+
+  it.runIf(process.platform === "win32")(
+    "finds this process",
+    async () => {
+      // The first PowerShell of a machine can take longer than `ay ls` waits for one.
+      const patient: ExecFileFn = (file, args, options) =>
+        promisify(execFile)(file, args, { ...options, timeout: 60_000 });
+      const rows = await readWindowsAgentProcesses([process.pid], patient);
+      expect(rows).toContainEqual(expect.objectContaining({ ProcessId: process.pid }));
+    },
+    90_000,
+  );
 
   it("returns an empty array when the process query throws", async () => {
     const failingExec = vi.fn(async () => {
