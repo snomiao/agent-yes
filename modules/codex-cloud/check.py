@@ -152,6 +152,11 @@ else:
 
     assert launch("dev", "codex-cloud", "--", "test")[-1] == "test"
     assert launch("dev", "codex-cloud", "--", "codex")[-1] == "codex"
+    assert (
+        launch("dev", "codex-cloud", "--", "--output-format", "stream-json")[-1]
+        == "--output-format stream-json"
+    )
+    assert launch("dev", "codex-cloud", "--", "--version")[-1] == "--version"
     assert launch("dev", "mod", "run", "codex-cloud", "--", "ls")[-1] == "ls"
     assert launch("dev2", "--profile=beta", "codex-cloud", "--", "test")[-1] == "test"
     assert "--profile=review" in launch(

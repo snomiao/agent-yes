@@ -131,6 +131,18 @@ pub(crate) fn run(args: &[&OsStr]) -> Result<(), &'static str> {
                 cmd.args(args);
             }
         }
+        Some("--") if !rest.is_empty() => {
+            // The manager scans for --version and runtime flags before parsing
+            // an agent launch. Keep literal task words out of that scan.
+            let mut prompt = std::ffi::OsString::from("--prompt=");
+            for (i, word) in rest.iter().enumerate() {
+                if i > 0 {
+                    prompt.push(" ");
+                }
+                prompt.push(word);
+            }
+            cmd.arg("--cli=codex-cloud").arg(prompt);
+        }
         _ => {
             // The explicit selector belongs to the manager, even when this module
             // is registered. Preserve the exact argument boundary and terminal.

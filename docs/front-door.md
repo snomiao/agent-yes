@@ -1239,10 +1239,12 @@ own.
   darwin cell is "always": a native start on macOS writes the line itself, as
   on Linux; a file or `/dev/null` as stdout is still handed back
   (`banner-stdout`).
-- **The entry check**: 307 native decisions and 30 version lines of
-  `decisions.jsonl`, run through the built `dist/agent-yes.js` under bun with a
-  stand-in runner: every native decision's vector is the one the runner got,
-  nothing printed but the banner line; every version line starts as decided.
+- **The entry check** runs sampled native decisions and 30 version lines from
+  the fixture through the built JavaScript entry with a stand-in runner. It
+  checks the first runner invocation and any banner or version output. For
+  the bundled Codex Cloud command it covers all first-word cases, checking
+  the module worker protocol and the exact tail passed to the worker.
+  The module integration check verifies the subsequent Codex launch.
 
 ## In Rust (pull request B)
 
