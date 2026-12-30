@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -10,15 +12,18 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { HASHES_FILE, hashNatives } from "./nativeHashes.ts";
 import {
+  _setHashesFromForTesting,
   _setPlatformPackageFromForTesting,
   _setRunFromCopyForTesting,
-  chmodExtractedBinaries,
   ensureExecutable,
   extractZipWindows,
   findInPlatformPackage,
   gcOldBinaryDirs,
+  getBinaryName,
   getPlatformPackageBinDir,
+  installArchive,
   NATIVE_RUNNER,
   platformKey,
 } from "./rustBinary.ts";
@@ -99,25 +104,48 @@ describe("gcOldBinaryDirs", () => {
   });
 });
 
-// A release bundle arrives with whatever modes the packaging pipeline kept —
-// in practice none. Only the main binary used to be chmod'ed, so ayrs was left
-// non-executable and the daemon died with EACCES on every supervisor restart.
-describe("chmodExtractedBinaries", () => {
-  it("marks every extracted regular file executable and skips archives and dirs", async () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), "ay-bin-"));
-    try {
-      writeFileSync(path.join(dir, "agent-yes-linux-x64"), "#!/bin/sh\n", { mode: 0o644 });
-      writeFileSync(path.join(dir, "ayrs"), "#!/bin/sh\n", { mode: 0o644 });
-      writeFileSync(path.join(dir, "temp.tar.gz"), "x");
-      mkdirSync(path.join(dir, "sub"));
-      const fixed = await chmodExtractedBinaries(dir);
-      expect(fixed.sort()).toEqual(["agent-yes-linux-x64", "ayrs"]);
-      if (process.platform !== "win32") {
-        expect(statSync(path.join(dir, "ayrs")).mode & 0o111).toBe(0o111);
-        expect(statSync(path.join(dir, "temp.tar.gz")).mode & 0o111).toBe(0);
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+// The archive cases of rustBinary.spec.ts under bun, where the launcher runs. A
+// release bundle arrives with whatever modes the packaging pipeline kept, in
+// practice none: ayrs was left non-executable once, and the daemon died with
+// EACCES on every supervisor restart.
+describe.skipIf(process.platform === "win32")("installArchive", () => {
+  let dir: string;
+  beforeAll(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "ay-archive-"));
+    mkdirSync(path.join(dir, "bin"));
+    const natives = path.join(dir, "natives", platformKey());
+    mkdirSync(natives, { recursive: true });
+    writeFileSync(path.join(natives, NATIVE_RUNNER), "runner");
+    writeFileSync(path.join(natives, "ayrs"), "daemon");
+    const list = hashNatives(path.join(dir, "natives"), [NATIVE_RUNNER, "ayrs"]);
+    writeFileSync(path.join(dir, HASHES_FILE), JSON.stringify(list));
+    _setHashesFromForTesting(dir);
+  });
+  afterAll(() => {
+    _setHashesFromForTesting(null);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function download(files: Record<string, string>): string {
+    const from = mkdtempSync(path.join(dir, "release-"));
+    for (const [name, text] of Object.entries(files))
+      writeFileSync(path.join(from, name), text, { mode: 0o644 });
+    const archive = path.join(mkdtempSync(path.join(dir, "download-")), "temp.tar.gz");
+    expect(Bun.spawnSync(["tar", "-czf", archive, "-C", from, "."]).exitCode).toBe(0);
+    return archive;
+  }
+
+  it("installs what this version was published with, executable, or nothing", async () => {
+    const bin = path.join(dir, "bin");
+    const files = { [getBinaryName()]: "runner", ayrs: "daemon" };
+    const wrong = installArchive(download({ ...files, ayrs: "daemoN" }), bin);
+    await expect(wrong).rejects.toThrow("SHA-256 of ayrs");
+    expect(readdirSync(bin)).toEqual([]);
+    await installArchive(download({ ...files, "notes.md": "" }), bin);
+    expect(readdirSync(bin).sort()).toEqual(Object.keys(files).sort());
+    for (const [name, text] of Object.entries(files)) {
+      expect(readFileSync(path.join(bin, name), "utf8")).toBe(text);
+      expect(statSync(path.join(bin, name)).mode & 0o111).toBe(0o111);
     }
   });
 });
@@ -180,6 +208,22 @@ describe.skipIf(process.platform !== "win32")("extractZipWindows", () => {
       }
     });
   }
+
+  it("runs nothing that was in the archive", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "ay-zip-"));
+    try {
+      const zip = makeZip(dir);
+      const out = path.join(dir, "out");
+      mkdirSync(out);
+      // It fails with these arguments, and nothing is unpacked then.
+      const other = path.join(sysRoot, "System32", "whoami.exe");
+      for (const name of ["powershell.exe", "tar.exe"]) copyFileSync(other, path.join(out, name));
+      await extractZipWindows(zip, out, path.join(dir, "no-tar.exe"));
+      expect(existsSync(path.join(out, "ayrs.exe"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("throws instead of returning silently on a corrupt zip", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "ay-zip-"));

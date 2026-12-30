@@ -1,6 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { sha256 } from "./nativeHashes.ts";
 
 // Every npm command of the package but liagent is a small wrapper,
 // dist/<command>.js, that ts/postbuild.ts writes after a build. Each must stay
@@ -57,4 +60,51 @@ describe("the wrappers behind the npm commands", () => {
       expect(text.slice(0, text.indexOf("\n")), file).toBe(FIRST_LINE);
     }
   });
+});
+
+// `ay` installs no binary from a release's archive that is not in the list of
+// its package (ts/rustBinary.ts), so one that is missing there would be refused
+// on every machine without a platform package.
+describe.skipIf(spawnSync("bun", ["--version"]).status !== 0)("the list of native binaries", () => {
+  const postbuild = (dir: string) => {
+    mkdirSync(path.join(dir, "dist"), { recursive: true });
+    const script = path.join(root, "ts", "postbuild.ts");
+    const run = spawnSync("bun", [script], { cwd: dir, encoding: "utf8", timeout: 60_000 });
+    expect(run.status, run.stderr).toBe(0);
+    const list = path.join(dir, "dist", "native-sha256.json");
+    return existsSync(list) ? JSON.parse(readFileSync(list, "utf8")) : null;
+  };
+
+  it("names every binary that rustify packs, and is written only where they are", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "ay-postbuild-"));
+    const { rustify } = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as {
+      rustify: {
+        platforms: string[];
+        bins: Record<string, string>;
+        extra: string[];
+        extraPlatforms: Record<string, string[]>;
+      };
+    };
+    try {
+      expect(postbuild(dir)).toBeNull();
+      const expected: Record<string, Record<string, string>> = {};
+      for (const platform of rustify.platforms) {
+        const at = path.join(dir, ".rustify-native", platform);
+        mkdirSync(at, { recursive: true });
+        writeFileSync(path.join(at, "THIRD-PARTY-NOTICES"), "");
+        const names = [...Object.values(rustify.bins), ...rustify.extra]
+          .filter((name) => rustify.extraPlatforms[name]?.includes(platform) ?? true)
+          .map((name) => name + (platform.startsWith("win32") ? ".exe" : ""));
+        for (const name of names) writeFileSync(path.join(at, name), `${platform} ${name}`);
+        expected[platform] = Object.fromEntries(
+          names.map((name) => [name, sha256(path.join(at, name))]),
+        );
+      }
+      expect(postbuild(dir)).toEqual(expected);
+      expect(Object.keys(expected["win32-x64"]!)).toHaveLength(3);
+      expect(Object.keys(expected["linux-x64"]!)).toHaveLength(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

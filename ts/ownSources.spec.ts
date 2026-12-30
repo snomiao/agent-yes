@@ -40,7 +40,9 @@ const PROGRAMS: Record<string, Record<string, string>> = {
   "ts/index.ts": { restartPtyOptions: AGENT, restorePtyOptions: AGENT },
   "ts/ownEnv.ts": { '"-e", code': INSTALL },
   "ts/parentPingSend.ts": { "AGENT_YES_PID: String(opts.selfWrapperPid)": SELF },
-  "ts/rustBinary.ts": { "(cmd, { cwd: destDir, env,": "ownEnv, if its caller gives none" },
+  "ts/rustBinary.ts": {
+    "(command, args, { cwd, env,": "ownEnv, if its caller gives none",
+  },
   "ts/schedulesCli.ts": { "(cmd!, [...pre, ...args]": SELF },
   "ts/serve.ts": {
     "(query, {": INSTALL,

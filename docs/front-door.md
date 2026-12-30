@@ -1285,7 +1285,9 @@ the `rust-build.yml` run of the release's tag packed (job `npm`, artifact
   runs in the concurrency group `agent-yes-semantic-release-<ref>`, never
   cancelled while active, and checks out the branch as it is when it starts:
   a pending run that a third push cancels loses nothing, the one that stays
-  releases every commit since the last tag;
+  releases every commit since the last tag. A run that starts on a release commit
+  has nothing to build: that release is another run's (only a further attempt of
+  a run builds it again, to finish it);
 - job `publish-on-tag`: npm provenance names the commit of the run that
   publishes (`github.sha`), and the run of a push is at the push's commit, not
   at the release commit semantic-release made after it and tagged, which is
@@ -1298,10 +1300,12 @@ the `rust-build.yml` run of the release's tag packed (job `npm`, artifact
   `refs/tags/<publish_tag>`): it takes the `rust-build.yml` run of the tag made
   from the run's own commit (and `publish-packed.sh` refuses a real publish
   whose `--sha` is not `GITHUB_SHA`), then `publish-packed.sh --guard-latest` (the script the rehearsal
-  and the native beta run), which publishes the six platform builds, waits
+  and the native beta run), which checks that the release's archives hold the
+  binaries that were packed, publishes the six platform builds, waits
   until the registry serves them, and publishes the package users install,
   unless `latest` is already newer (an older pipeline finishing last), and
-  waits until npm lists it. Then the Docker image. When the guard stops it, neither this nor the jobs
+  waits until npm lists it. From then on no build replaces the archives, which
+  it compares once more. Then the Docker image. When the guard stops it, neither this nor the jobs
   `retire` and `verify` run, and the run's summary says so (`superseded`).
   The job is in no concurrency group: GitHub keeps one pending job per group,
   and a third queued run would cancel a pending publish whose tag then never

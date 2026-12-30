@@ -2,6 +2,7 @@ import { readFileSync } from "fs";
 import path from "path";
 import picomatch from "picomatch";
 import { describe, expect, it } from "vitest";
+import { HASHES_FILE } from "./nativeHashes.ts";
 
 // `ay serve` (TS and ayrs) serves the console straight from the installed
 // package's lab/ui. Anything the page loads but package.json "files" omits is a
@@ -28,5 +29,6 @@ describe("npm package files", () => {
     expect(assets).toContain("rtc.js");
     expect(assets).toContain("vendor/xterm.min.js");
     expect(assets.filter((a) => !isMatch(`lab/ui/${a}`))).toEqual([]);
+    expect(isMatch(`dist/${HASHES_FILE}`)).toBe(true);
   });
 });

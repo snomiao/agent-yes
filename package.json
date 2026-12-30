@@ -68,6 +68,7 @@
     "!ts/channels/*.spec.ts",
     "!ts/terminal/*.spec.ts",
     "dist/**/*.js",
+    "dist/native-sha256.json",
     "lab/ui/console-logic.js",
     "lab/ui/stream-view.js",
     "lab/ui/device-sync.js",

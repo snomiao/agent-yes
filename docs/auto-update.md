@@ -201,9 +201,11 @@ after the CLI word (`ay claude --no-rust`) is the CLI's own.
   `--output-format stream-json`: the TypeScript stream runner. A `defaultArgs` in
   a config file that adds that flag is not looked at, since a version query
   reads no config.
-- `ts (no rust build for <platform>)` where no runner is built (Windows on
-  arm64, for one), and `ts (rust lookup failed)` when looking for it fails: such
-  a launch runs the TypeScript loop.
+- `ts (no rust build for <platform>)` where no runner is built (32-bit ARM, for
+  one), `ts (rust download refused)` for a day after
+  [the download](#the-runners-download) was not this version's, and
+  `ts (rust lookup failed)` when looking for it fails: such a launch runs the
+  TypeScript loop.
 
 A version query prints this one line and nothing else, whatever else is on the
 command line, and never fails.
@@ -212,6 +214,23 @@ The Rust binaries name their own build in `--version`: `ayrs 1.320.0 rust (relea
 for the serve daemon and `agent-yes 1.320.0 rust (release)` for the agent runner
 (the binary itself, not the `agent-yes` command, which is the TypeScript CLI), or
 `rust (debug)` for a debug build.
+
+### The runner's download
+
+The native runner is in the platform package that npm installs beside `agent-yes`.
+Where that is missing (optional dependencies left out, say), the first launch
+downloads this version's release archive from GitHub into the cache directory.
+`agent-yes` carries the SHA-256 of the binaries of its platform packages
+(`dist/native-sha256.json`, written when the release is packed). When a binary of
+the archive is not the one in the list, nothing of it is installed: stderr says so,
+launches run the TypeScript loop, and the download is tried again after a day.
+
+The archives and the packages are made by different jobs of one build. Before a
+release is published, its platform packages and its archives are compared with the
+list (`.github/scripts/check-archives.mjs`), and those of a stable release again once
+npm lists it: a later build of its tag leaves them alone from then on. When the job
+that publishes runs again, it compares them with the list of the package on npm. The
+beta that each push publishes has no list and takes the download as it comes.
 
 ### Opt-out
 

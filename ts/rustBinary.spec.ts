@@ -1,26 +1,35 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
+import { HASHES_FILE, hashNatives } from "./nativeHashes.ts";
 import {
+  _setHashesFromForTesting,
   _setPlatformPackageFromForTesting,
   _setRunFromCopyForTesting,
   agentRuntime,
   cachedCopy,
-  chmodExtractedBinaries,
   devBuildInfo,
+  downloadBinary,
   ensureExecutable,
+  extractedBinaries,
   findInPlatformPackage,
   findRustBinary,
   gcOldBinaryDirs,
@@ -29,6 +38,7 @@ import {
   getDownloadUrl,
   getPlatformPackageBinDir,
   hasValidMacSignature,
+  installArchive,
   NATIVE_RUNNER,
   platformKey,
   runnerOrNothing,
@@ -43,6 +53,10 @@ import { _setInstalledPackageForTesting } from "./versionChecker.ts";
 
 const root = mkdtempSync(path.join(os.tmpdir(), "ay-gc-"));
 const prevCacheDir = process.env.AGENT_YES_CACHE_DIR;
+// getBinDir() is the checkout's own bin/ when that exists (it holds real
+// downloaded binaries there); a test that writes to getBinDir() only runs when
+// that is the temp cache set up below.
+const repoBinDirPresent = existsSync(path.resolve(import.meta.dirname, "../bin"));
 
 function seed(name: string, bytes: number): string {
   const dir = path.join(root, "agent-yes", "bin", name);
@@ -82,6 +96,54 @@ describe("gcOldBinaryDirs", () => {
       expect(existsSync(keep), `should keep ${keep}`).toBe(true);
     }
   });
+
+  it.skipIf(repoBinDirPresent)("removes what a killed download left, after a day", () => {
+    const current = seed("1.272.0", 5);
+    const left = {
+      "download-0ld3rA": 25,
+      "download-n3w3rB": 23,
+      "download-refused": 25,
+      // A package's own bin/ can have others with such a name.
+      "download-models.sh": 25,
+    };
+    for (const [name, hours] of Object.entries(left)) {
+      mkdirSync(path.join(current, name));
+      writeFileSync(path.join(current, name, "temp"), "");
+      const then = new Date(Date.now() - hours * 60 * 60 * 1000);
+      utimesSync(path.join(current, name), then, then);
+    }
+    const kept = ["agent-yes-darwin-arm64", "download-models.sh", "download-n3w3rB"];
+    gcOldBinaryDirs();
+    expect(readdirSync(current).sort()).toEqual(kept);
+    // A beta removes no version, but these.
+    utimesSync(path.join(current, "download-n3w3rB"), 0, 0);
+    _setInstalledPackageForTesting({ name: "agent-yes", version: "1.272.0-beta.1" });
+    try {
+      gcOldBinaryDirs(); // Nothing was downloaded for it yet.
+      renameSync(current, `${current}-beta.1`);
+      gcOldBinaryDirs();
+      expect(readdirSync(`${current}-beta.1`).sort()).toEqual(kept.slice(0, 2));
+    } finally {
+      _setInstalledPackageForTesting({ name: "agent-yes", version: "1.272.0" });
+      rmSync(`${current}-beta.1`, { recursive: true, force: true });
+    }
+  });
+
+  // Root can read it all the same.
+  it.skipIf(repoBinDirPresent || process.platform === "win32" || process.getuid?.() === 0)(
+    "removes the older ones when it may not read this version's",
+    () => {
+      const old = seed("1.271.0", 10);
+      const current = seed("1.272.0", 5);
+      chmodSync(current, 0);
+      try {
+        expect(gcOldBinaryDirs().removed).toEqual(["1.271.0"]);
+        expect(existsSync(old)).toBe(false);
+      } finally {
+        chmodSync(current, 0o755);
+      }
+    },
+  );
 
   it("is idempotent — a second run removes nothing", () => {
     const res = gcOldBinaryDirs();
@@ -196,23 +258,219 @@ describe("hasValidMacSignature", () => {
   });
 });
 
-// A release bundle arrives with whatever modes the packaging pipeline kept —
-// in practice none. Only the main binary used to be chmod'ed, so ayrs was left
-// non-executable and the daemon died with EACCES on every supervisor restart.
-describe("chmodExtractedBinaries", () => {
-  it("marks every extracted regular file executable and skips archives and dirs", async () => {
+/** Whether this machine has a published binary. */
+const supported = (() => {
+  try {
+    getBinaryName();
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+describe("installArchive", () => {
+  const windows = process.platform === "win32";
+  const ext = windows ? ".exe" : "";
+  const dir = mkdtempSync(path.join(os.tmpdir(), "ay-archive-"));
+  const binDir = path.join(dir, "bin");
+  afterAll(() => {
+    _setHashesFromForTesting(null);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** What a release has for this machine, in the directory it is downloaded to. */
+  function download(files: Record<string, string>): string {
+    const from = mkdtempSync(path.join(dir, "release-"));
+    for (const [name, text] of Object.entries(files)) writeFileSync(path.join(from, name), text);
+    const to = mkdtempSync(path.join(dir, "download-"));
+    const archive = path.join(to, windows ? "temp.zip" : "temp.tar.gz");
+    const tar = windows
+      ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+      : "tar";
+    // They belong to whoever packed them, a user this machine need not have: root
+    // of a container cannot always give a file to one (bsdtar has no such option).
+    const owner = process.platform === "linux" ? ["--owner=1001", "--group=1001"] : [];
+    const args = [windows ? "-acf" : "-czf", archive, ...owner, "-C", from, ...Object.keys(files)];
+    execFileSync(tar, args, { stdio: "pipe" });
+    return archive;
+  }
+  /** The list a package has for those binaries. */
+  function publishedWith(files: Record<string, string> | null): void {
+    const list = path.join(dir, HASHES_FILE);
+    rmSync(list, { force: true });
+    _setHashesFromForTesting(dir);
+    if (!files) return;
+    const natives = mkdtempSync(path.join(dir, "natives-"));
+    mkdirSync(path.join(natives, platformKey()));
+    for (const [name, text] of Object.entries(files))
+      writeFileSync(path.join(natives, platformKey(), name), text);
+    writeFileSync(list, JSON.stringify(hashNatives(natives, [NATIVE_RUNNER, "ayrs"])));
+  }
+  const installed = () =>
+    Object.fromEntries(
+      readdirSync(binDir).map((name) => [name, readFileSync(path.join(binDir, name), "utf8")]),
+    );
+  const packed = { [NATIVE_RUNNER + ext]: "runner", ["ayrs" + ext]: "daemon" };
+  const randomText = (length: number) => randomBytes(length / 2).toString("hex");
+
+  const runner = supported ? getBinaryName() : "";
+  const release = { [runner]: "runner", ["ayrs" + ext]: "daemon" };
+  beforeEach(() => {
+    rmSync(binDir, { recursive: true, force: true });
+    mkdirSync(binDir);
+    writeFileSync(path.join(binDir, runner || "x"), "older");
+    publishedWith(packed);
+  });
+
+  it.skipIf(!supported)("takes what this version was published with", async () => {
+    // What else is in there is nothing of agent-yes's.
+    await installArchive(download({ ...release, ["more" + ext]: "", LICENSE: "" }), binDir);
+    expect(installed()).toEqual(release);
+    // A release bundle arrives with whatever modes the packaging pipeline kept, in
+    // practice none. ayrs was left non-executable once, and the daemon died with
+    // EACCES on every supervisor restart.
+    if (!windows)
+      for (const name of Object.keys(release))
+        expect(statSync(path.join(binDir, name)).mode & 0o111).toBe(0o111);
+  });
+
+  it.skipIf(!supported)("takes nothing when any of it is something else", async () => {
+    const { [runner]: _, ...helper } = release;
+    for (const other of [
+      { ...release, [runner]: "runneR" },
+      { ...release, ["ayrs" + ext]: "" },
+      { [runner]: "runner" },
+      helper,
+    ])
+      await expect(installArchive(download(other), binDir)).rejects.toThrow("SHA-256 of ");
+    // A list without this machine's binaries vouches for none.
+    writeFileSync(path.join(dir, HASHES_FILE), "{}");
+    await expect(installArchive(download(release), binDir)).rejects.toThrow("SHA-256 of ");
+    expect(installed()).toEqual({ [runner]: "older" });
+  });
+
+  it.skipIf(!supported || windows)("never looks like one that was left behind", async () => {
+    // rust-build.yml packs the directory itself too, with the date it has there.
+    const from = mkdtempSync(path.join(dir, "release-"));
+    writeFileSync(path.join(from, runner), "other");
+    utimesSync(from, 0, 0);
+    const to = mkdtempSync(path.join(dir, "download-"));
+    execFileSync("tar", ["-czf", path.join(to, "temp.tar.gz"), "-C", from, "."]);
+    await expect(installArchive(path.join(to, "temp.tar.gz"), binDir)).rejects.toThrow("SHA-256");
+    // With that date, another launch would remove it before the binaries are moved out.
+    expect(Date.now() - statSync(to).mtimeMs).toBeLessThan(60 * 60 * 1000);
+  });
+
+  it.skipIf(!supported)("takes what comes when the build has no list, as a beta", async () => {
+    publishedWith(null);
+    await installArchive(download({ [runner]: "next", "notes.md": "" }), binDir);
+    expect(installed()).toEqual({ [runner]: "next" });
+  });
+
+  it.skipIf(!supported || windows)("follows no link, and changes nothing behind one", async () => {
+    const secret = path.join(dir, "secret");
+    writeFileSync(secret, "daemon", { mode: 0o600 });
+    const from = mkdtempSync(path.join(dir, "release-"));
+    writeFileSync(path.join(from, runner), "runner");
+    symlinkSync(secret, path.join(from, "ayrs"));
+    const archive = path.join(mkdtempSync(path.join(dir, "download-")), "temp.tar.gz");
+    execFileSync("tar", ["-czf", archive, "-C", from, runner, "ayrs"], { stdio: "pipe" });
+    await expect(installArchive(archive, binDir)).rejects.toThrow("SHA-256 of ayrs");
+    publishedWith(null);
+    await installArchive(archive, binDir);
+    expect(installed()).toEqual({ [runner]: "runner" });
+    expect(statSync(secret).mode & 0o777).toBe(0o600);
+  });
+
+  it.skipIf(!supported || windows)(
+    "can leave a file in its place only if it is right",
+    async () => {
+      await installArchive(download(release), binDir);
+      // As Windows does with a program that is running. (Root can replace these.)
+      chmodSync(binDir, 0o555);
+      try {
+        await installArchive(download(release), binDir);
+        publishedWith(null);
+        const next = installArchive(download({ [runner]: "next" }), binDir);
+        if (process.getuid!() === 0) await next;
+        else await expect(next).rejects.toThrow("EACCES");
+      } finally {
+        chmodSync(binDir, 0o755);
+      }
+    },
+  );
+
+  it.skipIf(!supported)("says when an archive cannot be unpacked", async () => {
+    const archive = download(release);
+    writeFileSync(archive, "not an archive");
+    await expect(installArchive(archive, binDir)).rejects.toThrow();
+    // Cut off, after some of it has come out.
+    publishedWith(null);
+    const large = download({ [runner]: "x".repeat(100), ["ayrs" + ext]: randomText(200_000) });
+    writeFileSync(large, readFileSync(large).subarray(0, 100_000));
+    await expect(installArchive(large, binDir)).rejects.toThrow();
+    expect(installed()).toEqual({ [runner]: "older" });
+  });
+
+  it.skipIf(!supported || repoBinDirPresent)(
+    "leaves nothing of a download behind, and does not fetch what was refused again",
+    async () => {
+      const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      const to = getBinDir();
+      rmSync(to, { recursive: true, force: true });
+      const fetched: string[] = [];
+      const get = (files: Record<string, string>) =>
+        downloadBinary(false, async (url, file) => {
+          fetched.push(url);
+          copyFileSync(download(files), file);
+        });
+      try {
+        await expect(get({ ...release, [runner]: "other" })).rejects.toThrow("SHA-256 of ");
+        expect(readdirSync(to)).toEqual(["download-refused"]);
+        await expect(get(release)).rejects.toThrow("SHA-256 of ");
+        expect(fetched).toHaveLength(1);
+        expect(said).toHaveBeenCalledTimes(1);
+        expect(agentRuntime("rust", () => undefined)).toBe("ts (rust download refused)");
+
+        // It is a day later, or the clock was wrong.
+        const touch = (name: string, hours: number) => {
+          const then = new Date(Date.now() + hours * 60 * 60 * 1000);
+          utimesSync(path.join(to, name), then, then);
+        };
+        for (const [hours, fetches] of [
+          [-23, 1],
+          [23, 1],
+          [-25, 2],
+          [25, 3],
+        ]) {
+          touch("download-refused", hours!);
+          await expect(get({ ...release, [runner]: "other" })).rejects.toThrow("SHA-256 of ");
+          expect(fetched, `${hours} h`).toHaveLength(fetches!);
+        }
+
+        touch("download-refused", -25);
+        expect(await get(release)).toBe(path.join(to, runner));
+        // What fails for another reason is tried again.
+        const offline = () => Promise.reject(new Error("offline"));
+        for (let i = 0; i < 2; i++)
+          await expect(downloadBinary(false, offline)).rejects.toThrow("offline");
+        expect(readdirSync(to).sort()).toEqual(Object.keys(release).sort());
+      } finally {
+        said.mockRestore();
+        rmSync(to, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("extractedBinaries", () => {
+  it("names every extracted regular file, but archives and texts", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "ay-bin-"));
     try {
-      writeFileSync(path.join(dir, "agent-yes-linux-x64"), "#!/bin/sh\n", { mode: 0o644 });
-      writeFileSync(path.join(dir, "ayrs"), "#!/bin/sh\n", { mode: 0o644 });
-      writeFileSync(path.join(dir, "temp.tar.gz"), "x");
+      for (const name of ["agent-yes-linux-x64", "ayrs", "temp.tar.gz", "notes.md"])
+        writeFileSync(path.join(dir, name), "x");
       mkdirSync(path.join(dir, "sub"));
-      const fixed = await chmodExtractedBinaries(dir);
-      expect(fixed.sort()).toEqual(["agent-yes-linux-x64", "ayrs"]);
-      if (process.platform !== "win32") {
-        expect(statSync(path.join(dir, "ayrs")).mode & 0o111).toBe(0o111);
-        expect(statSync(path.join(dir, "temp.tar.gz")).mode & 0o111).toBe(0);
-      }
+      expect(extractedBinaries(dir).sort()).toEqual(["agent-yes-linux-x64", "ayrs"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -244,19 +502,6 @@ describe("npm platform package", () => {
   const devBuildPresent = ["release", "debug"].some((p) =>
     existsSync(path.resolve(import.meta.dirname, `../rs/target/${p}/agent-yes${ext}`)),
   );
-  // getBinDir() is the checkout's own bin/ when that exists (it holds real
-  // downloaded binaries there); the test below writes a stand-in into
-  // getBinDir(), so it only runs when that is the temp cache set up above.
-  const repoBinDirPresent = existsSync(path.resolve(import.meta.dirname, "../bin"));
-  const supported = (() => {
-    try {
-      getBinaryName();
-      return true;
-    } catch {
-      return false;
-    }
-  })();
-
   let base: string;
   // An installed agent-yes's dist/ dir, with the platform package at `layout`
   // ("native": nested too, in a tree of its own for the packed native package).
@@ -444,17 +689,19 @@ describe("npm platform package", () => {
       expect(readdirSync(versionDir()).filter((f) => f.endsWith(".tmp"))).toEqual([]);
     });
 
-    it("reuses a copy of the same size and replaces one of another size", () => {
+    it("reuses the same file and replaces any other", () => {
       const dist = install("nested", `1.272.0-${key}`, ["ayrs"]);
       const packaged = path.join(path.dirname(dist), "node_modules", pkgName, "bin", "ayrs" + ext);
       const copy = path.join(versionDir(), "ayrs" + ext);
       mkdirSync(versionDir(), { recursive: true });
-      writeFileSync(copy, "BIN"); // same size: left as it is
+      for (const other of ["BIN", "a partial download"]) {
+        writeFileSync(copy, other);
+        expect(cachedCopy(packaged, "ayrs" + ext)).toBe(copy);
+        expect(readFileSync(copy, "utf8")).toBe("bin");
+      }
+      const { ino } = statSync(copy);
       expect(cachedCopy(packaged, "ayrs" + ext)).toBe(copy);
-      expect(readFileSync(copy, "utf8")).toBe("BIN");
-      writeFileSync(copy, "a partial download"); // another size: replaced
-      expect(cachedCopy(packaged, "ayrs" + ext)).toBe(copy);
-      expect(readFileSync(copy, "utf8")).toBe("bin");
+      expect(statSync(copy).ino).toBe(ino);
     });
 
     it("runs from the package when no copy can be made", () => {
