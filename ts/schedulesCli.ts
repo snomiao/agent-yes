@@ -102,7 +102,7 @@ export function fire(e: StoreEntry, now: number, manual = false): number {
     console.error(`ay cron ${e.name}: ${r.error}; nothing sent`);
     return 3;
   }
-  const s = runSelf(["send", r.agentId, renderMessage(e, now), "--force"]);
+  const s = runSelf(["send", r.agentId, renderMessage(e, now), "--force", "--user-text"]);
   const code = s.status ?? 1;
   log({
     ...base,

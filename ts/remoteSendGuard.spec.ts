@@ -2,6 +2,10 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+// The text of a person at a terminal: CI has none, so say that there is one.
+const terminal = vi.hoisted(() => ({ present: true }));
+vi.mock("./senderTerminal.ts", () => ({ hasTerminal: () => terminal.present }));
+
 let home: string;
 let cli: string;
 let statusCode: number;
@@ -19,6 +23,8 @@ beforeEach(async () => {
   home = await mkdtemp(path.resolve("tmp/remote-send-"));
   vi.stubEnv("AGENT_YES_HOME", home);
   vi.stubEnv("AGENT_YES_PID", "");
+  vi.stubEnv("SSH_CONNECTION", undefined);
+  terminal.present = true;
   vi.resetModules();
   cli = "bash";
   statusCode = 200;
@@ -114,6 +120,19 @@ it("an explicit raw-keys override reaches the resolved remote PID", async () => 
     code: "enter",
   });
   expect(stderr).toContain("1111 bash");
+});
+
+it("text that nobody typed is marked for an agent, and stays plain for a shell", async () => {
+  terminal.present = false;
+  expect(await send("--raw-keys")).toBe(0);
+  expect(posts[0]).toMatchObject({ expectedCli: "bash", msg: "synthetic prompt" });
+  cli = "codex";
+  vi.resetModules(); // the sender is looked up once per process
+  expect(await send()).toBe(0);
+  expect(posts[1]).toMatchObject({ expectedCli: "codex" });
+  expect(posts[1]!.msg).toMatch(
+    /^<ay-remote-msg-[0-9a-f]{8} from="shell [^"]+" t="[^"]+" reply='' attribution="UNVERIFIED-SENDER">synthetic prompt</,
+  );
 });
 
 it("known remote agents are allowed and the printed target matches the pinned PID", async () => {

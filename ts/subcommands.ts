@@ -136,6 +136,7 @@ import {
   readAncestryTable,
   type SenderVia,
 } from "./senderAncestry.ts";
+import { hasTerminal } from "./senderTerminal.ts";
 import yargs from "yargs";
 import {
   type RemoteConfig,
@@ -481,7 +482,7 @@ async function resolveSender(): Promise<GlobalPidRecord | null> {
  *
  * `via` is reported, never inferred by the reader, and "observed" (nothing
  * identified the caller) stays expressible — no plausible sender is invented to
- * fill the field.
+ * fill the field. "unattended" adds that no person can have typed it either.
  */
 let _senderVia: Promise<{ agent: GlobalPidRecord | null; via: SenderVia }> | null = null;
 
@@ -613,7 +614,7 @@ async function computeSenderVia(): Promise<{ agent: GlobalPidRecord | null; via:
   // A set-but-unresolvable AGENT_YES_PID (stale env, aged-out record) is not a
   // reason to stop: the process tree can still say who this is.
   if (inherited) return { agent: inherited, via: "ancestry" };
-  return { agent: null, via: "observed" };
+  return { agent: null, via: hasTerminal() ? "observed" : "unattended" };
 }
 
 // The (key, agent) pair used to attribute reads and gate sends. Agents get a
@@ -1009,9 +1010,28 @@ export function envelopeAttribution(via: SenderVia): string {
       // traffic is how the loud one stops being read. It is still recorded in
       // from_via for anyone who wants to weigh it.
       return "";
+    case "unattended":
+      // Without this the receiver takes the text for its own user's words.
+      return ` UNVERIFIED-SENDER${process.env.SSH_CONNECTION ? " via ssh" : ""}`;
     default:
       return "";
   }
+}
+
+/**
+ * Whether `body` goes out in an envelope. It stays plain when a person typed it
+ * at a terminal, for --raw, and for a slash command, which a CLI recognizes only
+ * when it starts the line. A remark always needs a header to stand in.
+ */
+function isEnveloped(
+  sender: { agent: GlobalPidRecord | null; via: SenderVia },
+  body: string,
+  raw: boolean,
+  remark?: string,
+): boolean {
+  if (raw) return false;
+  if (remark !== undefined) return true;
+  return (sender.agent !== null || sender.via === "unattended") && !isSlashCommand(body);
 }
 
 export async function envelopeCostFor(
@@ -1022,7 +1042,7 @@ export async function envelopeCostFor(
 ): Promise<number> {
   if (raw || (remark === undefined && isSlashCommand(body)) || (remote && body === "-")) return 0;
   const sender = await senderContext();
-  if (!sender.agent && remark === undefined) return 0;
+  if (!isEnveloped(sender, body, raw, remark)) return 0;
   const nonce = "00000000"; // 4 random bytes as hex — fixed width, so any value sizes alike
   const identity = formatIdentity({
     cwd: sender.agent?.cwd || process.cwd(),
@@ -3048,16 +3068,10 @@ async function runRemoteSend(
   // is only real for the reader it actually reaches.
   //
   // Skipped for a slash command (recognized only when it starts the line) and
-  // for --raw, matching cmdSend, and for a human shell with no agent identity to
-  // put in the header.
+  // for --raw, matching cmdSend, and for text a person typed at a terminal.
   let wire = msg;
   let nonce: string | undefined;
-  if (
-    (sender.agent || remark !== undefined) &&
-    msg &&
-    (remark !== undefined || !isSlashCommand(msg)) &&
-    !raw
-  ) {
+  if (msg && isEnveloped(sender, msg, Boolean(raw), remark)) {
     nonce = randomBytes(4).toString("hex");
     const { prefix, suffix } = buildEnvelope({
       nonce,
@@ -8532,12 +8546,17 @@ async function cmdSend(
       default: false,
       alias: "no-wrap",
       description:
-        "Send the body verbatim: omit the <ay-msg …> attribution wrapper that agent senders add by default (also: AGENT_YES_SEND_RAW=1)",
+        "Send the body verbatim: omit the <ay-msg …> attribution wrapper that is added unless a person types the command at a terminal (also: AGENT_YES_SEND_RAW=1)",
     })
     .option("route-receipt", {
       type: "string",
       hidden: true,
       description: "Internal durable webhook route receipt",
+    })
+    .option("user-text", {
+      type: "boolean",
+      hidden: true,
+      description: "Internal: the user's own text, sent for them while they are at no terminal",
     })
     .version(false)
     // An UNKNOWN flag must be an error, never a silent reinterpretation of the
@@ -8594,6 +8613,12 @@ async function cmdSend(
   // inside the receiving agent's process tree, and the text must not be labelled
   // as that agent's own words.
   if (source) _senderVia = Promise.resolve({ agent: null, via: "observed" });
+  // Without a header although nobody is at a terminal: the user's own reminder
+  // (ay cron), and keystrokes, whose target is a shell and reads no header.
+  if (argv.userText || argv.rawKeys)
+    _senderVia = resolveSenderVia().then((s) =>
+      s.via === "unattended" ? { ...s, via: "observed" as const } : s,
+    );
   const sourceMessage = argv.stdin ? "-" : positionalMessage;
   const fromStdin = sourceMessage === "-" || Boolean(internal.stream);
   // A subscribed event is data, even if a producer prints a single exit command.
@@ -8942,9 +8967,7 @@ async function cmdSend(
   let suffix = "";
   let nonce: string | undefined;
   if (
-    (sender.agent || remark !== undefined) &&
-    (remark !== undefined || !isSlashCommand(body)) &&
-    !raw &&
+    isEnveloped(sender, body, raw, remark) &&
     (record.mode !== "stream" || remark !== undefined)
   ) {
     nonce = randomBytes(4).toString("hex");
