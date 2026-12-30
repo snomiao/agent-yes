@@ -441,10 +441,11 @@ first `--` in `args`, or `args.len()`. The order is:
 
 1. G0, G1;
 2. if the condition of A1 holds (a version request): G2, G3, G4, G5, G6, then A1;
-3. otherwise: H1 to H6, then the grammar P1 to P6, none of which asks a probe; then G2, G3, G4,
+3. if that of A2 holds (the help, a subcommand the binary has): G2, G3, G4, G5, G6, then A2;
+4. otherwise: H3 to H6, then the grammar P1 to P6, none of which asks a probe; then G2, G3, G4,
    G5, G6; then S1, S2, S3, S3a, S4, S4a, S5, S6, S7, S7a, S8, S9, S9a, S10, S11, S12; then N1.
 
-So an invocation that is handed back for its shape (`ay ls`, `ay --help`, a flag outside T5)
+So an invocation that is handed back for its shape (`ay spawn`, a flag outside T5)
 touches no file, and the guards G2 to G6 stand before every native answer and every native
 start. The reason codes of the fixture follow this order. (If section 10.7 ends with a banner to
 print, its two rules stand between S12 and N1.)
@@ -495,6 +496,7 @@ G5, in this order:
 | Id | Condition | Outcome | What it mirrors | Origin |
 | --- | --- | --- | --- | --- |
 | A1 | `args[0] == "-v"`, or any argument equals `--version` | if a file of T7 exists in the cwd and cannot be read, or its bytes hold `PNPM_HOME` or `BUN_INSTALL_GLOBAL_DIR`: HandBack `env-file-install-vars`; else `Answer(version line)` | the version fast path, before the subcommand test | `AY:ts/cli.ts:29-36` |
+| A2 | `args` is empty, `["-h"]` or `["--help"]`, which are taken for `["help"]`; or `is_native_subcommand` holds | the binary runs the subcommand (`rs/src/cli_read.rs`, `rs/src/cli_control.rs`). What it cannot answer it hands back as `subcommand` before it prints anything: `ay help` in an agent, which has a section about that agent; a screen only xterm.js draws right; a remote. `ay status` and `ay result` can also hand back in the middle of a wait (4.2) | the help and the subcommands | `AY:ts/cli.ts:98-121` |
 
 The side condition is there because the JavaScript computes the label from `process.env`, into
 which bun has merged the cwd's `.env` files, and those two variables are the only ones the label
@@ -505,8 +507,6 @@ line, so `ay --version` stays native in a project directory.
 
 | Id | Condition | Outcome | What the JavaScript does | Origin |
 | --- | --- | --- | --- | --- |
-| H1 | `args` is exactly `["-h"]` or `["--help"]` | HandBack `help` | prints the management help | `AY:ts/cli.ts:48-54`, `AY:ts/subcommands.ts:1382-1499` |
-| H2 | `args` is empty | HandBack `bare` | prints the same help | `AY:ts/cli.ts:59-62`, `AY:ts/subcommands.ts:1034-1036` |
 | H3 | `args[0]` is in T1 or T2 | HandBack `subcommand` | runs the subcommand; only the first argument is looked at, so `ay dsh-legacy` is the subcommand and `ay -y dsh-legacy` is an agent start | `AY:ts/cli.ts:63-66`, `AY:ts/subcommands.ts:998-1001` |
 | H4 | any argument is a token of T4 other than the version tokens | HandBack `token-anywhere` | see T4 | T4 |
 | H5 | an argument before `dash` equals `--cwd` or starts with `--cwd=` | HandBack `cwd-flag` | prints a hint and sets `AGENT_YES_SUPPRESS_CWD_WARN` for the runner | `AY:ts/cli.ts:90-97`, `AY:ts/cwdPassthroughHint.ts:62-103` |
@@ -1158,8 +1158,6 @@ door writes `agent-yes: hand-back: <code>` to stderr before it hands back.
 | `bun-bunfig`, `bun-global-bunfig`, `bun-env`, `bun-config-file` | G5 (B1 to B4) | bun itself would act at start |
 | `env-not-utf8` | G6 | an environment entry is not valid UTF-8 |
 | `env-file-install-vars` | A1 | a version request where a `.env` file names `PNPM_HOME` or `BUN_INSTALL_GLOBAL_DIR`, or cannot be read |
-| `help` | H1 | `ay -h`, `ay --help` |
-| `bare` | H2 | `ay` |
 | `subcommand` | H3 | the first argument is a subcommand word |
 | `token-anywhere` | H4 | `--rust`, `--swarm`, `--cli`, `--output-format` anywhere |
 | `cwd-flag` | H5 | `--cwd` before `--` |

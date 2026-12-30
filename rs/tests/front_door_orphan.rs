@@ -103,6 +103,28 @@ fn pnpm_script(base: &Path, copy: &Path, root: &Path) -> PathBuf {
     script
 }
 
+/// Installed by itself, without a package.
+#[cfg(unix)]
+#[test]
+fn a_bare_runner_says_what_it_can_do() {
+    let (_guard, dir) = temp();
+    for args in [&[][..], &["help"]] {
+        let output = Command::new(BIN)
+            .args(args)
+            .env_clear()
+            .env("PATH", &dir)
+            .env("HOME", &dir)
+            .env("USERPROFILE", &dir)
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(text, include_str!("../src/ay-help.txt"), "{args:?}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn an_orphan_exits_127_and_starts_nothing() {

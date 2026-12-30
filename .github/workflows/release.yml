@@ -639,9 +639,9 @@ jobs:
             [native] ay --version => rust (release) !> ts; agents run in
             [native] ay -v => agent-yes v
             agent-yes --version => ts; agents run in rust (release) !> downloaded on first run
-            [handback] ay --help => ay setup
-            [handback] ay => ay - agent-yes CLI
-            [handback] ay help => ay - agent-yes CLI
+            [native] ay --help => ay setup
+            [native] ay => ay - agent-yes CLI
+            [native] ay help => ay - agent-yes CLI
             [handback] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
             [handback] [127] ay --verbose qwen => [rust] Using binary
             [handback] ay claude -h => Usage:
@@ -983,9 +983,9 @@ jobs:
             [native] ay --version => rust (release) !> ts; agents run in
             [native] ay -v => agent-yes v
             agent-yes --version => ts; agents run in rust (release) !> downloaded on first run
-            [handback] ay --help => ay setup
-            [handback] ay => ay - agent-yes CLI
-            [handback] ay help => ay - agent-yes CLI
+            [native] ay --help => ay setup
+            [native] ay => ay - agent-yes CLI
+            [native] ay help => ay - agent-yes CLI
             [handback] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
             [handback] [127] ay --verbose qwen => [rust] Using binary
             [handback] ay claude -h => Usage:

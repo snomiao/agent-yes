@@ -52,6 +52,11 @@ const agent = (name, more = {}) => ({
 const line = (doc) => JSON.stringify(doc).replace(/"(\{\{(?:pid|ms|s):[^}]*\}\})"/g, "$1");
 const lines = (...docs) => docs.map((d) => (typeof d === "string" ? d : line(d)) + "\n").join("");
 
+// Gives files their time, "file seconds" each: utimes and not touch, because a
+// fraction of a second has to show up in log_mtime_ms.
+const TOUCH =
+  "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\"";
+
 /**
  * Agents, their logs (by path under HOME) and other files of the state
  * directory. `at` gives a file's age in seconds; a log without one is as old
@@ -66,13 +71,7 @@ function world({ agents = [], logs = {}, state = {}, files = {}, at = {} }) {
     out[`../home/logs/${name}`] = text;
     ages.push(`<HOME>/logs/${name}`, `{{s:${at[name] ?? -2.5 * HOUR}}}`);
   }
-  // utimes and not touch: a fraction of a second has to show up in log_mtime_ms.
-  const touch =
-    "for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])";
-  return {
-    files: out,
-    ...(ages.length ? { setup: [`node -e "${touch}" ${ages.join(" ")}`] } : {}),
-  };
+  return { files: out, ...(ages.length ? { setup: [`${TOUCH} ${ages.join(" ")}`] } : {}) };
 }
 
 const ACTIVE = HOUR;
@@ -718,6 +717,8 @@ result(
   '{"pid":1,"written_at":1700000000000,"result":{"z":1.50,"a":[1e21,{"y":null,"b":"\\u00e9"}],"10":1,"2":2}}\n',
 );
 result("a text", '{"written_at":1,"result":"done"}');
+const hundred = Array.from({ length: 100 }, (_, i) => `"key ${i % 98}":${i}`);
+result("a hundred keys, two of them twice", `{"result":{${hundred}}}`);
 result("without a time", '{"result":true}');
 result("a file that is not JSON", "{");
 
@@ -946,6 +947,175 @@ add("send: no text", ["send", "{{pid:a}}"], fleet);
 add("send: --stdin and a text", ["send", "{{pid:a}}", "x", "--stdin"], { ...fleet, stdin: "" });
 add("send: --lines without --stdin", ["send", "{{pid:a}}", "x", "--lines"], fleet);
 add("send: an exited agent", ["send", String(GONE[0]), "x"], fleet);
+// ── ay help ──────────────────────────────────────────────────────────────────
+
+for (const args of [["help"], ["--help"], ["-h"], [], ["help", "send"]])
+  add(`ay ${args.join(" ")}`.trim(), args);
+add("ay help: in an agent", ["help"], {
+  ...fleet,
+  env: { AGENT_YES_PID: "{{pid:a}}" },
+  handback: "a section about that agent comes first",
+});
+
+// ── hist ─────────────────────────────────────────────────────────────────────
+
+const at = (day, time) => `2024-0${day}T${time}.000Z`;
+const said = (role, content, timestamp, more = {}) => ({
+  type: role,
+  message: { role, content },
+  timestamp,
+  ...more,
+});
+const blocks = [
+  { type: "thinking", thinking: "hm" },
+  { type: "text", text: " Two files.\n" },
+  { type: "tool_use", name: "Bash", input: { command: "ls" } },
+  { type: "tool_use" },
+  { type: "text", text: "Done." },
+];
+const talk = [
+  { type: "summary", summary: "not a turn" },
+  said("user", "  fix the bug  ", at("3-01", "23:30:00")),
+  said("assistant", blocks, at("3-01", "23:30:05")),
+  said("user", [{ type: "tool_result", content: "alpha\nbeta" }], at("3-01", "23:30:06")),
+  said("assistant", "found by a helper", at("3-01", "23:30:07"), { isSidechain: true }),
+  "{ half a record",
+  "[1,2]",
+  said("user", `日本語 and 😀\n\n${"a long line\n".repeat(80)}`, at("3-02", "00:10:00")),
+  said("assistant", `${"x".repeat(599)}😀 cut in the middle`, at("3-02", "00:10:00")),
+  said("assistant", "no time"),
+];
+const rollout = (cwd, ...events) => [
+  { type: "session_meta", timestamp: at("3-02", "08:00:00"), payload: { cwd } },
+  ...events.map(([type, message, time]) => ({
+    type: "event_msg",
+    timestamp: time,
+    payload: { type, message },
+  })),
+  { type: "response_item", payload: { type: "message", role: "user" } },
+];
+const CLAUDE = "../home/.claude/projects";
+const CODEX = "../home/.codex/sessions/2024/03/02";
+const ID = "0a1b2c3d-1111-4222-8333-444455556666";
+const talks = {
+  [`${CLAUDE}/-repo-alpha/${ID}.jsonl`]: [lines(...talk) + '{"type":"user","message":{"cont', 100],
+  [`${CLAUDE}/-repo-alpha/${ID}/subagents/agent-a1.jsonl`]: [
+    lines(said("user", "a helper's own", at("3-02", "00:20:00"))),
+    300,
+  ],
+  [`${CLAUDE}/-repo-alpha/empty.jsonl`]: ["", 50],
+  [`${CLAUDE}/-repo-alpha/notes.txt`]: ["no transcript\n", 50],
+  [`${CLAUDE}/-repo-beta/ffffffff-1111-4222-8333-444455556666.jsonl`]: [
+    lines(said("user", "about beta", at("3-02", "09:00:00"))),
+    400,
+  ],
+  [`${CODEX}/rollout-2024-03-02T08-00-00-aaaa.jsonl`]: [
+    lines(
+      ...rollout(
+        "/repo/alpha",
+        ["user_message", " what is new?\n", at("3-02", "00:10:00")],
+        ["token_count", "", at("3-02", "08:00:01")],
+        ["agent_message", "Nothing.", at("3-02", "08:00:02")],
+      ),
+    ),
+    200,
+  ],
+  [`${CODEX}/rollout-2024-03-02T09-00-00-bbbb.jsonl`]: [
+    lines(...rollout("/repo/beta", ["user_message", "beta again", at("3-02", "09:00:01")])),
+    150,
+  ],
+  [`${CODEX}/history.jsonl`]: [lines(...rollout("/repo/alpha", ["user_message", "no"])), 10],
+};
+/** Transcripts, each with its age in seconds. */
+const told = (files, more = {}) => {
+  const ages = Object.entries(files).flatMap(([name, [, ago]]) => [
+    name.replace("../home", "<HOME>"),
+    `{{s:-${ago}}}`,
+  ]);
+  return {
+    files: Object.fromEntries(Object.entries(files).map(([name, [text]]) => [name, text])),
+    setup: [`${TOUCH} ${ages.join(" ")}`],
+    env: { TZ: "Asia/Tokyo" },
+    ...more,
+  };
+};
+const hist = (name, args, more) => add(`hist ${name}`, ["hist", ...args], told(talks, more));
+const ALPHA = ["--cwd", "/repo/alpha"];
+hist("in a directory", ALPHA);
+hist("everywhere", ["--all"]);
+hist("where nobody was", ["--cwd", "/repo/gamma"]);
+hist("--all --json -n 0", ["--all", "--json", "-n", "0"]);
+hist("-n 0", [...ALPHA, "-n", "0"]);
+hist("-n3", [...ALPHA, "-n3"]);
+hist("--json: nothing", ["--cwd", "/repo/gamma", "--json"]);
+hist("--full", [...ALPHA, "--full"]);
+hist("--tools", [...ALPHA, "--tools", "--json"]);
+hist("--sidechains", [...ALPHA, "--sidechains", "-n", "20"]);
+for (const source of ["claude", "codex"])
+  hist(`--source ${source}`, ["--all", `--source=${source}`]);
+for (const role of ["user", "assistant"]) hist(`--role ${role}`, [...ALPHA, "--role", role]);
+hist("--before a time", [...ALPHA, "--before", at("3-02", "00:10:00")]);
+hist("--before a day", [...ALPHA, "--before=2024-03-02"]);
+for (const [name, place] of [
+  ["its own cursor", `${at("3-02", "00:10:00")}|${ID}|`],
+  ["a cursor of another session", `${at("3-02", "00:10:00")}|rollout-2024-03-02T08-00-00-aaaa|`],
+])
+  for (const offset of [0, 1000])
+    hist(`--before ${name}, ${offset}`, [...ALPHA, "-n", "2", "--before", `${place}${offset}`]);
+hist("--before what is no cursor", [...ALPHA, "--before", "a|b|c"], {
+  handback: "an order only JavaScript has",
+});
+hist("--source of nobody", ["--source", "gemini"], { handback: "yargs has the message" });
+hist("--help", ["--help"], { handback: "yargs lays its help out itself" });
+const HERE = `<HOME>/.claude/projects/$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')`;
+add("hist: in this directory", ["hist"], {
+  setup: [
+    `mkdir -p "${HERE}" && printf '%s\\n' '${line(said("user", "here", at("3-02", "00:20:00")))}' > "${HERE}/${ID}.jsonl"`,
+  ],
+});
+add("history: no transcripts", ["history", "--all"]);
+const histOf = (name, records, more = {}) =>
+  add(
+    `hist: ${name}`,
+    ["hist", "--all"],
+    told({ [`${CLAUDE}/-repo-alpha/${ID}.jsonl`]: [lines(...records), 100] }, { env: {}, ...more }),
+  );
+histOf("a line longer than a block that is read", [
+  said("user", "before", at("3-02", "01:00:00")),
+  said("assistant", "é".repeat(100_000), at("3-02", "01:00:01")),
+  said("user", "after", at("3-02", "01:00:02")),
+]);
+histOf("the other day in Greenwich", [said("user", "late", at("3-02", "23:59:59"))], {
+  env: { TZ: "America/New_York" },
+});
+histOf("half a pair in a turn", [said("user", "\ud83d", at("3-02", "01:00:00"))], {
+  handback: "only JavaScript has such strings",
+});
+histOf("a time of another form", [said("user", "x", "2024-03-02T01:00:00Z")], {
+  handback: "an order only JavaScript has",
+});
+histOf("a time zone that has no file", [said("user", "x", at("3-02", "01:00:00"))], {
+  env: { TZ: "Nowhere/Else" },
+  handback: "JavaScript has a list of its own",
+});
+histOf("an empty time zone", [said("user", "x", at("3-02", "01:00:00"))], { env: { TZ: "" } });
+histOf("a day that is none", [said("user", "x", "2024-02-31T01:00:00.000Z")], {
+  handback: "what JavaScript takes it for",
+});
+const MOST = 41;
+add(
+  "hist: more sessions than are looked at",
+  ["hist", "--all", "-n", "0"],
+  told(
+    Object.fromEntries(
+      Array.from({ length: MOST }, (_, i) => [
+        `${CLAUDE}/-repo-alpha/s${i}.jsonl`,
+        [lines(said("user", `turn ${i}`, at("3-02", `01:00:${10 + i}`))), 1000 - i],
+      ]),
+    ),
+  ),
+);
+
 add("ls --help", ["ls", "--help"], { handback: "yargs lays its help out itself" });
 add("ps --help", ["ps", "-h"], { handback: "yargs lays its help out itself" });
 add("send --help", ["send", "--help"]);

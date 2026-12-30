@@ -6,8 +6,9 @@
  * rewrites tests/fixtures/front-door/decisions.jsonl (command lines and states,
  * each with the decision of ts/frontDoor/reference.ts), probes.json (vectors
  * for the predicates behind the probes) and sources.txt (a hash of each file
- * whose logic the front door re-implements). ts/frontDoor/reference.spec.ts
- * fails when a committed fixture differs from what this file generates.
+ * whose logic the front door re-implements), and rs/src/ay-help.txt (`ay help`,
+ * which the binary prints itself). ts/frontDoor/reference.spec.ts fails when a
+ * committed file differs from what this one generates.
  *
  * Deterministic: a fixed seed, its own generator of pseudo-random numbers, no
  * clock. Only the vectors built from real directory trees touch the file
@@ -32,6 +33,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentYesFlagNames } from "../parseCliArgs.ts";
+import { helpText } from "../subcommands.ts";
 import { compareVersions } from "../versionChecker.ts";
 import {
   ALL_CLEAR,
@@ -59,6 +61,8 @@ import {
 
 export const SEED = 20261205;
 export const FIXTURE_DIR = path.join(REPO_ROOT, "tests", "fixtures", "front-door");
+/** `ay help` as the binary prints it. */
+export const HELP_FILE = path.join(REPO_ROOT, "rs", "src", "ay-help.txt");
 
 // ---------------------------------------------------------------------------
 // Random streams
@@ -1305,8 +1309,9 @@ function main(): void {
   writeFileSync(path.join(FIXTURE_DIR, "decisions.jsonl"), decisionsText(cases));
   writeFileSync(path.join(FIXTURE_DIR, "probes.json"), probesText());
   writeFileSync(path.join(FIXTURE_DIR, "sources.txt"), sourcesText());
+  writeFileSync(HELP_FILE, helpText());
   process.stdout.write(
-    `wrote ${cases.length} cases, probes.json and sources.txt to ${FIXTURE_DIR}\n`,
+    `wrote ${cases.length} cases, probes.json and sources.txt to ${FIXTURE_DIR}, and ${HELP_FILE}\n`,
   );
 }
 
