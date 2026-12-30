@@ -95,7 +95,67 @@ impl Lab<'_> {
         running
     }
 
+    fn check_weblm(&self, v1: &str) {
+        let store = self.home.join(".agent-yes/modules");
+        let record = store.join("weblm.json");
+        let snapshot = || {
+            let entry: serde_json::Value =
+                serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+            let id = entry["current"]["weblm_v1"].as_str().unwrap();
+            store.join(format!("weblm-{id}.js"))
+        };
+        // No directory search, no generic installation by name.
+        fs::write(self.home.join("weblm.js"), "throw Error('untrusted')").unwrap();
+        self.call(&["mod", "add", "sample"], 1);
+        self.call(&["mod", "run", "weblm", "--help"], 1);
+        self.call(&["mod", "update", "weblm"], 1);
+        assert!(!record.exists());
+        self.call(&["mod", "add", "weblm"], 0);
+        assert!(
+            String::from_utf8_lossy(&self.call(&["mod", "ls"], 0).stdout)
+                .contains("(experimental Claude reader)")
+        );
+        let first = snapshot();
+        assert_eq!(
+            fs::read(&first).unwrap(),
+            include_bytes!("../src/command_mod/reader.js")
+        );
+        self.call(&["mod", "add", "weblm"], 1);
+        let help = self.call(&["weblm", "--help"], 0).stdout;
+        assert!(String::from_utf8_lossy(&help).contains("claude tail SESSION_ID"));
+        assert_eq!(
+            self.call(&["mod", "run", "weblm", "--help"], 0).stdout,
+            help
+        );
+        let denied = self.call(&["weblm", "claude", "ls", "--json"], 2);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&denied.stdout).unwrap()["error"],
+            "profile_required"
+        );
+        self.call(&["mod", "update", "weblm"], 0);
+        assert_ne!(snapshot(), first);
+        self.call(&["mod", "rollback", "weblm"], 0);
+        assert_eq!(snapshot(), first);
+        // The existing explicit library form is still available for this name.
+        self.call(&["mod", "update", "weblm", v1], 0);
+        assert_eq!(self.call(&["weblm"], 0).stdout, b"v1|5:weblm\n");
+        self.call(&["mod", "rollback", "weblm"], 0);
+        assert_eq!(self.call(&["weblm", "--help"], 0).stdout, help);
+        fs::remove_file(&first).unwrap();
+        symlink(self.home.join("weblm.js"), &first).unwrap();
+        self.call(&["mod", "run", "weblm", "--help"], 1);
+        self.call(&["mod", "rm", "weblm"], 0);
+        self.call(&["mod", "run", "weblm", "--help"], 1);
+        assert!(!record.exists());
+        let config = self.home.join(".agent-yes.config.json");
+        fs::write(&config, r#"{"clis":{"weblm":{}}}"#).unwrap();
+        self.call(&["mod", "add", "weblm"], 1);
+        fs::remove_file(&config).unwrap();
+        fs::remove_file(self.home.join("weblm.js")).unwrap();
+    }
+
     fn check(&self, v1: &str, v2: &str, missing: &str) {
+        self.check_weblm(v1);
         assert!(self.call(&["mod", "ls"], 0).stdout.is_empty());
         for name in [
             "ls",

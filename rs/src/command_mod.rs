@@ -13,7 +13,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const HELP: &str = "ay mod add NAME FILE
+const HELP: &str =
+    "ay mod add weblm             install the experimental read-only Claude Cloud reader
+ay mod update weblm          install this release's reader snapshot
+ay mod add NAME FILE
 ay mod ls
 ay mod run NAME [ARGS...]   or   ay NAME [ARGS...]
 ay mod update NAME FILE
@@ -28,6 +31,9 @@ Use a macOS or dynamically linked Linux runner and a matching library exporting 
 // including when the module's own arguments contain --cli or --worktree.
 // This protocol only accepts catalog operations, never a path to execute.
 const WORKER: &str = "--cli=ay-mod-v1";
+
+#[cfg(unix)]
+mod weblm;
 
 pub(crate) const NODE_HINT: &str = "AGENT_YES_MOD_NODE";
 
@@ -185,8 +191,31 @@ mod unix {
 
     #[derive(Serialize, Deserialize)]
     struct Entry {
-        current: String,
-        previous: Option<String>,
+        current: Snapshot,
+        previous: Option<Snapshot>,
+    }
+
+    // Native entries retain their original string encoding. Only the explicit
+    // fileless WebLM operation can install the packaged browser program.
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
+    enum Snapshot {
+        Native(String),
+        Weblm { weblm_v1: String },
+    }
+
+    impl Snapshot {
+        fn id(&self) -> &str {
+            match self {
+                Self::Native(id) | Self::Weblm { weblm_v1: id } => id,
+            }
+        }
+        fn path(&self, dir: &Path) -> PathBuf {
+            match self {
+                Self::Native(id) => dir.join(format!("module-{id}{}", env::consts::DLL_SUFFIX)),
+                Self::Weblm { weblm_v1: id } => dir.join(format!("weblm-{id}.js")),
+            }
+        }
     }
 
     fn private(meta: &fs::Metadata) -> bool {
@@ -210,7 +239,7 @@ mod unix {
         Ok(true)
     }
 
-    fn open(path: &Path, lock: bool) -> Result<File> {
+    pub(super) fn open(path: &Path, lock: bool) -> Result<File> {
         let file = OpenOptions::new()
             .read(true)
             .write(lock)
@@ -230,7 +259,12 @@ mod unix {
         let file = open(&entry(dir, name), false)
             .with_context(|| format!("cannot read registration for '{name}' (see ay mod ls)"))?;
         let record: Entry = serde_json::from_reader(file).context("invalid module registration")?;
-        for id in std::iter::once(&record.current).chain(&record.previous) {
+        for snapshot in std::iter::once(&record.current).chain(&record.previous) {
+            ensure!(
+                name == "weblm" || matches!(snapshot, Snapshot::Native(_)),
+                "invalid module registration"
+            );
+            let id = snapshot.id();
             ensure!(
                 id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
                 "invalid snapshot ID"
@@ -239,26 +273,29 @@ mod unix {
         Ok(record)
     }
 
-    fn library(dir: &Path, id: &str) -> PathBuf {
-        dir.join(format!("module-{id}{}", env::consts::DLL_SUFFIX))
-    }
-
-    fn snapshot(dir: &Path, source: &OsStr) -> Result<String> {
-        let mut input = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(source)
-            .context("cannot open local library file")?;
-        ensure!(
-            input.metadata()?.is_file(),
-            "expected a regular library file"
-        );
+    fn snapshot(dir: &Path, name: &str, source: Option<&OsString>) -> Result<Snapshot> {
         let mut copy = NamedTempFile::new_in(dir)?;
-        io::copy(&mut input, &mut copy)?;
-        copy.as_file().sync_all()?;
         let id = Uuid::new_v4().simple().to_string();
-        copy.persist_noclobber(library(dir, &id))?;
-        Ok(id)
+        let snapshot = if let Some(source) = source {
+            let mut input = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(source)
+                .context("cannot open local library file")?;
+            ensure!(
+                input.metadata()?.is_file(),
+                "expected a regular library file"
+            );
+            io::copy(&mut input, &mut copy)?;
+            Snapshot::Native(id)
+        } else {
+            ensure!(name == "weblm", "{HELP}");
+            copy.write_all(weblm::READER.as_bytes())?;
+            Snapshot::Weblm { weblm_v1: id }
+        };
+        copy.as_file().sync_all()?;
+        copy.persist_noclobber(snapshot.path(dir))?;
+        Ok(snapshot)
     }
 
     fn list(dir: &Path) -> Result<()> {
@@ -280,8 +317,12 @@ mod unix {
         for name in names {
             let e = read(dir, &name)?;
             println!(
-                "{name}  {}{}",
-                e.current,
+                "{name}  {}{}{}",
+                e.current.id(),
+                match e.current {
+                    Snapshot::Native(_) => "",
+                    Snapshot::Weblm { .. } => "  (experimental Claude reader)",
+                },
                 if e.previous.is_some() {
                     "  (rollback available)"
                 } else {
@@ -308,21 +349,20 @@ mod unix {
         } else {
             let next = match op {
                 "add" => Entry {
-                    current: snapshot(dir, file.unwrap())?,
+                    current: snapshot(dir, name, file)?,
                     previous: None,
                 },
                 "update" => {
                     let old = read(dir, name)?;
                     Entry {
-                        current: snapshot(dir, file.unwrap())?,
+                        current: snapshot(dir, name, file)?,
                         previous: Some(old.current),
                     }
                 }
                 "rollback" => {
                     let mut old = read(dir, name)?;
                     let previous = old.previous.as_mut().context("no previous snapshot")?;
-                    open(&library(dir, previous), false)
-                        .context("previous snapshot unavailable")?;
+                    open(&previous.path(dir), false).context("previous snapshot unavailable")?;
                     std::mem::swap(&mut old.current, previous);
                     old
                 }
@@ -364,7 +404,11 @@ mod unix {
             ("run", _) if worker => {
                 ensure!(directory(&dir, false)?, "unknown command '{name}'");
                 let record = read(&dir, name)?;
-                invoke(&library(&dir, &record.current), &args[1..])
+                let path = record.current.path(&dir);
+                match record.current {
+                    Snapshot::Native(_) => invoke(&path, &args[1..]),
+                    Snapshot::Weblm { .. } => weblm::run(&dir, open(&path, false)?, &args[2..]),
+                }
             }
             ("run", _) => {
                 // Replace only this CLI invocation. A long-running command
@@ -374,6 +418,10 @@ mod unix {
                     .args(args)
                     .exec();
                 Err(error).context("cannot start the native command worker")
+            }
+            ("add" | "update", []) if name == "weblm" => {
+                change(&dir, op, name, None)?;
+                Ok(0)
             }
             ("add" | "update", [_]) | ("rollback" | "rm", []) => {
                 change(&dir, op, name, rest.first())?;

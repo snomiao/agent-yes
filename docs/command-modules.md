@@ -11,7 +11,52 @@ environment and start processes. Its initializers can execute before the host
 can even check the entry point. Process isolation keeps native code out of
 the server. It provides no security sandbox.
 
-## Try a command
+## Experimental WebLM reader
+
+Run `ay mod add weblm` once for each user who wants the reader. Installing or
+upgrading the CLI never registers it automatically. The command copies the browser
+program packaged with this release to your module catalog. It needs no file
+argument, download, compiler or browser connection. Other modules still
+require an explicit trusted local library file.
+
+To read an existing [Claude Code Cloud](https://code.claude.com/docs/en/claude-code-on-the-web)
+session, install a trusted local `rech` separately and select a signed-in
+Chrome profile with local management access. Use the exact `session_` or
+`cse_` ID from the session's address.
+
+```sh
+ay mod add weblm
+ay mod ls
+export RECHROME_PROFILE="Profile 1"
+ay weblm claude ls --json
+ay weblm claude tail session_Example --json
+```
+
+The two read commands produce results like these synthetic examples.
+
+```json
+{"ok":true,"sessions":[{"id":"session_Example","title":"Example","status":"idle"}]}
+{"ok":true,"id":"session_Example","status":"idle","text":"Ready."}
+```
+
+The reader uses background tabs and limits results to rendered sessions
+and visible assistant text. A `working` reply can be partial. The other
+states are `idle`, `needs_input` and `unknown`. The latter covers missing or
+conflicting signals. The reader never answers a request, creates a cloud
+session, or starts audio. It fails on ambiguous tabs, changed session IDs
+or an unrecognized page. Read failures return exit 2 and a JSON error
+such as `{"ok":false,"error":"no_reply"}`. Site layout changes can affect
+the reader. Keep the output and browser logs private.
+
+Check for `(experimental Claude reader)` beside `weblm` in `ay mod ls`.
+The reader runs only in the command worker. Update the installed browser
+program explicitly with `ay mod update weblm`, revert to the previous snapshot
+with `ay mod rollback weblm`, or unregister it with `ay mod rm weblm`.
+An explicit `ay mod add weblm FILE` still registers a trusted native library.
+On a machine with both old and new runners, use the same or a newer version
+to manage the experimental registration.
+
+## Try a native command
 
 Save this example as `hello.rs`.
 
@@ -66,7 +111,8 @@ dependency, roll back or update with a compatible build.
   `$AGENT_YES_HOME/modules`. The store and its parent must be user-owned
   directories with no group or other write access. A repository, its
   `.env` file and the command search path cannot register modules.
-- Add and update copy the named regular file. Writers take a lock and
+- Add and update copy the supplied library or the packaged reader.
+  Writers take a lock and
   replace a per-name record by atomic rename. Each invocation opens an
   absolute snapshot path once. A running call finishes with its original
   code. Listing and changes never open a library for execution.
@@ -124,3 +170,12 @@ AY_TEST_MOD_JS="$PWD/dist/agent-yes.js" cargo test --manifest-path rs/Cargo.toml
 The Node test suite also runs `ts/tests/command-mod-node.spec.ts` when
 both entries are built on macOS or Linux. It checks callbacks with Bun
 absent, with an empty search directory and with a custom launcher.
+
+With Node 22 and a cached Playwright Chromium, run the WebLM CLI checks
+offline. The checks install the module into a disposable user home and
+intercept browser requests with synthetic pages.
+
+```sh
+node rs/tests/weblm/check.mjs
+node rs/tests/weblm/check.mjs dist/agent-yes.js
+```
