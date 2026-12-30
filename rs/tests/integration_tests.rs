@@ -399,7 +399,11 @@ fn test_help() {
     cmd.arg("--help")
         .assert()
         .success()
-        .stdout(predicates::str::contains("Automated interaction wrapper"));
+        .stdout(predicates::str::contains(
+            "Meta-harness for driving and coordinating agent harnesses",
+        ))
+        .stdout(predicates::str::contains("--auto=no"))
+        .stdout(predicates::str::contains("Ctrl+Y"));
 }
 
 #[test]

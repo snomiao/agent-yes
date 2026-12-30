@@ -84,6 +84,11 @@ If `ay` does not start after an update: install again (`bun i -g agent-yes@lates
 
 ## Features
 
+Auto-yes is on by default. Run `ay --auto=no codex` to start in manual mode.
+`ay attach <pid>` keeps the running session's mode. Press **Ctrl+Y** to toggle it.
+Turning auto-yes on rechecks the current screen and can immediately confirm a
+highlighted approval. Turning it off cancels pending Enter presses and retries.
+
 When auto-yes is enabled, advertised queued-message immediate-send hints are triggered
 automatically without appending Enter: Alt+M for `agy` (`(alt+m to send immediately)`)
 and Ctrl+X Ctrl+S for `claude` / `glm` (`ctrl+x ctrl+s to send now`). Spinner redraws

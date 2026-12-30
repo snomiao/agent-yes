@@ -467,7 +467,7 @@ pub(crate) struct Args {
     #[arg(long, default_value = "false")]
     verbose: bool,
 
-    /// Auto-yes mode (yes/no)
+    /// Auto-yes mode (yes/no). Use --auto=no to start in manual mode. Ctrl+Y toggles it during a session.
     #[arg(long, default_value = "yes")]
     auto: String,
 

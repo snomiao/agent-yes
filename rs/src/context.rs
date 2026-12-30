@@ -3101,8 +3101,16 @@ impl AgentContext {
     async fn toggle_auto_yes(&mut self) {
         self.auto_yes_enabled = !self.auto_yes_enabled;
         if self.auto_yes_enabled {
+            // The screen may have been checked in manual mode, or its scheduled
+            // Enter cancelled. Re-evaluate the current selection on the next
+            // heartbeat even if the CLI never redraws the menu.
+            self.last_checked_screen_hash = None;
+            self.last_action_screen_hash = None;
             eprintln!("\r\n[auto-yes: ON]\r");
         } else {
+            // The heartbeat also drives already scheduled keys and retries.
+            self.end_pending_enter();
+            self.typing_sent_at = None;
             eprintln!("\r\n[auto-yes: OFF]\r");
             self.stdin_ready.ready().await;
         }
@@ -3973,6 +3981,69 @@ mod tests {
             .await;
         h.tick(30).await;
         assert_eq!(h.out.take(), "");
+    }
+
+    const CODEX_PERMISSION: &str = "\x1b[2J\x1b[H› 1. Yes, proceed (y)\r\n  2. No";
+
+    #[tokio::test]
+    async fn toggle_auto_yes_rechecks_the_visible_prompt_without_a_redraw() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.auto_yes_enabled = false;
+        h.screen(CODEX_PERMISSION).await;
+        h.ctx.idle_waiter.advance(ENTER_IDLE_WAIT_MS);
+        h.tick(0).await;
+        assert_eq!(h.out.take(), "", "manual mode must leave the prompt alone");
+
+        h.ctx.toggle_auto_yes().await;
+        h.tick(0).await;
+        assert_eq!(h.out.take(), "\r", "do not wait for the 60s idle scan");
+    }
+
+    #[tokio::test]
+    async fn toggle_auto_yes_cancels_an_unsent_enter_and_allows_a_fresh_check() {
+        let mut h = Harness::with_cli("codex");
+        h.screen(CODEX_PERMISSION).await;
+        assert!(h.ctx.pending_enter);
+        h.ctx.toggle_auto_yes().await;
+        h.ctx.idle_waiter.advance(ENTER_IDLE_WAIT_MS);
+        h.tick(0).await;
+        assert_eq!(h.out.take(), "", "the scheduled Enter must be cancelled");
+
+        h.ctx.toggle_auto_yes().await;
+        h.tick(0).await;
+        assert_eq!(
+            h.out.take(),
+            "\r",
+            "the cancelled match must not suppress a new one"
+        );
+    }
+
+    #[tokio::test]
+    async fn toggle_auto_yes_cancels_retries_after_the_first_enter() {
+        let mut h = Harness::with_cli("codex");
+        h.screen(CODEX_PERMISSION).await;
+        h.ctx.idle_waiter.advance(ENTER_IDLE_WAIT_MS);
+        h.tick(0).await;
+        assert_eq!(h.out.take(), "\r");
+
+        h.ctx.toggle_auto_yes().await;
+        h.tick(ENTER_RETRY_1_MS + 10).await;
+        assert_eq!(h.out.take(), "", "no retry after switching to manual");
+        assert!(!h.ctx.pending_enter);
+    }
+
+    #[tokio::test]
+    async fn toggle_auto_yes_respects_a_selection_changed_in_manual_mode() {
+        let mut h = Harness::with_cli("codex");
+        h.screen(CODEX_PERMISSION).await;
+        h.ctx.toggle_auto_yes().await;
+        h.screen("\x1b[2J\x1b[H  1. Yes, proceed (y)\r\n› 2. No")
+            .await;
+        h.ctx.toggle_auto_yes().await;
+        h.ctx.idle_waiter.advance(ENTER_IDLE_WAIT_MS);
+        h.tick(0).await;
+        assert_eq!(h.out.take(), "", "never replay the previous selection");
+        assert!(!h.ctx.pending_enter);
     }
 
     #[tokio::test]
