@@ -1,6 +1,9 @@
 //! Optional local library build of the bundled Codex Cloud command.
 #[path = "../../rs/src/codex_cloud.rs"]
 mod codex_cloud;
+#[allow(dead_code)]
+#[path = "../../rs/src/own_env.rs"]
+mod own_env;
 use std::{
     ffi::{c_char, c_int, CStr, OsStr},
     os::unix::ffi::OsStrExt,

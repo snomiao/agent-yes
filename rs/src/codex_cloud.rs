@@ -19,7 +19,9 @@ relay IDs. A --profile after the CLI name selects a native Codex configuration.
 Use -- before a literal task that begins with a command word.";
 
 fn manager() -> Result<Command, &'static str> {
-    let mut cmd = Command::new(env::current_exe().map_err(|_| "cannot identify ay host")?);
+    let mut cmd = crate::own_env::own_env(Command::new(
+        env::current_exe().map_err(|_| "cannot identify ay host")?,
+    ));
     cmd.env("AGENT_YES_NO_UPDATE", "1");
     Ok(cmd)
 }

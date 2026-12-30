@@ -527,7 +527,6 @@ export function parseCliArgs(
   // `yargsConsumed`, this includes no-default options (--timeout, --prompt…)
   // whether or not they were passed.
   const knownAyFlags = new Set<string>(optionNames(yargsInstance).map((k) => `--${k}`));
-  knownAyFlags.delete("--profile");
 
   // Extract cli args and dash prompt (same logic as cli.ts:76-91)
   const optionalIndex = (e: number) => (0 <= e ? e : undefined);
@@ -631,6 +630,7 @@ export function parseCliArgs(
       "",
   );
   const isCodexCli = resolvedCli === "codex" || resolvedCli.startsWith("codex-");
+  if (isCodexCli) knownAyFlags.delete("--profile");
   const wrapperOpts = {
     valueOpts: valueOptionNames(yargsInstance),
     boolOpts: booleanOptionNames(yargsInstance),

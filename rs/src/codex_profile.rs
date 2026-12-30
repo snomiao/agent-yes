@@ -55,7 +55,8 @@ fn resolve(mut registry: Registry, query: Option<&str>) -> Result<Option<Profile
 }
 
 async fn verify(account: &Profile) -> Result<()> {
-    let mut child = tokio::process::Command::new("codex")
+    let cmd = agent_yes::own_env::own_env(std::process::Command::new("codex"));
+    let mut child = tokio::process::Command::from(cmd)
         .args(["app-server", "--listen", "stdio://"])
         .current_dir(&account.home)
         .env("CODEX_HOME", &account.home)

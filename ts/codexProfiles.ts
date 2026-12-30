@@ -1,3 +1,4 @@
+import { ownEnv, ownValue } from "./ownEnv.ts";
 import { matchProfile } from "./profileSelector.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -72,11 +73,9 @@ export function matchCodexProfile(registry: Registry, query?: string) {
 }
 
 const conflicts = ["CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "CODEX_SQLITE_HOME", "OPENAI_API_KEY"];
-function loginEnv(home: string) {
-  const env = { ...process.env, CODEX_HOME: home } as NodeJS.ProcessEnv;
-  for (const key of conflicts) delete env[key];
-  return env;
-}
+// Node omits undefined variables when spawning. A login must use the
+// selected home independently of ambient key and state overrides.
+const withoutOverrides = Object.fromEntries(conflicts.map((key) => [key, undefined]));
 
 // Speak only the account methods. Do not log the server stream, login details
 // or browser sign-in flow. Opening a thread is unnecessary.
@@ -91,7 +90,7 @@ async function inspect(
 }> {
   const child = spawn("codex", ["app-server", "--listen", "stdio://"], {
     cwd: home,
-    env: loginEnv(home),
+    env: { ...ownEnv(), ...withoutOverrides, CODEX_HOME: home },
     stdio: ["pipe", "pipe", "ignore"],
     windowsHide: true,
   });
@@ -209,7 +208,7 @@ async function add(
   if (label && !key && !current && !dir) throw new Error("--email is only for API keys");
   if (dir !== undefined && (current || !path.isAbsolute(dir)))
     throw new Error("Choose --current or --home ABSOLUTE_DIR");
-  const base = current ? process.env.CODEX_HOME || path.join(homedir(), ".codex") : dir;
+  const base = current ? ownValue("CODEX_HOME") || path.join(homedir(), ".codex") : dir;
   // Separate random paths let removal preserve the old login even when an
   // operator later reuses the alias for a different account.
   const target = base ?? path.join(homedir(), ".codex-profiles", randomUUID());
@@ -218,7 +217,7 @@ async function add(
     const code = await new Promise<number | null>((resolve, reject) => {
       spawn("codex", key ? ["login", "--with-api-key"] : ["login"], {
         cwd: target,
-        env: loginEnv(target),
+        env: { ...ownEnv(), ...withoutOverrides, CODEX_HOME: target },
         stdio: key ? ["inherit", "ignore", "ignore"] : "inherit",
       })
         .once("error", reject)
