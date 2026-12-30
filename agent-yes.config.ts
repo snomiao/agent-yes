@@ -5,7 +5,12 @@ import { defineCliYesConfig } from "./ts/defineConfig.ts";
 import { loadSharedCliDefaults } from "./ts/configShared.ts";
 import { deepMixin } from "./ts/utils.ts";
 import { logger } from "./ts/logger.ts";
-import { loadCascadingConfig, ensureSchemaInConfigFiles } from "./ts/configLoader.ts";
+import {
+  ensureSchemaInConfigFiles,
+  LEGACY_CONFIGS,
+  loadCascadingConfig,
+  projectConfigDir,
+} from "./ts/configLoader.ts";
 
 logger.debug("loading cli-yes.config.ts from " + import.meta.url);
 
@@ -24,6 +29,7 @@ if (process.argv[2] !== "fleet") {
 // 3. [package-dir]/.agent-yes.config.[json/yml/yaml]
 // 4. Legacy TS configs: ~/.agent-yes/config.ts, ./node_modules/.agent-yes/config.ts, ./.agent-yes/config.ts
 // 5. Default config (defined below)
+// Those of the project do not count in a run of `ay box`.
 
 // Determine config directory with 3-tier fallback
 const configDir = await (async () => {
@@ -52,17 +58,13 @@ const configDir = await (async () => {
 const cascadingConfig = await loadCascadingConfig();
 
 // For backwards compatibility: also load legacy TS configs
-const legacyConfigs = await Promise.all([
-  import(path.resolve(os.homedir(), ".agent-yes/config.ts"))
-    .catch(() => ({ default: {} }))
-    .then((mod) => mod.default),
-  import(path.resolve(process.cwd(), "node_modules/.agent-yes/config.ts"))
-    .catch(() => ({ default: {} }))
-    .then((mod) => mod.default),
-  import(path.resolve(process.cwd(), ".agent-yes/config.ts"))
-    .catch(() => ({ default: {} }))
-    .then((mod) => mod.default),
-]);
+const projectDir = projectConfigDir();
+const legacyConfigs = await Promise.all(
+  [
+    path.resolve(os.homedir(), ".agent-yes/config.ts"),
+    ...(projectDir === null ? [] : LEGACY_CONFIGS.map((name) => path.resolve(projectDir, name))),
+  ].map((file) => import(file).catch(() => ({ default: {} })).then((mod) => mod.default)),
+);
 
 // Merge all configs: default -> cascading -> legacy TS
 export default deepMixin(await getDefaultConfig(), cascadingConfig, ...legacyConfigs);

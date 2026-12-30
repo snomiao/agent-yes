@@ -429,6 +429,16 @@ fn get_home_dir() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
+/// Where the project's settings are, if they count. (`projectConfigDir` in
+/// ts/configLoader.ts.) They say what runs on the host, so in a run of `ay box` they do
+/// not: its agent can write them.
+fn project_dir() -> Option<PathBuf> {
+    match std::env::var_os("AY_BOX_RUN") {
+        Some(_) => None,
+        None => std::env::current_dir().ok(),
+    }
+}
+
 /// Load configs from cascading locations and merge them
 /// Priority (highest to lowest): project-dir > home-dir > exe-dir
 pub fn load_cascading_config() -> ConfigFile {
@@ -449,7 +459,7 @@ pub fn load_cascading_config() -> ConfigFile {
     }
 
     // 3. Load from current working directory (highest priority)
-    if let Ok(cwd) = std::env::current_dir() {
+    if let Some(cwd) = project_dir() {
         let config = load_config_from_dir(&cwd);
         merged.merge(config);
     }
