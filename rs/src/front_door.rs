@@ -1558,6 +1558,16 @@ pub fn parent_inferable_state(
         if rec.get("status").and_then(|v| v.as_str()) == Some("exited") {
             continue;
         }
+        // A row that names no agent (a recovered "unknown" row, a shell lane)
+        // is never a parent (ts/attributableAgent.ts). Only a line that SAYS so
+        // is skipped: a line without a cli may be a partial update of an agent.
+        if rec
+            .get("cli")
+            .and_then(|v| v.as_str())
+            .is_some_and(|cli| !agent_yes::pid_store::is_attributable_agent_cli(cli))
+        {
+            continue;
+        }
         for key in ["pid", "wrapper_pid"] {
             if let Some(p) = rec.get(key).and_then(|v| v.as_u64()) {
                 if let Ok(p) = u32::try_from(p) {
@@ -2225,6 +2235,24 @@ not json
             None,
             Some(Some(pids)),
             || Some(vec![8000, 2221])
+        ));
+        // A row that names no agent is no parent: the launcher skips it.
+        let non_agents = r#"{"pid":8000,"cli":"unknown","status":"active"}
+{"pid":1111,"wrapper_pid":1110,"cli":"zsh","status":"active"}
+"#;
+        assert!(!parent_inferable_state(
+            false,
+            None,
+            Some(Some(non_agents)),
+            chain
+        ));
+        let with_agent =
+            format!("{non_agents}{{\"pid\":3333,\"cli\":\"claude\",\"status\":\"active\"}}\n");
+        assert!(parent_inferable_state(
+            false,
+            None,
+            Some(Some(&with_agent)),
+            || Some(vec![8000, 3333])
         ));
         // AGENT_YES_PID set, or the opt-out: the launcher does not look.
         assert!(!parent_inferable_state(true, None, Some(Some(pids)), chain));

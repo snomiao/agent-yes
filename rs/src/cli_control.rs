@@ -617,7 +617,13 @@ fn resolve_sender_context() -> SenderContext {
 
     let mut by_pid: HashMap<u32, PidRecord> = HashMap::new();
     let mut by_wrapper: HashMap<u32, PidRecord> = HashMap::new();
-    for r in records {
+    // Only rows that name a real agent can be a sender: a recovered `unknown`
+    // row or a shell lane is a human terminal, whose message goes out plain.
+    // Mirrors computeSenderVia in ts/subcommands.ts.
+    for r in records
+        .into_iter()
+        .filter(|r| crate::pid_store::is_attributable_agent_cli(&r.cli))
+    {
         if let Some(w) = r.wrapper_pid {
             if r.status != "exited" {
                 by_wrapper.insert(w, r.clone());

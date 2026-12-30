@@ -1117,6 +1117,12 @@ fn reader_key() -> Native<String> {
             ..Default::default()
         },
     )?;
+    // The same rows `ay send` accepts as a sender (resolve_sender_context), so a
+    // human terminal's reads and sends share the "human" key.
+    let records: Vec<_> = records
+        .into_iter()
+        .filter(|r| crate::pid_store::is_attributable_agent_cli(&r.record.cli))
+        .collect();
     let by_pid = |pid: u32| {
         records
             .iter()

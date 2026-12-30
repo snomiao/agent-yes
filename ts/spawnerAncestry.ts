@@ -16,6 +16,7 @@
  * Never invents a parent: no registered ancestor ⇒ undefined ⇒ top-level agent.
  */
 
+import { isAttributableAgent } from "./attributableAgent.ts";
 import { readGlobalPids, type GlobalPidRecord } from "./globalPidIndex.ts";
 import {
   ageMatchesRegistration,
@@ -30,7 +31,10 @@ export async function parentFromAncestry(
   table: Map<number, ProcRow>,
   selfPid: number = process.pid,
 ): Promise<number | undefined> {
-  const live = records.filter((r) => r.status !== "exited");
+  // Only a real agent is a parent. A recovered `unknown` row or a shell lane
+  // above an ordinary terminal is skipped, so the walk goes on upward and a
+  // human's launch stays top-level (see attributableAgent.ts).
+  const live = records.filter((r) => r.status !== "exited" && isAttributableAgent(r));
   const byPid = (pid: number) =>
     live.find((r) => r.wrapper_pid === pid) ?? live.find((r) => r.pid === pid) ?? null;
   const hit = await findAgentAncestor(

@@ -48,7 +48,11 @@ pub fn reply_target(spawner: &InitSpawner) -> String {
 /// Prefers a LIVE record: a recycled wrapper pid can also match an old exited
 /// entry, and addressing a dead agent's fifo is worse than staying quiet.
 pub fn spawner_from_records(records: &[PidRecord], parent_pid: u32) -> Option<InitSpawner> {
-    let mut matches = records.iter().filter(|r| r.wrapper_pid == Some(parent_pid));
+    // A row that names no agent (recovered `unknown`, a shell lane) is nobody
+    // to report to. Mirrors spawnerFromRecords in ts/parentLink.ts.
+    let mut matches = records.iter().filter(|r| {
+        r.wrapper_pid == Some(parent_pid) && crate::pid_store::is_attributable_agent_cli(&r.cli)
+    });
     let first = matches.clone().find(|r| r.status != "exited");
     let parent = first.or_else(|| matches.next())?;
     Some(InitSpawner {
@@ -186,6 +190,18 @@ mod tests {
         assert_eq!(s.agent_id.as_deref(), Some("agt_a"));
         assert!(spawner_from_records(&recs, 12345).is_none());
         assert!(spawner_from_records(&[], 99).is_none());
+    }
+
+    #[test]
+    fn spawner_ignores_a_row_that_names_no_agent() {
+        let mut unknown = rec(100, Some(99), "active", Some("agt_unknown"));
+        unknown.cli = "unknown".into();
+        assert!(spawner_from_records(std::slice::from_ref(&unknown), 99).is_none());
+        let mut shell = rec(100, Some(99), "active", Some("agt_shell"));
+        shell.cli = "zsh".into();
+        let agent = rec(200, Some(99), "active", Some("agt_agent"));
+        let s = spawner_from_records(&[shell, agent], 99).unwrap();
+        assert_eq!(s.agent_id.as_deref(), Some("agt_agent"));
     }
 
     #[test]

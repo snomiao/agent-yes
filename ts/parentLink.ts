@@ -14,6 +14,7 @@
  * printed in its own init block would be maddening to debug.
  */
 
+import { isAttributableAgent } from "./attributableAgent.ts";
 import { readGlobalPids, type GlobalPidRecord } from "./globalPidIndex.ts";
 import type { InitSpawner } from "./initMsg.ts";
 
@@ -46,7 +47,9 @@ export function spawnerFromRecords(
 ): InitSpawner | null {
   // Prefer a live record: a recycled wrapper pid can match an old exited entry
   // too, and reporting into a dead agent's fifo is worse than not reporting.
-  const matches = records.filter((r) => r.wrapper_pid === parentPid);
+  // A row that names no agent (a recovered `unknown` row, a shell lane) is
+  // nobody to report to: see attributableAgent.ts.
+  const matches = records.filter((r) => r.wrapper_pid === parentPid && isAttributableAgent(r));
   const parent = matches.find((r) => r.status !== "exited") ?? matches[0];
   if (!parent) return null;
   return {
