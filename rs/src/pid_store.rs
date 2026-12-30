@@ -835,6 +835,21 @@ fn store_path() -> PathBuf {
         .join("pids.jsonl")
 }
 
+/// CLIs that are interactive shells, never AI agents. Mirrors `SHELL_CLIS` in
+/// ts/attributableAgent.ts.
+pub const SHELL_CLIS: [&str; 7] = ["bash", "sh", "zsh", "fish", "cmd", "powershell", "pwsh"];
+
+/// Whether a registry row with this `cli` can stand for the agent that sent a
+/// message or spawned a child. A row recovered from a log file (`"unknown"`)
+/// proves only that some pid is alive, and a shell lane is a person typing, so
+/// neither is an agent to attribute to or to reply to: text from them is
+/// delivered plain, as user input. Mirrors `isAttributableAgentCli` in
+/// ts/attributableAgent.ts.
+pub fn is_attributable_agent_cli(cli: &str) -> bool {
+    let name = cli.trim();
+    !name.is_empty() && name != "unknown" && !SHELL_CLIS.contains(&name)
+}
+
 /// True when `body` is a slash command (`/foo`). Such a body must stay on line 1
 /// to be recognized by the CLI, so it is never wrapped. Mirrors `isSlashCommand`
 /// in ts/ayMsg.ts.
@@ -952,8 +967,9 @@ pub fn xml_attribute(value: &str) -> String {
 /// with no provenance at all.
 ///
 /// Returns `body` unchanged when there is no parent agent (a human-launched,
-/// top-level agent has no AGENT_YES_PID; a stale one names no live record) or
-/// when `body` is a slash command.
+/// top-level agent has no AGENT_YES_PID; a stale one names no live record; one
+/// naming a row that is no agent, see [`is_attributable_agent_cli`]) or when
+/// `body` is a slash command.
 pub fn wrap_spawn_prompt(body: &str) -> String {
     if is_slash_command(body) {
         return body.to_string();
@@ -964,7 +980,13 @@ pub fn wrap_spawn_prompt(body: &str) -> String {
     else {
         return body.to_string();
     };
-    let Some(parent) = PidStore::new().find_agent(env_pid) else {
+    // Only a real agent gets the envelope: a recovered `unknown` row or a shell
+    // lane under AGENT_YES_PID is a human terminal, whose prompt must reach the
+    // agent as plain user input with no reply route.
+    let Some(parent) = PidStore::new()
+        .find_agent(env_pid)
+        .filter(|p| is_attributable_agent_cli(&p.cli))
+    else {
         return body.to_string();
     };
     let nonce = {
@@ -1652,6 +1674,60 @@ mod tests {
         }
         assert_eq!(out, "hello");
     }
+    #[test]
+    fn attributable_agent_cli_excludes_unknown_and_shells() {
+        for cli in ["claude", "codex", "gemini"] {
+            assert!(is_attributable_agent_cli(cli), "{cli}");
+        }
+        for cli in ["unknown", " unknown ", "", "bash", "zsh", "pwsh"] {
+            assert!(!is_attributable_agent_cli(cli), "{cli:?}");
+        }
+    }
+
+    /// A launch whose AGENT_YES_PID names a row recovered from a log file
+    /// (cli "unknown") or a shell lane is a human's launch: its prompt must reach
+    /// the agent as plain user input, not as an `<ay-msg …>` with a reply route.
+    /// A real agent parent still gets the envelope.
+    #[test]
+    fn spawn_prompt_is_wrapped_only_for_a_real_agent_parent() {
+        let _g = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var_os("AGENT_YES_HOME");
+        let prev_pid = std::env::var_os("AGENT_YES_PID");
+        std::env::set_var("AGENT_YES_HOME", dir.path());
+        let line = |pid: u32, cli: &str| {
+            format!(
+                "{{\"pid\":{pid},\"cli\":\"{cli}\",\"prompt\":null,\"cwd\":\"/repo/alpha\",\"log_file\":null,\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":1,\"agent_id\":\"ab12cd34ef56\"}}\n"
+            )
+        };
+        fs::write(
+            dir.path().join("pids.jsonl"),
+            line(1111, "unknown") + &line(2222, "bash") + &line(3333, "claude"),
+        )
+        .unwrap();
+        let wrap = |pid: &str| {
+            std::env::set_var("AGENT_YES_PID", pid);
+            wrap_spawn_prompt("Remember the code word ZEBRA42.")
+        };
+        let unknown = wrap("1111");
+        let shell = wrap("2222");
+        let agent = wrap("3333");
+        match prev_home {
+            Some(v) => std::env::set_var("AGENT_YES_HOME", v),
+            None => std::env::remove_var("AGENT_YES_HOME"),
+        }
+        match prev_pid {
+            Some(v) => std::env::set_var("AGENT_YES_PID", v),
+            None => std::env::remove_var("AGENT_YES_PID"),
+        }
+        assert_eq!(unknown, "Remember the code word ZEBRA42.");
+        assert_eq!(shell, "Remember the code word ZEBRA42.");
+        assert!(agent.starts_with("<ay-msg-"), "{agent}");
+        assert!(agent.contains("reply='ay send ab12cd34ef56"), "{agent}");
+    }
+
     #[test]
     fn stream_mode_survives_registry_rewrite() {
         let record: PidRecord = serde_json::from_value(serde_json::json!({

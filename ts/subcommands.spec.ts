@@ -5830,6 +5830,54 @@ describe("subcommands.resolveResumeArgs", () => {
   });
 });
 
+// A human terminal whose AGENT_YES_PID names a row that is no agent (a row
+// recovered from a log file, cli "unknown", or a shell lane) must send PLAIN:
+// wrapping it gave the receiver a reply route, and the receiving agent then
+// answered with `ay send` instead of in its own session.
+describe("subcommands sender attribution: only real agents are senders", () => {
+  const envKey = "AGENT_YES_PID";
+  let savedEnv: string | undefined;
+  beforeEach(() => {
+    savedEnv = process.env[envKey];
+  });
+  afterEach(() => {
+    if (savedEnv === undefined) delete process.env[envKey];
+    else process.env[envKey] = savedEnv;
+  });
+
+  const register = async (cli: string, pid: number, wrapper?: number) => {
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    await appendGlobalPid({
+      pid,
+      cli,
+      prompt: null,
+      cwd: "/repo/alpha",
+      log_file: null,
+      fifo_file: null,
+      status: "active",
+      exit_code: null,
+      exit_reason: null,
+      started_at: Date.now(),
+      ...(wrapper ? { wrapper_pid: wrapper } : {}),
+      agent_id: "ab12cd34ef56",
+    });
+  };
+
+  it.each(["unknown", "zsh"])("adds no envelope when the sender row's cli is %s", async (cli) => {
+    await register(cli, 777001);
+    process.env[envKey] = "777001";
+    const { envelopeCostFor } = await loadModule();
+    expect(await envelopeCostFor("Remember the code word ZEBRA42.", false)).toBe(0);
+  });
+
+  it("still wraps a message from a real agent", async () => {
+    await register("claude", 777003, 777002);
+    process.env[envKey] = "777002";
+    const { envelopeCostFor } = await loadModule();
+    expect(await envelopeCostFor("hello", false)).toBeGreaterThan(0);
+  });
+});
+
 describe("subcommands.cmdWhoami", () => {
   const envKey = "AGENT_YES_PID";
   let savedEnv: string | undefined;

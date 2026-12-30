@@ -220,6 +220,7 @@ import {
   rowsFromXterm,
 } from "./composerGuard.ts";
 import { ownFetch } from "./ownFetch.ts";
+import { isAttributableAgent, SHELL_CLIS } from "./attributableAgent.ts";
 import { ownEnv, selfEnv, selfEnvOf } from "./ownEnv.ts";
 import { type GitInfo, parseGitStatus } from "./repoGitStatus.ts";
 
@@ -493,13 +494,19 @@ function resolveSenderVia(): Promise<{ agent: GlobalPidRecord | null; via: Sende
 }
 
 async function computeSenderVia(): Promise<{ agent: GlobalPidRecord | null; via: SenderVia }> {
-  const recs = await listRecords(undefined, {
-    all: true,
-    active: false,
-    json: false,
-    latest: false,
-    cwdScope: null,
-  });
+  // Only rows that name a real agent can be a sender. A recovered `unknown` row
+  // or a shell lane above us is a human terminal: attributing to it wrapped a
+  // person's text in an envelope with a reply route, so the receiving agent
+  // answered with `ay send` instead of in its own session. See attributableAgent.ts.
+  const recs = (
+    await listRecords(undefined, {
+      all: true,
+      active: false,
+      json: false,
+      latest: false,
+      cwdScope: null,
+    })
+  ).filter(isAttributableAgent);
   const byPid = (pid: number) =>
     recs.find((r) => r.wrapper_pid === pid) ?? recs.find((r) => r.pid === pid) ?? null;
 
@@ -6137,7 +6144,7 @@ function isTaskCounts(v: unknown): v is TaskCounts {
 // process from default.config.yaml. Type-only import of AgentCliConfig keeps the
 // heavy ts/index.ts module out of the `ay ls`/`ay status` startup path.
 /** Interactive shells agent-yes can host (`ay bash …`) — not AI agents. */
-const NON_AGENT_CLIS = new Set(["bash", "sh", "zsh", "fish", "cmd", "powershell", "pwsh"]);
+const NON_AGENT_CLIS = SHELL_CLIS;
 
 /**
  * Whether `ay send` may type a prompt into a target running `cli`. Shells are

@@ -43,6 +43,14 @@ describe("spawnerFromRecords", () => {
     expect(spawnerFromRecords([dead], 99)?.agentId).toBe("agt_old");
   });
 
+  it("ignores a row that names no agent (recovered unknown, shell lane)", () => {
+    expect(spawnerFromRecords([rec({ cli: "unknown" })], 99)).toBeNull();
+    expect(spawnerFromRecords([rec({ cli: "zsh" })], 99)).toBeNull();
+    const shell = rec({ pid: 100, cli: "bash", agent_id: "agt_shell" });
+    const agent = rec({ pid: 200, cli: "claude", agent_id: "agt_agent" });
+    expect(spawnerFromRecords([shell, agent], 99)?.agentId).toBe("agt_agent");
+  });
+
   it("normalises a missing agent_id to null so the caller falls back to the pid", () => {
     expect(spawnerFromRecords([rec({ agent_id: undefined })], 99)?.agentId).toBeNull();
   });
