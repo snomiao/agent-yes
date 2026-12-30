@@ -3,6 +3,7 @@
  * argument), never its value. Mirrors CODEX_BOOLEAN_FLAGS in rs/src/cli_control.rs.
  */
 export const CODEX_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
+  "--cloud",
   "--json",
   "--experimental-json",
   "--full-auto",

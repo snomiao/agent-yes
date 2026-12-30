@@ -78,6 +78,7 @@ printf '{"type":"result","total_cost_usd":0.0250,"usage":{"input_tokens":20,"out
 
         let plan = plan_stream_launch("claude", &[], None, true).expect("plan");
         let cfg = StreamRunConfig {
+            profile: None,
             plan,
             cwd: cwd.to_string_lossy().into_owned(),
             binary: Some(mock_cli.to_string_lossy().into_owned()),

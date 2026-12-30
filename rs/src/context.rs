@@ -373,6 +373,8 @@ pub struct AgentContext {
     codex_session_found: bool,
     /// Last bytes of the previous PTY chunk, so a session label split across reads still matches.
     codex_label_overlap: String,
+    /// Keep profile and Cloud sessions out of the default local history.
+    pub codex_session_isolated: bool,
     /// Persists a captured Codex session id (swapped out in tests).
     codex_session_store: fn(&str, &str),
     /// False for noninteractive Codex invocations (`codex exec`, `review`, ...), which
@@ -641,6 +643,7 @@ impl AgentContext {
             stdin_line_buffer: String::new(),
             codex_session_found: false,
             codex_label_overlap: String::new(),
+            codex_session_isolated: false,
             codex_session_store: codex_sessions::store_session,
             codex_startup_update_eligible: true,
             codex_restart: None,
@@ -1083,7 +1086,8 @@ impl AgentContext {
         // stdin read on each respawn can steal the next iteration's first key.
         // Keep the FIFO separate so IPC and pasted records cannot restart us.
         let mut keys = crate::codex_restart::Keys::default();
-        let local_codex = crate::cli::is_codex_family(&self.cli)
+        let local_codex = self.cli != "codex-cloud"
+            && crate::cli::is_codex_family(&self.cli)
             && (std::io::IsTerminal::is_terminal(&std::io::stdin())
                 || (self.pipe_mode && self.tty.is_some()));
         self.queue_until_ready = !self.pipe_mode && crate::pipe_input::raw_pipe_requested();
@@ -2149,6 +2153,7 @@ impl AgentContext {
         if crate::cli::is_codex_family(&self.cli)
             && self.codex_restart.is_none()
             && self.resumed.is_none()
+            && !self.codex_session_isolated
             && !self.codex_session_found
         {
             // While the startup updater may be running (picker seen, no session UI yet),

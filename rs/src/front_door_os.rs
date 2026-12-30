@@ -1059,11 +1059,7 @@ pub enum Checked {
 
 /// The clap check of 3.7 for a native vector.
 pub fn runner_accepts(vector: &[String]) -> Option<crate::cli::Args> {
-    use clap::Parser;
-    crate::cli::Args::try_parse_from(
-        std::iter::once(RUNNER_FILE.to_string()).chain(vector.iter().cloned()),
-    )
-    .ok()
+    crate::cli::parse_launch_args(RUNNER_FILE, vector).ok()
 }
 
 /// Builds the real probes, decides, and runs the clap check.

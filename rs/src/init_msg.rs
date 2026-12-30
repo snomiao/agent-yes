@@ -149,6 +149,7 @@ mod tests {
             agent_id: agent_id.map(String::from),
             title: None,
             permissions: None,
+            codex_profile: None,
             quota_wait: None,
         }
     }

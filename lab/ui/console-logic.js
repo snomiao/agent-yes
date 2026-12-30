@@ -11,7 +11,8 @@
 
 // claude is the default CLI — show the cli name only when it differs, so the
 // common case stays uncluttered and the identity (repo/branch) leads instead.
-export const cliLabel = (e) => (e.cli && e.cli !== "claude" ? e.cli : "");
+export const cliLabel = (e) =>
+  e.cli && e.cli !== "claude" ? e.cli + (e.codex_profile ? "@" + e.codex_profile : "") : "";
 
 // Collapse an arbitrary burst of notifications into one callback on the next
 // animation frame. ResizeObserver/window.resize/pointermove can all fire many

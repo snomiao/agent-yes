@@ -1653,6 +1653,8 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
     agentSection +
       `ay - agent-yes CLI: a meta-harness for agent harnesses\n` +
       `\n` +
+      `  ay [--profile=QUERY] codex-cloud     live Codex Cloud terminal (codex for local)\n` +
+      `  ay auth profiles codex --help        register, select and inspect Codex logins\n` +
       `Management:\n` +
       `  ay ls [keyword]                     list running agents (remotes from cache, refreshed\n` +
       `      [--waitFor=all|local|<alias>]     in the background; --waitFor blocks for fresh rows)\n` +
@@ -4628,12 +4630,14 @@ async function cmdLs(rest: string[]): Promise<number> {
   );
   const wrapOf = (r: GlobalPidRecord) => versionsByPid.get(r.pid)?.wrapper_version ?? "-";
   const verOf = (r: GlobalPidRecord) => versionsByPid.get(r.pid)?.cli_version ?? "-";
+  const displayCli = (r: GlobalPidRecord) =>
+    r.codex_profile ? r.cli + "@" + r.codex_profile : r.cli;
   const widths = {
     wrap: showVersions ? Math.max(4, ...records.map((r) => wrapOf(r).length)) : 0,
     ver: showVersions ? Math.max(3, ...records.map((r) => verOf(r).length)) : 0,
     cost: Math.max(4, ...records.map((r) => costOf(r).length)),
     pid: Math.max(3, ...records.map((r) => String(r.pid).length)),
-    cli: Math.max(3, ...records.map((r) => r.cli.length)),
+    cli: Math.max(3, ...records.map((r) => displayCli(r).length)),
     status: Math.max(6, ...records.map((r) => r.status.length)),
     age: Math.max(4, ...records.map((r) => ageOf(r).length)),
     cwd: Math.max(3, ...rawCwds.map((c) => c.length)),
@@ -4709,7 +4713,7 @@ async function cmdLs(rest: string[]): Promise<number> {
       label = prefix + (hasNote ? "* " : "") + deco + label;
       return {
         pid: String(r.pid),
-        cli: r.cli,
+        cli: displayCli(r),
         wrap: wrapOf(r),
         ver: verOf(r),
         status: displayStatus,
@@ -8967,17 +8971,20 @@ async function cmdSend(
     // (worktree checkouts name their purpose), so recipients don't translate
     // cwd/pid into a role by hand. Every segment is clamped to a header-safe
     // charset in identity.ts — the open tag is not nonce-protected.
-    const identity = formatIdentity({
-      cwd: sender.agent?.cwd || process.cwd(),
-      pid: sender.agent?.pid || process.pid,
-    });
+    const identity =
+      record.cli === "codex-cloud"
+        ? "relay"
+        : formatIdentity({
+            cwd: sender.agent?.cwd || process.cwd(),
+            pid: sender.agent?.pid || process.pid,
+          });
     // How strong this attribution is, stated IN the envelope — see
     // envelopeAttribution for why the mailbox file is not enough.
     ({ prefix, suffix } = buildEnvelope({
       nonce,
-      cli: sender.agent?.cli || "shell",
+      cli: record.cli === "codex-cloud" ? "local" : sender.agent?.cli || "shell",
       identity,
-      replyTarget: replyTarget || "",
+      replyTarget: record.cli === "codex-cloud" ? "" : replyTarget || "",
       via: sender.via,
       remark,
       inline: !/[\r\n]/.test(body),
@@ -10137,6 +10144,7 @@ export function stopTipForCli(cli: string, pid: number): string | null {
 /// command isn't well-known here; `ay stop` falls back to double Ctrl+C.
 export const GRACEFUL_EXIT_COMMANDS: Record<string, string> = {
   claude: "/exit",
+  "codex-cloud": "/exit",
   codex: "/exit",
   bash: "exit",
   cmd: "exit",
@@ -11827,6 +11835,10 @@ async function cmdRestart(rest: string[]): Promise<number> {
   };
   const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
   const record = await resolveOne(keyword, opts);
+  if (record.cli === "codex-cloud" || record.codex_profile)
+    throw new Error(
+      "Use the same Codex account and resume with the explicit thread ID. No session was stopped.",
+    );
   const fresh = Boolean(argv.fresh);
   const foreground = Boolean(argv.foreground);
   const scheduled = Boolean(argv.scheduled);

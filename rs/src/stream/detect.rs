@@ -92,6 +92,8 @@ pub fn with_stream_flags(cli: &str, args: &[String]) -> Vec<String> {
                 .map(String::from),
             );
         }
+        // Cloud supports exec and interactive TUI, never local app-server.
+        "codex-cloud" => return normalize_codex_exec_args(&out, true),
         "codex" | "codex-ds" | "codex-ds-direct" => {
             // If the user explicitly asked for `exec`, keep `codex exec --json`
             // (output-only). Otherwise use `codex app-server` so `--stream codex`
@@ -202,7 +204,7 @@ pub fn detect_protocol_from_args(cli: &str, args: &[String]) -> Option<StreamPro
         return Some(StreamProtocol::from_cli_hint(cli));
     }
     match cli {
-        "codex" | "codex-ds" | "codex-ds-direct" => {
+        "codex" | "codex-cloud" | "codex-ds" | "codex-ds-direct" => {
             let is_exec = args
                 .iter()
                 .take_while(|a| a.as_str() != "--")
@@ -210,10 +212,11 @@ pub fn detect_protocol_from_args(cli: &str, args: &[String]) -> Option<StreamPro
             if is_exec && has_flag_before_sep(args, "--json") {
                 return Some(StreamProtocol::Codex);
             }
-            if args
-                .iter()
-                .take_while(|a| a.as_str() != "--")
-                .any(|a| a == "app-server")
+            if cli != "codex-cloud"
+                && args
+                    .iter()
+                    .take_while(|a| a.as_str() != "--")
+                    .any(|a| a == "app-server")
             {
                 return Some(StreamProtocol::CodexAppServer);
             }
@@ -935,6 +938,22 @@ mod tests {
             SniffDecision::Passthrough("{not json}\n".into())
         );
         assert!(s.is_passthrough());
+    }
+
+    #[test]
+    fn codex_cloud_uses_cloud_exec_instead_of_local_app_server() {
+        for explicit in [true, false] {
+            let mut args = vec!["--cloud".into()];
+            if explicit {
+                args.extend(["exec".into(), "--json".into()]);
+            }
+            args.extend(["--env".into(), "saved".into(), "--".into(), "check".into()]);
+            let plan = plan_stream_launch("codex-cloud", &args, None, !explicit).unwrap();
+            assert_eq!(plan.protocol, StreamProtocol::Codex);
+            assert_eq!(plan.args, ["exec", "--json", "--cloud", "--env", "saved"]);
+            assert_eq!(plan.prompt.as_deref(), Some("check"));
+            assert!(!plan.caps.json_stdin);
+        }
     }
 
     #[test]

@@ -37,6 +37,10 @@ export function buildRustArgs(
     (arg, i) => i < optionEnd && supportedClis.includes(arg),
   );
   if (cliPositionalIndex !== -1) {
+    // Keep a login selector before the CLI. A profile after that boundary
+    // belongs to the wrapped command, including on a fresh restart.
+    if (rawRustArgs.slice(0, cliPositionalIndex).some((a) => /^--profile(=|$)/.test(a)))
+      return rawRustArgs;
     const cli = rawRustArgs[cliPositionalIndex];
     const rest = rawRustArgs.filter((_, i) => i !== cliPositionalIndex);
     return [`--cli=${cli}`, ...rest];

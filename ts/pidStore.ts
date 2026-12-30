@@ -75,6 +75,7 @@ export class PidStore {
     args,
     prompt,
     cwd,
+    codexProfile,
     wrapperPid,
     parentPid,
     permissions,
@@ -84,6 +85,7 @@ export class PidStore {
     args: string[];
     prompt?: string;
     cwd: string;
+    codexProfile?: string;
     wrapperPid?: number;
     parentPid?: number;
     permissions?: AgentPermissions;
@@ -147,6 +149,7 @@ export class PidStore {
       appendGlobalPid({
         pid,
         cli,
+        ...(codexProfile ? { codex_profile: codexProfile } : {}),
         prompt: prompt ?? null,
         cwd,
         log_file: logFile,

@@ -13,7 +13,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const HELP: &str = "ay mod add NAME FILE
+const HELP: &str = "ay mod add codex-cloud     restore the bundled command
+ay mod rm codex-cloud      disable it until restored
+ay mod add NAME FILE
 ay mod ls
 ay mod run NAME [ARGS...]   or   ay NAME [ARGS...]
 ay mod update NAME FILE
@@ -52,6 +54,11 @@ fn valid(name: &str) -> bool {
 }
 
 fn reserved(name: &str) -> bool {
+    // An explicit local build may override the bundled command.
+    // The manager retains --cli=codex-cloud for the existing PTY transport.
+    if name == "codex-cloud" {
+        return false;
+    }
     cli::is_subcommand(name, true)
         || cli::SUPPORTED_CLIS.contains(&name)
         || name.ends_with("-yes")
@@ -68,8 +75,11 @@ fn store() -> Result<PathBuf> {
     let root = if let Some(dir) = own_env::own_var("AGENT_YES_HOME") {
         PathBuf::from(dir)
     } else {
-        PathBuf::from(own_env::own_var("HOME").context("set HOME to an absolute directory")?)
-            .join(".agent-yes")
+        PathBuf::from(
+            own_env::own_var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .context("set HOME to an absolute directory")?,
+        )
+        .join(".agent-yes")
     };
     ensure!(
         root.is_absolute(),
@@ -82,7 +92,27 @@ fn entry(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.json"))
 }
 
+fn disabled(dir: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(dir.join("codex-cloud.disabled")) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(crate) fn require_cloud() -> Result<()> {
+    ensure!(
+        !disabled(&store()?)?,
+        "codex-cloud is disabled. Restore it with ay mod add codex-cloud"
+    );
+    Ok(())
+}
+
 fn shortcut(name: &str) -> bool {
+    if name == "codex-cloud" {
+        // Even when disabled, never let a command become a prompt.
+        return true;
+    }
     // Do not create a store, parse config or change the existing unknown-word
     // path for people who have never registered this particular command.
     store().is_ok_and(|dir| entry(&dir, name).is_file())
@@ -155,14 +185,52 @@ pub fn dispatch(role: &Role) -> Result<Option<i32>> {
         println!("{HELP}");
         return Ok(Some(0));
     }
+    let dir = store()?;
+    let cloud = args.get(1).is_some_and(|a| a == "codex-cloud");
+    if args == ["ls"] && !disabled(&dir)? && !entry(&dir, "codex-cloud").try_exists()? {
+        println!("codex-cloud  bundled");
+    }
+    if cloud && args[0] == "run" {
+        require_cloud()?;
+        if !entry(&dir, "codex-cloud").try_exists()? {
+            let words: Vec<_> = args[2..].iter().map(OsString::as_os_str).collect();
+            crate::codex_cloud::run(&words).map_err(|e| anyhow::anyhow!("codex-cloud: {e}"))?;
+            return Ok(Some(0));
+        }
+    }
+    let toggle = cloud && args.len() == 2 && (args[0] == "rm" || args[0] == "add");
     #[cfg(unix)]
     {
-        ensure!(cfg!(target_os = "macos") || cfg!(all(target_os = "linux", not(target_feature = "crt-static"))),
-            "native commands need macOS or a dynamically linked Linux runner (static musl builds cannot load libraries)");
+        ensure!(
+            toggle
+                || args == ["ls"]
+                || cfg!(target_os = "macos")
+                || cfg!(all(target_os = "linux", not(target_feature = "crt-static"))),
+            "native libraries need macOS or a dynamically linked Linux runner"
+        );
         unix::run(&args, worker).map(Some)
     }
     #[cfg(not(unix))]
-    bail!("native commands need macOS or a dynamically linked Linux runner")
+    {
+        if args == ["ls"] {
+            return Ok(Some(0));
+        }
+        ensure!(
+            toggle,
+            "native libraries need macOS or a dynamically linked Linux runner"
+        );
+        std::fs::create_dir_all(&dir)?;
+        let marker = dir.join("codex-cloud.disabled");
+        if args[0] == "rm" {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(marker)?;
+        } else if disabled(&dir)? {
+            std::fs::remove_file(marker)?;
+        }
+        Ok(Some(0))
+    }
 }
 
 #[cfg(unix)]
@@ -293,11 +361,36 @@ mod unix {
     }
 
     fn change(dir: &Path, op: &str, name: &str, file: Option<&OsString>) -> Result<()> {
-        ensure!(directory(dir, op == "add")?, "unknown command '{name}'");
+        let cloud = name == "codex-cloud";
+        ensure!(
+            directory(dir, op == "add" || (cloud && op == "rm"))?,
+            "unknown command '{name}'"
+        );
         let lock = open(&dir.join(".lock"), true)?;
         lock.lock()?;
         let path = entry(dir, name);
         let exists = path.try_exists()?;
+        let marker = dir.join("codex-cloud.disabled");
+        if cloud && op == "rm" {
+            // Mark first. An interrupted removal must never expose the default.
+            open(&marker, true)?;
+            if exists {
+                fs::remove_file(path)?;
+            }
+            println!("disabled {name}");
+            return Ok(());
+        }
+        if cloud && op == "add" && file.is_none() {
+            ensure!(
+                !exists,
+                "codex-cloud has a local build. Remove it first with ay mod rm codex-cloud"
+            );
+            if disabled(dir)? {
+                fs::remove_file(marker)?;
+            }
+            println!("enabled {name} (bundled)");
+            return Ok(());
+        }
         if op == "add" {
             ensure!(!exists, "'{name}' already registered, use ay mod update");
         } else {
@@ -335,6 +428,9 @@ mod unix {
             temp.flush()?;
             temp.as_file().sync_all()?;
             temp.persist(path)?;
+        }
+        if cloud && op == "add" && disabled(dir)? {
+            fs::remove_file(marker)?;
         }
         println!("{op} {name}");
         Ok(())
@@ -374,6 +470,10 @@ mod unix {
                     .args(args)
                     .exec();
                 Err(error).context("cannot start the native command worker")
+            }
+            ("add", []) if name == "codex-cloud" => {
+                change(&dir, op, name, None)?;
+                Ok(0)
             }
             ("add" | "update", [_]) | ("rollback" | "rm", []) => {
                 change(&dir, op, name, rest.first())?;

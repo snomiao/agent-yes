@@ -120,7 +120,7 @@ impl StreamProtocol {
     pub fn from_cli_hint(cli: &str) -> Self {
         match cli {
             "claude" | "glm" | "amp" | "cursor" => Self::Claude,
-            "codex" | "codex-ds" | "codex-ds-direct" => Self::Codex,
+            "codex" | "codex-cloud" | "codex-ds" | "codex-ds-direct" => Self::Codex,
             "opencode" => Self::OpenCode,
             "pi" => Self::Pi,
             "gemini" | "qwen" => Self::Gemini,

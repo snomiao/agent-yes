@@ -26,6 +26,7 @@ pub const SUPPORTED_CLIS: &[&str] = &[
     "pi",
     "agy",
     "codex",
+    "codex-cloud",
     "codex-ds",
     "codex-ds-direct",
     "copilot",

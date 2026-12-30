@@ -35,6 +35,7 @@ pub struct StreamRunConfig {
     pub plan: StreamLaunchPlan,
     pub cwd: String,
     pub binary: Option<String>,
+    pub profile: Option<String>,
     pub extra_env: HashMap<String, String>,
     pub permissions: Option<AgentPermissions>,
     pub no_tty: bool,
@@ -129,7 +130,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
 
-    let pid_store = PidStore::new();
+    let pid_store = PidStore::new().with_profile(cfg.profile.clone());
     pid_store.register_stream(
         pid,
         &cfg.plan.cli,

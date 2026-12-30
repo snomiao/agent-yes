@@ -96,7 +96,17 @@ impl Lab<'_> {
     }
 
     fn check(&self, v1: &str, v2: &str, missing: &str) {
+        assert_eq!(
+            self.call(&["mod", "ls"], 0).stdout,
+            b"codex-cloud  bundled\n"
+        );
+        self.call(&["codex-cloud", "--help"], 0);
+        self.call(&["mod", "rm", "codex-cloud"], 0);
         assert!(self.call(&["mod", "ls"], 0).stdout.is_empty());
+        self.call(&["codex-cloud", "ls"], 1);
+        self.call(&["mod", "run", "codex-cloud", "--help"], 1);
+        self.call(&["mod", "add", "codex-cloud"], 0);
+        self.call(&["codex-cloud", "--help"], 0);
         for name in [
             "ls",
             "setup",
@@ -174,7 +184,10 @@ impl Lab<'_> {
         self.call(&["mod", "rm", "sample"], 0);
         fs::remove_file(config).unwrap();
         self.call(&["mod", "run", "sample"], 1);
-        assert!(self.call(&["mod", "ls"], 0).stdout.is_empty());
+        assert_eq!(
+            self.call(&["mod", "ls"], 0).stdout,
+            b"codex-cloud  bundled\n"
+        );
     }
 }
 

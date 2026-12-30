@@ -2083,7 +2083,10 @@ fn list(args: &[String]) -> Native<i32> {
         rows.push(Row {
             cells: [
                 r.record.pid.to_string(),
-                r.record.cli.clone(),
+                match &r.record.codex_profile {
+                    Some(alias) => format!("{}@{alias}", r.record.cli),
+                    None => r.record.cli.clone(),
+                },
                 live.state.to_string(),
                 humanize_age(age),
                 cost,
@@ -3394,6 +3397,7 @@ mod tests {
                 agent_id: agent_id.map(str::to_string),
                 title: None,
                 permissions: None,
+                codex_profile: None,
                 quota_wait: None,
             },
             workdir: cwd.to_string(),
@@ -3817,6 +3821,7 @@ mod tests {
                 agent_id: Some("abcdef123456".to_string()),
                 title: None,
                 permissions: None,
+                codex_profile: None,
                 quota_wait: None,
             };
             assert_eq!(derive_last_active_at(&rec), stdin_at as f64);
@@ -3927,6 +3932,7 @@ mod tests {
                 agent_id: Some("abcdef123456".to_string()),
                 title: None,
                 permissions: None,
+                codex_profile: None,
                 quota_wait: None,
             };
             fs::write(

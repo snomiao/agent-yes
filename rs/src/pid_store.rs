@@ -29,6 +29,9 @@ pub struct PidRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     pub pid: u32,
+    /// Public-safe login alias, never the email, credential or home path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_profile: Option<String>,
     pub cli: String,
     pub prompt: Option<String>,
     pub cwd: String,
@@ -114,17 +117,29 @@ fn is_false(b: &bool) -> bool {
 }
 
 pub struct PidStore {
+    profile: Option<String>,
     path: PathBuf,
 }
 
 impl PidStore {
     pub fn new() -> Self {
-        Self { path: store_path() }
+        Self {
+            path: store_path(),
+            profile: None,
+        }
     }
 
     #[cfg(test)]
     fn with_path(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            profile: None,
+        }
+    }
+
+    pub fn with_profile(mut self, profile: Option<String>) -> Self {
+        self.profile = profile;
+        self
     }
 
     /// Pre-FIFO API kept so embedders that don't allocate a FIFO can still
@@ -214,6 +229,7 @@ impl PidStore {
             agent_id: Some(agent_id.unwrap_or_else(new_agent_id)),
             title: None,
             permissions,
+            codex_profile: self.profile.clone(),
             quota_wait: None,
         };
         // Hold the cross-runtime lock across the append so a concurrent rewrite
@@ -256,6 +272,7 @@ impl PidStore {
             agent_id: Some(new_agent_id()),
             title: None,
             permissions,
+            codex_profile: self.profile.clone(),
             quota_wait: None,
         };
         let _lock = acquire_lock(&self.path);
@@ -435,6 +452,7 @@ impl PidStore {
                     agent_id: Some(agent_id.unwrap_or_else(new_agent_id)),
                     title: None,
                     permissions: None,
+                    codex_profile: None,
                     quota_wait: None,
                 };
                 self.append(&record)
@@ -626,6 +644,7 @@ impl PidStore {
                     agent_id: Some(new_agent_id()),
                     title: None,
                     permissions: None,
+                    codex_profile: None,
                     quota_wait: None,
                 });
             }
@@ -1491,6 +1510,7 @@ mod tests {
             agent_id: None,
             title: None,
             permissions: None,
+            codex_profile: None,
             quota_wait: None,
         }];
         store.write_all(&records).unwrap();
@@ -1532,6 +1552,7 @@ mod tests {
                 agent_id: None,
                 title: None,
                 permissions: None,
+                codex_profile: None,
                 quota_wait: None,
             }])
             .unwrap();

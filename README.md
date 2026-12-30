@@ -413,6 +413,73 @@ ay claude "optimize performance"
 ay --timeout 60s claude "run all tests and commit current changes"
 ```
 
+### Codex authentication profiles and Cloud terminals
+
+The Rust runner includes `codex-cloud` by default. It needs a signed-in Codex CLI with Cloud access. It works without browser automation or additional modules. Running `ay codex-cloud` opens a terminal. In a second terminal use the full local relay ID shown by `ls`.
+
+```bash
+ay mod ls
+ay codex-cloud --help
+ay codex-cloud ls --json
+ay codex-cloud send RELAY_ID "Summarize the last check"
+ay codex-cloud tail RELAY_ID
+ay codex-cloud status RELAY_ID
+ay codex-cloud attach RELAY_ID
+```
+
+Use `ay mod rm codex-cloud` to disable future launches for this user, including after upgrades. Running relays stay open. Use `ay mod add codex-cloud` to restore the bundled command offline. [Local builds and overrides](docs/command-modules.md#bundled-codex-cloud) are optional.
+
+Choose a short alias that is safe to display in the console. Each profile refers to a Codex home. Codex manages credentials there. Register a current login, point at another signed-in home, or sign in to a new one.
+
+```bash
+ay auth profiles codex add work --current
+ay auth profiles codex add lab --home /path/to/signed-in-codex-home
+ay auth profiles codex add team
+ay auth profiles codex list
+ay auth profiles codex show work
+ay auth profiles codex usage lab --json
+ay auth profiles codex update team research
+ay auth profiles codex switch work
+ay auth profiles codex switch --reset
+ay auth profiles codex remove research
+```
+
+Add without a home creates a dedicated directory under `~/.codex-profiles/`. List and show hide email addresses unless you request `--show-email`. Usage reports available quota windows from Codex. Switch changes the default for future `ay codex` and `ay codex-cloud` launches. Reset restores the inherited login. Removing a registration preserves its login files and clears the default if necessary. The local registry lives at `~/.config/agent-yes/codex-profiles.json`. Keep it private.
+
+```bash
+ay --profile=work codex --profile=review
+ay --profile=dev@ codex-cloud
+ay --profile=lab codex-cloud --env ENV_ID
+ay ls codex-cloud
+ay send AGENT_ID --raw "Summarize the last check"
+ay tail AGENT_ID
+ay send AGENT_ID --raw /exit
+ay --profile=lab codex-cloud resume CLOUD_THREAD_ID
+```
+
+In the first example, `work` selects the ay login and `review` selects the Codex configuration inside that login's home. To use only the native configuration, run `ay codex --profile=review`.
+
+#### API keys for local Codex
+
+Pass the key to Codex through stdin. The example assumes `read-key` is your secret manager command. Keep the key out of shell arguments. Use separate profiles for different keys and `--from` to share an existing API-key home, including its settings, across profiles.
+
+```bash
+read-key build | ay auth profiles codex add build --api-key --email tools@example.test
+read-key audit | ay auth profiles codex add audit --api-key --email tools@example.test
+ay auth profiles codex add shared --from build --email review@example.test
+ay --profile=shared codex
+```
+
+An API-key email is an optional lookup label. It grants no permissions. Codex reports only the authentication method for these profiles, so ay cannot detect a replacement key in the same home or report its quota. For ChatGPT profiles, ay rechecks the signed-in user ID and email at launch. Cloud requires a ChatGPT profile.
+
+#### Selecting a profile
+
+Place `--profile` before the CLI name. The selector must match exactly one profile by alias or email by case-insensitive substring. With `dev@example.test` and `dev2@example.test`, `dev` is ambiguous. Use `dev@` or `dev2`. Without a selector or a saved default, Codex uses its usual login.
+
+A Cloud terminal runs `codex --cloud` on this machine. It needs a compatible Codex CLI and a ChatGPT login with Cloud access. The Cloud worker uses its own workspace. Select a saved environment with `--env` if needed. Send only data approved for that destination. The relay skips local prompt headers, auto-approval and crash replay. Use `ay ls` or the web console from `ay serve` to manage a live relay. Its local ID addresses the terminal. Use the Cloud thread ID and the same account to reconnect after exit. The list does not import unrelated Cloud threads. A local agent can send a message and read the reply. The remote workspace cannot access local IPC directly.
+
+For an output-only task use `ay --stream codex-cloud -- "your task"` with the Rust runtime. For interactive messages keep the terminal open. Check for a new answer before retrying an uncertain send.
+
 ### Inspect and message running agents (`ay ls / tail / send`)
 
 From any terminal you can list and interact with agents that are already

@@ -646,6 +646,7 @@ function authHelp(): string {
     "Usage: ay auth <login|status|logout> [options]",
     "",
     "Commands:",
+    "  ay auth profiles codex --help  Manage named local and Cloud Codex logins",
     "  ay auth login   Select a deployment target and open its web /auth/ sign-in page, or store a CLI token with --token",
     "  ay auth status  Show the configured deployment target and whether a local CLI token is stored",
     "  ay auth logout  Clear saved local auth state",
@@ -672,6 +673,27 @@ function authHelp(): string {
 export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<number> {
   const out = deps.stdout ?? ((line: string) => process.stdout.write(`${line}\n`));
   const err = deps.stderr ?? ((line: string) => process.stderr.write(`${line}\n`));
+  if (args[0] === "accounts") {
+    err("Unknown auth command. Use ay auth profiles codex --help");
+    return 1;
+  }
+  if (args[0] === "profiles") {
+    if (args[1] !== "codex") {
+      err("Usage: ay auth profiles codex --help");
+      return 1;
+    }
+    try {
+      return await (await import("./codexProfiles.ts")).cmdCodexProfiles(args.slice(2), out);
+    } catch (error) {
+      err(
+        "ay auth profiles " +
+          args[1] +
+          ": " +
+          (error instanceof Error ? error.message : "request failed"),
+      );
+      return 1;
+    }
+  }
   const home = deps.home ?? agentYesHome();
 
   let parsed: ReturnType<typeof parseFlags>;
