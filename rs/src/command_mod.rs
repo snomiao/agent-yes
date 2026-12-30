@@ -179,7 +179,15 @@ pub fn dispatch(role: &Role) -> Result<Option<i32>> {
     } else {
         return Ok(None);
     };
+    let cloud = args.get(1).is_some_and(|a| a == "codex-cloud");
     if let Role::Command(command) = role {
+        // A shim can start the platform binary as 'ay' with the package root
+        // in the environment. Re-executing current_exe() would lose both and
+        // could send through another ay on PATH. The package's JS entry pins
+        // its own manager for worker callbacks, including on Node-only hosts.
+        if !worker && cloud && args[0] == "run" && command.by != front_door_os::By::Place {
+            front_door_os::hand_back(command, crate::front_door::Reason::Subcommand);
+        }
         front_door_os::forget_launcher_env(command);
     }
     if args.len() <= 1
@@ -191,7 +199,6 @@ pub fn dispatch(role: &Role) -> Result<Option<i32>> {
         return Ok(Some(0));
     }
     let dir = store()?;
-    let cloud = args.get(1).is_some_and(|a| a == "codex-cloud");
     if args == ["ls"] && !disabled(&dir)? && !entry(&dir, "codex-cloud").try_exists()? {
         println!("codex-cloud  bundled");
     }
