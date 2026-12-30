@@ -26,6 +26,7 @@ import path from "path";
 import { opendir, lstat } from "fs/promises";
 import { existsSync } from "fs";
 import { spawn } from "child_process";
+import { inBoxClone, NOT_IN_A_CLONE } from "./gitLook.ts";
 import { hasTheirs, ownCwd, ownEnv } from "./ownEnv.ts";
 import { getProvisionRoot } from "./workspaceConfig.ts";
 import { listRecords } from "./subcommands.ts";
@@ -85,7 +86,31 @@ export async function importProvisionModule(): Promise<unknown> {
     name = "codehost/provision";
     return import("codehost/provision"); // let THIS failure surface to the caller
   });
-  return hasTheirs() ? apart(module, import.meta.resolve(name)) : module;
+  return outsideBoxes(hasTheirs() ? apart(module, import.meta.resolve(name)) : module);
+}
+
+/** The module, which does not run git in a clone of `ay box` then, whoever asks for it. */
+function outsideBoxes(module: object): object {
+  const prov = module as Provision;
+  const refusal = async (spec: RepoSpec, folder: string) => {
+    if (!(await inBoxClone(folder))) return null;
+    const error = `${folder} is ${NOT_IN_A_CLONE}`;
+    return { ok: false, spec, folder, existed: true, action: "error", error } as ProvisionResult;
+  };
+  const guarded: Partial<Provision> = {
+    readStatus: async (dir) => {
+      if (await inBoxClone(dir)) throw new Error(NOT_IN_A_CLONE);
+      return await prov.readStatus(dir);
+    },
+    provision: async (spec, opts) =>
+      (await refusal(spec, prov.folderFor(spec, opts?.wsRoot))) ??
+      (await prov.provision(spec, opts)),
+    forkWorktree: async (opts) =>
+      (await refusal({ owner: "", repo: "", branch: opts.branch }, opts.fromCwd)) ??
+      (await prov.forkWorktree(opts)),
+  };
+  const known = Object.entries(guarded).filter(([name]) => name in module);
+  return { ...module, ...Object.fromEntries(known) };
 }
 
 /** The functions of that module that start programs. */
@@ -408,13 +433,10 @@ export async function collectWorkspaces(opts?: {
   }));
 
   if (opts?.status) {
-    entries = await mapBounded(entries, STATUS_CONCURRENCY, async (e) => {
-      try {
-        return { ...e, git: await prov.readStatus(e.path) };
-      } catch (err) {
-        return { ...e, git: null, gitError: (err as Error).message.slice(0, 200) };
-      }
-    });
+    entries = await mapBounded(entries, STATUS_CONCURRENCY, async (e) => ({
+      ...e,
+      ...(await gitStatus(prov, e.path)),
+    }));
   }
   return { wsRoot, workspaces: entries };
 }
@@ -466,6 +488,15 @@ function gitSummary(e: WsEntry): string {
   return parts.length ? parts.join(", ") : "clean";
 }
 
+/** The state of a checkout, or why there is none. */
+async function gitStatus(prov: Provision, dir: string): Promise<Pick<WsEntry, "git" | "gitError">> {
+  try {
+    return { git: await prov.readStatus(dir) };
+  } catch (err) {
+    return { git: null, gitError: (err as Error).message.slice(0, 200) };
+  }
+}
+
 /**
  * One workspace's WsEntry by checkout dir — git status + live-agent count, the
  * owner/repo/branch back-derived from the layout when `spec` isn't provided.
@@ -473,7 +504,7 @@ function gitSummary(e: WsEntry): string {
  */
 export async function workspaceStatus(dir: string, spec?: RepoSpec | null): Promise<WsEntry> {
   const prov = await loadProvision();
-  const git = await prov.readStatus(dir);
+  const state = await gitStatus(prov, dir);
 
   // Fill owner/repo/branch from the layout when addressed by path, best-effort.
   const layoutSpec =
@@ -490,7 +521,7 @@ export async function workspaceStatus(dir: string, spec?: RepoSpec | null): Prom
   return {
     owner: layoutSpec?.owner ?? "",
     repo: layoutSpec?.repo ?? "",
-    branch: layoutSpec?.branch ?? git.branch,
+    branch: layoutSpec?.branch ?? state.git?.branch ?? "",
     path: dir,
     agents: {
       live: liveAgentsIn(
@@ -504,7 +535,7 @@ export async function workspaceStatus(dir: string, spec?: RepoSpec | null): Prom
         dir,
       ).length,
     },
-    git,
+    ...state,
   };
 }
 
@@ -523,18 +554,18 @@ async function cmdWsStatus(args: string[]): Promise<number> {
     process.stdout.write(
       JSON.stringify({ schema: WS_JSON_SCHEMA, workspace: entry }, null, 2) + "\n",
     );
-    return 0;
+    return entry.git ? 0 : 1;
   }
-  const git = entry.git!;
+  const { git } = entry;
   process.stdout.write(
     `${dir}\n` +
       (entry.owner ? `  spec:     ${entry.owner}/${entry.repo}@${entry.branch}\n` : "") +
-      `  branch:   ${git.branch} @ ${git.head}\n` +
+      (git ? `  branch:   ${git.branch} @ ${git.head}\n` : "") +
       `  state:    ${gitSummary(entry)}\n` +
       `  agents:   ${entry.agents.live} live\n`,
   );
   if (entry.agents.live > 0) process.stderr.write(`\n  ay ls --cwd ${dir}\n`);
-  return 0;
+  return git ? 0 : 1;
 }
 
 async function cmdWsNew(args: string[]): Promise<number> {

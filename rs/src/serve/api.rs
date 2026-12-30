@@ -3028,8 +3028,8 @@ mod tests {
     fn a_git_change_resends_only_its_rows_and_the_next_tick_repeats_nothing() {
         let git = |changed| crate::serve::meta::GitInfo {
             branch: Some("main".into()),
-            changed,
-            dirty: changed > 0,
+            changed: Some(changed),
+            dirty: Some(changed > 0),
             ..Default::default()
         };
         let row = |pid, dir, status, changed| {

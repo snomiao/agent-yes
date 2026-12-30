@@ -5,6 +5,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { detachedChildEnv } from "../forkNested.ts";
 import { readGlobalPids, type GlobalPidRecord } from "../globalPidIndex.ts";
+import { outside } from "../box/outside.ts";
 import { selfEnv } from "../ownEnv.ts";
 
 /** Start a wrapper (TS or native Rust binary) and return once its canonical CLI pid is discoverable. */
@@ -19,6 +20,7 @@ export async function detachStream(options: {
   mkdirSync(dir, { recursive: true });
   const errorFile = path.join(dir, `stream-start-${randomUUID()}.log`);
   const errorFd = openSync(errorFile, "wx", 0o600);
+  const start = outside(options.cwd);
   const child = options.isBinary
     ? spawn(options.entry, options.args, {
         cwd: options.cwd,
@@ -31,11 +33,12 @@ export async function detachStream(options: {
         },
       })
     : spawn(process.execPath, [options.entry, ...options.args], {
-        cwd: options.cwd,
+        cwd: start.cwd,
         detached: true,
         stdio: ["ignore", "ignore", errorFd],
         env: {
           ...detachedChildEnv(selfEnv()),
+          ...start.env,
           AGENT_YES_ATTACH: "1",
           AGENT_YES_NO_CWD_WARN: "1",
         },

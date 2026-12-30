@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   utimesSync,
@@ -322,6 +323,60 @@ describe("createRepoGitStatus", () => {
     rmSync(t.roots[0]!, { recursive: true });
     await t.pass(2000);
     expect(t.list().map((g) => g?.branch)).toEqual([undefined, "main"]);
+  });
+
+  describe("in a clone of `ay box`", () => {
+    beforeEach(() => void vi.stubEnv("AGENT_YES_HOME", path.join(dir, "home")));
+    afterEach(() => void vi.unstubAllEnvs());
+    const record = (run: object) => {
+      const records = path.join(dir, "home", "box", "records");
+      mkdirSync(records, { recursive: true });
+      const text = JSON.stringify({ branch: "ay/box/a", ...run });
+      writeFileSync(path.join(records, "new"), text);
+      renameSync(path.join(records, "new"), path.join(records, "a.json"));
+    };
+    const known = {
+      branch: "ay/box/a",
+      dirty: null,
+      changed: null,
+      pins: null,
+      subDirty: null,
+      ahead: null,
+      behind: null,
+    };
+
+    it("knows only the branch, and runs no git, until the clone is dropped", async () => {
+      const t = setup(["alpha", "beta"]);
+      const clone = t.roots[1]!;
+      record({ clone });
+      t.opened.add(2);
+      t.git.connect();
+      t.list();
+      await settle();
+      const shown = new Set<unknown>();
+      await t.pass(IDLE_MS * 2.5, () => {
+        t.print(2);
+        shown.add(JSON.stringify(t.list()[1]));
+      });
+      expect([...shown]).toEqual([JSON.stringify(known)]);
+      expect(new Set(t.taken())).toEqual(new Set(["alpha"]));
+      // What the user puts there afterwards is a repo like any other.
+      record({ clone, pruned: true });
+      await t.pass(IDLE_MS);
+      expect(t.list()[1]?.branch).toBe("main");
+    });
+
+    it("forgets the checkout that was there before", async () => {
+      const t = setup(["alpha"]);
+      t.git.connect();
+      t.list();
+      await settle();
+      expect(t.list()[0]?.branch).toBe("main");
+      record({ clone: t.roots[0] });
+      t.s.fail = true; // which is what gitLook answers there
+      await t.pass(IDLE_MS + 1000);
+      expect(t.list()).toEqual([known]);
+    });
   });
 
   it("is null outside a repo, until there is one", async () => {

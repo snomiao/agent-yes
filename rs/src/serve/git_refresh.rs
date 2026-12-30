@@ -20,8 +20,11 @@
 //! ignores, and git replaces HEAD and index by renaming, which a watch on the
 //! file itself loses. Looking at a few mtimes costs next to nothing.
 //!
+//! Of an agent in a clone of `ay box` only the branch is known (see git_look.rs).
+//!
 //! Same rules as ts/repoGitStatus.ts.
 
+use crate::git_look;
 use crate::serve::meta::{parse_porcelain_v2, GitInfo};
 use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet};
@@ -214,10 +217,12 @@ struct State {
 }
 
 type Run = dyn Fn(&Path) -> Option<String> + Send + Sync;
+type Boxed = dyn Fn(&Path) -> Option<GitInfo> + Send + Sync;
 
 pub struct GitRefresh {
     state: Mutex<State>,
     run: Box<Run>,
+    boxed: Box<Boxed>,
     open: Box<dyn Fn() -> HashSet<u32> + Send + Sync>,
     now: Box<dyn Fn() -> i64 + Send + Sync>,
     changed: watch::Sender<u64>,
@@ -226,12 +231,10 @@ pub struct GitRefresh {
 pub static GIT: Lazy<GitRefresh> = Lazy::new(|| {
     GitRefresh::new(
         |root| {
-            crate::cli_read::run_git_within(
-                &["status", "--porcelain=v2", "--branch"],
-                &root.to_string_lossy(),
-                GIT_TIMEOUT,
-            )
+            let status = ["status", "--porcelain=v2", "--branch"];
+            git_look::git(&status, root, Some(GIT_TIMEOUT))
         },
+        git_look::in_box_clone,
         crate::serve::nego::open_agents,
         crate::cli_read::now_ms,
     )
@@ -256,12 +259,14 @@ impl Drop for Client {
 impl GitRefresh {
     fn new(
         run: impl Fn(&Path) -> Option<String> + Send + Sync + 'static,
+        boxed: impl Fn(&Path) -> Option<GitInfo> + Send + Sync + 'static,
         open: impl Fn() -> HashSet<u32> + Send + Sync + 'static,
         now: impl Fn() -> i64 + Send + Sync + 'static,
     ) -> Self {
         Self {
             state: Mutex::default(),
             run: Box::new(run),
+            boxed: Box::new(boxed),
             open: Box::new(open),
             now: Box::new(now),
             changed: watch::channel(0).0,
@@ -280,6 +285,14 @@ impl GitRefresh {
         log: Option<&str>,
         output_at: Option<i64>,
     ) -> Option<GitInfo> {
+        if let Some(known) = (self.boxed)(Path::new(cwd)) {
+            // Not to be mixed up with a checkout that was there before.
+            let mut st = self.lock();
+            if let Some(root) = st.cwds.remove(cwd).and_then(|c| c.root) {
+                st.repos.remove(&root);
+            }
+            return Some(known);
+        }
         let now = (self.now)();
         let known = {
             let mut st = self.lock();
@@ -540,6 +553,7 @@ mod tests {
         runs: Arc<Mutex<Vec<String>>>,
         open: Arc<Mutex<HashSet<u32>>>,
         out: Arc<Mutex<Option<String>>>,
+        boxed: Arc<Mutex<Option<GitInfo>>>,
         held: Arc<AtomicBool>,
         peak: Arc<AtomicUsize>,
     }
@@ -560,6 +574,7 @@ mod tests {
         let runs: Arc<Mutex<Vec<String>>> = Arc::default();
         let open: Arc<Mutex<HashSet<u32>>> = Arc::default();
         let out = Arc::new(Mutex::new(Some("# branch.head main\n".to_string())));
+        let boxed: Arc<Mutex<Option<GitInfo>>> = Arc::default();
         let held = Arc::new(AtomicBool::new(false));
         let (now_running, peak) = (AtomicUsize::new(0), Arc::new(AtomicUsize::new(0)));
         let run = {
@@ -578,6 +593,10 @@ mod tests {
         let git = Box::leak(Box::new(GitRefresh::new(
             run,
             {
+                let boxed = boxed.clone();
+                move |_: &Path| boxed.lock().unwrap().clone()
+            },
+            {
                 let open = open.clone();
                 move || open.lock().unwrap().clone()
             },
@@ -594,6 +613,7 @@ mod tests {
             runs,
             open,
             out,
+            boxed,
             held,
             peak,
         }
@@ -777,6 +797,31 @@ mod tests {
         f.pass(2_000, false);
         assert_eq!(f.list(None), [None]);
         assert!(changes.has_changed().unwrap());
+    }
+
+    #[test]
+    fn of_a_box_clone_only_the_branch_is_known() {
+        let f = fixture(&["a"]);
+        f.pass(500, false);
+        assert_eq!(f.taken(), ["a"]);
+        // From here on it is one. No git runs in it, and the checkout that was
+        // there is not shown again, not even between two lists.
+        let known = GitInfo {
+            branch: Some("ay/box/a".into()),
+            ..GitInfo::default()
+        };
+        *f.boxed.lock().unwrap() = Some(known.clone());
+        f.open(&[1]);
+        f.pass(IDLE_MS, true);
+        assert_eq!(f.list(None), [Some(known)]);
+        assert_eq!(f.git.peek(&f.roots[0]), None);
+        assert!(f.taken().is_empty());
+        // Dropped: what is there now is a repo like any other.
+        *f.boxed.lock().unwrap() = None;
+        f.pass(1_000, false);
+        assert_eq!(f.taken(), ["a"]);
+        let shown = f.list(None).remove(0).unwrap();
+        assert_eq!(shown.branch.as_deref(), Some("main"));
     }
 
     #[test]

@@ -3058,6 +3058,11 @@ fn run_restart(args: &[String]) -> CliOutcome {
         }
     };
     let record = enriched.record;
+    // The JavaScript has to say how an agent of `ay box` is started again.
+    let runner = record.wrapper_pid.unwrap_or(record.pid);
+    if crate::git_look::is_boxed(runner, Path::new(&record.cwd)) {
+        return CliOutcome::HandBack;
+    }
     let alive = is_process_alive(record.pid);
 
     // Self-restart (caller runs inside the target agent's process tree): hand

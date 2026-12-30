@@ -68,9 +68,9 @@ const PROGRAMS: Record<string, Record<string, string>> = {
   "ts/subcommands.ts": {
     '"send-drain"': SELF,
     "(cmd!, [...pre, ...args]": SELF,
-    "...agentYesCommand()": SELF,
+    "...agentYesCommand(": SELF,
   },
-  "ts/usageCli.ts": { "(cmd, args, { cwd,": SELF },
+  "ts/usageCli.ts": { "(cmd, args, { cwd: start.cwd,": SELF },
   "ts/versionChecker.ts": { "(installCmd, {": INSTALL, "AGENT_YES_UPDATED: version": SELF },
   "ts/wake.ts": { "spawn(command[0]!": SELF },
 

@@ -103,10 +103,17 @@ fn to_hold() -> Vec<(String, OsString)> {
 /// Start `cmd`, another `ay`, with what a `.env` file set under other names,
 /// until that `ay` runs: it asks for things with the user's tokens, and before
 /// it can tell whose a variable is, the system and its runtime have read it.
-/// As selfEnv in ts/ownEnv.ts.
+/// As selfEnv in ts/ownEnv.ts. In a run of `ay box` it starts in the root
+/// directory and goes to its own by itself, as `outside` in ts/box/outside.ts.
 pub fn self_env(cmd: &mut Command) -> &mut Command {
     for (name, value) in to_hold() {
         cmd.env_remove(&name).env(format!("{HELD}{name}"), value);
+    }
+    if std::env::var_os("AY_BOX_RUN").is_some() {
+        let own = cmd.get_current_dir().map(Path::to_path_buf);
+        if let Some(dir) = own.or_else(|| std::env::current_dir().ok()) {
+            cmd.current_dir("/").env("AY_BOX_CWD", dir);
+        }
     }
     cmd
 }

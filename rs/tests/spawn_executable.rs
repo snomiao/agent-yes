@@ -9,7 +9,15 @@ use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+/// One test at a time: a program written while another test forks is "busy"
+/// (ETXTBSY) until that child has started its own.
+fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 struct Daemon(Child);
 impl Drop for Daemon {
@@ -25,6 +33,7 @@ fn executable(path: &Path, text: &str) {
 }
 
 fn check_spawn(recover: bool, sibling: bool, wrapper: &str) {
+    let _alone = alone();
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let state = home.join(".agent-yes");

@@ -92,13 +92,15 @@ jobs:
 
       # What is installed for the user, or runs on for every directory, starts
       # without the values of a .env file (rs/src/own_env.rs). The TypeScript
-      # side runs in the vitest suite below (ts/tests/own-env-e2e.spec.ts).
+      # side runs in the vitest suite below (ts/tests/own-env-e2e.spec.ts). And
+      # git is asked only about checkouts with the user's settings (git_look.rs).
       - name: Test whose settings installs and managers get (Rust)
         if: runner.os != 'Windows'
         working-directory: rs
         run: |
           cargo test --release --lib own_env
-          cargo test --release --test own_env
+          cargo test --release --lib git_look
+          cargo test --release --test own_env --test git_look
 
       # The agent starts at its absolute nice (rs/src/pty_spawner.rs
       # nice_prefix; ts/agentNice.ts niceCommand, and ts/core/spawner.ts

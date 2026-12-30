@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { PASTE_END, PASTE_START } from "./bracketedPaste.ts";
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "fs/promises";
 import { appendFileSync, renameSync, writeFileSync } from "fs";
 import { PassThrough } from "node:stream";
 import { tmpdir } from "os";
@@ -4495,6 +4495,91 @@ describe("subcommands.cmdRestart", () => {
     // (signal 0 throws only if the pid is gone / not signalable.)
     expect(() => process.kill(process.pid, 0)).not.toThrow();
   });
+
+  it.skipIf(process.platform === "win32")(
+    "does not start an agent of `ay box` outside its box",
+    async () => {
+      const mod = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { writeRecord } = await import("./box/fork.ts");
+      // One is running, but not by a runner that was started with the box.
+      const { spawn: start } = await import("node:child_process");
+      const live = start("sleep", ["60"], { stdio: "ignore" });
+      onTestFinished(() => void live.kill());
+      // No other starts here: the box's records say which agents were its own.
+      const spawn = vi.fn();
+      if (globalThis.Bun) vi.spyOn(Bun, "spawn").mockImplementation(spawn);
+      else vi.stubGlobal("Bun", { spawn, which: () => null });
+      const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      onTestFinished(() => void vi.restoreAllMocks().unstubAllGlobals());
+      const run = (over: object) => ({
+        stateKey: "",
+        createdAt: "",
+        rel: "",
+        sessions: [],
+        ...over,
+      });
+      const [clone, folder] = [path.join(testHome, "clone"), path.join(testHome, "folder")];
+      const link = path.join(testHome, "link");
+      await mkdir(path.join(clone, "sub"), { recursive: true });
+      await symlink(clone, link);
+      const resume = "ay box claude --resume b-session";
+      // It names its session when it ends.
+      const first = `ay stop ${live.pid}\n  ay restart ${live.pid}   # then names the command that goes on in the box`;
+      const direct = `cd '${folder}' && ay box --rw claude`;
+      const agents = [
+        { pid: 4194401, cwd: path.join(clone, "sub"), says: resume },
+        { pid: live.pid!, cwd: clone, says: first },
+        { pid: 4194402, cwd: folder, wrapper_pid: 4194410, says: direct },
+        { pid: 4194404, cwd: folder, wrapper_pid: 4194409, says: direct },
+        { pid: 4194403, cwd: folder, wrapper_pid: 4194411, says: null },
+      ];
+      const sessions = ["a-session", "b-session"];
+      writeRecord(
+        run({
+          id: "a",
+          cli: "claude",
+          mode: "fork",
+          kind: "repo",
+          clone: link,
+          launchCwd: testHome,
+          sessions,
+        }) as never,
+      );
+      const runners = { ownerPid: 4194410, runners: [4194409, 4194410] };
+      const rw = { mode: "rw", kind: "direct", launchCwd: folder, ...runners };
+      writeRecord(run({ id: "b", cli: "claude", ...rw }) as never);
+      for (const { says: _, ...agent } of agents)
+        await appendGlobalPid({
+          cli: "claude",
+          prompt: null,
+          log_file: null,
+          status: "exited",
+          exit_code: 0,
+          exit_reason: null,
+          started_at: Date.now(),
+          ...agent,
+        });
+      for (const { pid, says } of agents) {
+        const code = await mod.runSubcommand(["bun", "cli.js", "restart", String(pid)]);
+        const said = write.mock.calls.map(([text]) => text).join("");
+        write.mockClear();
+        expect(code, said).toBe(says ? 1 : 0);
+        if (says)
+          expect(said).toBe(
+            `pid ${pid} (claude) is an agent of ay box — ay restart would start it outside its box.\n  ${says}\n`,
+          );
+      }
+      // (bun's child_process, which asks about the live one, goes through it as well.)
+      const restarts = spawn.mock.calls.filter(([argv]) => Array.isArray(argv));
+      expect(restarts).toEqual([[expect.any(Array), expect.objectContaining({ cwd: folder })]]);
+      expect(live.exitCode ?? live.signalCode).toBeNull();
+      // One whose runner has the box's shim goes back into its box.
+      const boxed = { pid: 4194401, cwd: clone } as never;
+      expect((await mod.lostBox(boxed, null))?.id).toBe("a");
+      expect(await mod.lostBox(boxed, { AY_BOX_RUN: "a" })).toBeNull();
+    },
+  );
 
   // The post-restart hint must NOT print a pid (the resumed agent's pid races and
   // resolves to "no agent matched" — the reported "restart not working"). It must
