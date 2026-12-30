@@ -1,3 +1,5 @@
+import { stripForegroundFlags } from "./parseCliArgs.ts";
+
 /**
  * Build arguments for the Rust binary from process.argv.
  *
@@ -15,8 +17,10 @@ export function buildRustArgs(
   cliFromScript: string | undefined,
   supportedClis: readonly string[],
 ): string[] {
-  // Filter out --rust flag (already handled by TS layer)
-  const rawRustArgs = argv.slice(2).filter((arg) => arg !== "--rust" && !arg.startsWith("--rust="));
+  // Consume launcher flags before hoisting a positional CLI out of the argument list.
+  const rawRustArgs = stripForegroundFlags(argv)
+    .slice(2)
+    .filter((arg) => arg !== "--rust" && !arg.startsWith("--rust="));
 
   // Swarm mode runs without a target CLI — leave args untouched.
   const hasSwarmArg = rawRustArgs.some((arg) => arg === "--swarm" || arg.startsWith("--swarm="));

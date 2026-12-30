@@ -287,6 +287,42 @@ function findFirstPositional(
   return undefined;
 }
 
+/**
+ * Strip foreground flags after the launcher has used them. Rust treats the first
+ * unknown option and everything after it as child arguments, which can leave
+ * --robust false unapplied. Preserve the child's options and prompt verbatim.
+ */
+export function stripForegroundFlags(argv: string[]): string[] {
+  const attach = /^--(?:no-)?(?:attach|foreground)(?:=(?:true|false))?$/;
+  if (!argv.some((arg, i) => i >= 2 && attach.test(arg))) return argv;
+
+  const parser = buildParser(argv);
+  const values = valueOptionNames(parser);
+  const booleans = booleanOptionNames(parser);
+  const result = argv.slice(0, 2);
+  let i = 2;
+  while (i < argv.length) {
+    const arg = argv[i]!;
+    if (arg === "--" || arg === "-" || !arg.startsWith("-")) break;
+    const name = arg.replace(/^-+/, "").split("=", 1)[0]!;
+    const negated = name.startsWith("no-") && booleans.has(name.slice(3));
+    // Like yargs with unknown-options-as-args and halt-at-non-option.
+    if (!values.has(name) && !booleans.has(name) && !negated) break;
+    const next = argv[i + 1];
+    const takesValue =
+      !arg.includes("=") &&
+      next !== undefined &&
+      next !== "--" &&
+      (values.has(name) || (booleans.has(name) && (next === "true" || next === "false")));
+    if (!attach.test(arg)) {
+      result.push(arg);
+      if (takesValue) result.push(next!);
+    }
+    i += takesValue ? 2 : 1;
+  }
+  return [...result, ...argv.slice(i)];
+}
+
 const CODEX_SUBCOMMANDS = ["resume", "exec", "app-server"];
 
 /**
