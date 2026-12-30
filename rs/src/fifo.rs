@@ -111,6 +111,93 @@ pub fn touch_input_activity(pid: u32) {
     let _ = std::fs::write(&path, now_ms.to_string());
 }
 
+/// Where the wrapper says whether the CLI's turn is over:
+/// `activity/<pid>.turn`, read by `ay status` / `ay ls` (ts/turnState.ts and
+/// `cli_read.rs`). One JSON object; see [`TurnState`].
+pub fn turn_state_path(pid: u32) -> Option<PathBuf> {
+    crate::log_files::global_dir().map(|dir| dir.join("activity").join(format!("{}.turn", pid)))
+}
+
+/// The end of work as the wrapper saw it on its live screen. Times are unix-ms.
+///
+/// The log's mtime alone cannot tell a finished turn from a quiet tool call, so
+/// readers used to wait out a whole minute of silence. The wrapper knows better:
+/// the busy marker went away and the input box came back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnState {
+    /// The CLI sits at its prompt (`true`) or a turn runs (`false`).
+    pub idle: bool,
+    /// When the current phase began.
+    pub since_ms: u64,
+    /// The latest idle stretch that has already ended: `(start, end)`. Lets a
+    /// reader that polls see an idle window it slept through.
+    pub last_idle: Option<(u64, u64)>,
+}
+
+impl TurnState {
+    pub fn to_json(&self, agent_id: Option<&str>) -> String {
+        let (start, end) = match self.last_idle {
+            Some((start, end)) => (start.to_string(), end.to_string()),
+            None => ("null".to_string(), "null".to_string()),
+        };
+        format!(
+            r#"{{"agent_id":{},"state":"{}","since":{},"idle_start":{},"idle_end":{}}}"#,
+            agent_id.map_or("null".to_string(), |id| serde_json::json!(id).to_string()),
+            if self.idle { "idle" } else { "working" },
+            self.since_ms,
+            start,
+            end,
+        )
+    }
+}
+
+/// Read `activity/<pid>.turn`: the agent id it was written for, and the state.
+/// None when there is none or it is not a marker.
+pub fn read_turn_state(pid: u32) -> Option<(Option<String>, TurnState)> {
+    let raw = std::fs::read_to_string(turn_state_path(pid)?).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let idle = match v.get("state")?.as_str()? {
+        "idle" => true,
+        "working" => false,
+        _ => return None,
+    };
+    let ms = |key: &str| v.get(key).and_then(serde_json::Value::as_u64);
+    let last_idle = ms("idle_start").zip(ms("idle_end"));
+    let agent_id = v
+        .get("agent_id")
+        .and_then(|id| id.as_str())
+        .map(str::to_string);
+    Some((
+        agent_id,
+        TurnState {
+            idle,
+            since_ms: ms("since")?,
+            last_idle,
+        },
+    ))
+}
+
+/// Replace the turn marker. Best-effort: a dropped write only means a reader
+/// falls back to the log's quiet time. Replaced and not rewritten, so a reader
+/// never sees half an object.
+pub fn write_turn_state(pid: u32, agent_id: Option<&str>, state: &TurnState) {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let Some(path) = turn_state_path(pid) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = state.to_json(agent_id);
+    let n = WRITES.fetch_add(1, Ordering::Relaxed);
+    let new = path.with_file_name(format!("{pid}.turn.{n}.tmp"));
+    let replaced = std::fs::write(&new, &body).and_then(|()| std::fs::rename(&new, &path));
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&new);
+        let _ = std::fs::write(&path, body);
+    }
+}
+
 /// Remove the activity marker on agent exit so a dead pid's stale timestamp
 /// can't linger and mislead a later reader.
 pub fn cleanup_stdin_activity(pid: u32) {
@@ -118,6 +205,9 @@ pub fn cleanup_stdin_activity(pid: u32) {
         let _ = std::fs::remove_file(path);
     }
     if let Some(path) = input_activity_path(pid) {
+        let _ = std::fs::remove_file(path);
+    }
+    if let Some(path) = turn_state_path(pid) {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -156,6 +246,7 @@ pub fn prune_stale_activity_markers_with_options(
             .and_then(|n| {
                 n.strip_suffix(".stdin")
                     .or_else(|| n.strip_suffix(".input"))
+                    .or_else(|| n.strip_suffix(".turn"))
             })
             .and_then(|p| p.parse::<u32>().ok())
         else {
@@ -550,6 +641,58 @@ mod tests {
         );
         cleanup_stdin_activity(4343);
         assert!(!input_activity_path(4343).unwrap().exists());
+
+        match prev {
+            Some(v) => std::env::set_var("AGENT_YES_HOME", v),
+            None => std::env::remove_var("AGENT_YES_HOME"),
+        }
+    }
+
+    #[test]
+    fn test_turn_state_marker_roundtrip() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("AGENT_YES_HOME");
+        std::env::set_var("AGENT_YES_HOME", dir.path());
+
+        let path = turn_state_path(4545).unwrap();
+        assert!(path.ends_with("activity/4545.turn"));
+        let state = TurnState {
+            idle: false,
+            since_ms: 2_000,
+            last_idle: Some((1_000, 2_000)),
+        };
+        write_turn_state(4545, Some("a\"b"), &state);
+        assert_eq!(
+            read_turn_state(4545),
+            Some((Some("a\"b".to_string()), state))
+        );
+        let raw = std::fs::read_to_string(&path).expect("turn file written");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("one JSON object");
+        assert_eq!(v["agent_id"], "a\"b");
+        assert_eq!(v["state"], "working");
+        assert_eq!(v["since"], 2_000);
+        assert_eq!(v["idle_start"], 1_000);
+        assert_eq!(v["idle_end"], 2_000);
+
+        let idle = TurnState {
+            idle: true,
+            since_ms: 3_000,
+            last_idle: None,
+        };
+        write_turn_state(4545, None, &idle);
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["state"], "idle");
+        assert!(v["agent_id"].is_null() && v["idle_start"].is_null());
+        let left = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(left, 1, "nothing but the marker is left");
+
+        prune_stale_activity_markers(|_| false);
+        assert!(!path.exists(), "a dead pid's turn marker is pruned");
+        write_turn_state(4545, None, &idle);
+        cleanup_stdin_activity(4545);
+        assert!(!path.exists(), "cleanup removes the turn marker");
 
         match prev {
             Some(v) => std::env::set_var("AGENT_YES_HOME", v),

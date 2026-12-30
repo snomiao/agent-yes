@@ -24,7 +24,6 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 /// CLIs whose input box is understood well enough to type into unattended.
-#[cfg(unix)]
 const CLIS: &[&str] = &["codex", "claude", "agy", "opencode"];
 const MAX_HOOKS: usize = 8;
 /// Plain-text messages in a row before someone else has to submit something.
@@ -36,7 +35,7 @@ const TICK: Duration = Duration::from_millis(250);
 /// Quiet needed before typing: no input, no change on screen, no work.
 const QUIET: Duration = Duration::from_millis(1500);
 /// A submission counts as work for this long before its busy marker shows.
-const ASSUME_WORKING: Duration = Duration::from_secs(10);
+pub const ASSUME_WORKING: Duration = Duration::from_secs(10);
 /// How long a compaction must sit at the prompt to be over.
 const MAINTENANCE_SETTLE: Duration = Duration::from_secs(2);
 /// Typing to Enter: a paste needs a moment, a slash command also opens a menu.
@@ -52,6 +51,13 @@ pub const EXIT_MARGIN_MS: u64 = 60_000;
 
 #[cfg(unix)]
 pub fn supported(cli: &str) -> bool {
+    CLIS.contains(&cli)
+}
+
+/// CLIs whose end of turn the wrapper can see well enough to publish it (the
+/// `activity/<pid>.turn` marker `ay status --wait-idle` reads). Same screens as
+/// the idle messages, on every platform: publishing types nothing.
+pub fn tracks_turns(cli: &str) -> bool {
     CLIS.contains(&cli)
 }
 
@@ -461,6 +467,13 @@ pub struct IdleHooks {
     typed_since_enter: bool,
     body: Option<(u64, Instant)>,
     last_tick: Option<Instant>,
+    /// Follow the end of work even with no hooks, for `ay status`.
+    turns: bool,
+    /// Output arrived since the screen was last looked at for that.
+    screen_moved: bool,
+    /// A turn was seen to run (busy marker or a submission). Until then the
+    /// first prompt on screen may only be the CLI starting up.
+    seen_work: bool,
 }
 
 impl IdleHooks {
@@ -479,7 +492,39 @@ impl IdleHooks {
             typed_since_enter: false,
             body: None,
             last_tick: None,
+            turns: false,
+            screen_moved: false,
+            seen_work: false,
         }
+    }
+
+    /// Keep following the end of work while no hooks are set, so the wrapper
+    /// can publish it. The screen is only looked at after it changed (or while
+    /// a submission has not shown its busy marker yet): an idle agent pays
+    /// nothing.
+    pub fn track_turns(&mut self) {
+        self.turns = true;
+    }
+
+    /// The CLI wrote output: there may be a new screen to look at.
+    pub fn on_output(&mut self) {
+        self.screen_moved = true;
+    }
+
+    /// Since when the CLI has sat at its prompt with its turn over; None while
+    /// a turn runs. Our own message or `/compact` in flight counts as work.
+    pub fn idle_since(&self) -> Option<Instant> {
+        match self.phase {
+            Phase::Idle(since) if self.delivery.is_none() && self.maintenance.is_none() => {
+                Some(since)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a turn has been seen to run since this wrapper started.
+    pub fn seen_work(&self) -> bool {
+        self.seen_work
     }
 
     pub fn set_agent_id(&mut self, agent_id: Option<String>) {
@@ -584,6 +629,7 @@ impl IdleHooks {
         let submitted = enter && (local || self.typed_since_enter || len > 1);
         self.typed_since_enter = !enter;
         if submitted {
+            self.seen_work = true;
             self.budget = WORK_BUDGET;
             self.compacted = false;
             self.maintenance = None;
@@ -594,6 +640,7 @@ impl IdleHooks {
     /// The wrapper submitted something itself (`--idle-action`): a new turn, but
     /// nobody outside asked for it, so the budgets stay.
     pub fn on_own_submission(&mut self, now: Instant) {
+        self.seen_work = true;
         self.exit_anchor = None;
         self.maintenance = None;
         self.phase = Phase::Submitted(now);
@@ -609,7 +656,17 @@ impl IdleHooks {
         if self.delivery.is_some() {
             return true;
         }
-        if self.hooks.is_empty() && self.maintenance.is_none() && self.exit_anchor.is_none() {
+        // Only the turn is followed: look again when the screen moved, or when a
+        // submission may have ended without ever showing its busy marker.
+        let turn = self.turns
+            && (self.screen_moved
+                || matches!(self.phase, Phase::Submitted(_))
+                || self.last_tick.is_none());
+        if self.hooks.is_empty()
+            && self.maintenance.is_none()
+            && self.exit_anchor.is_none()
+            && !turn
+        {
             return false;
         }
         let due = self
@@ -617,6 +674,7 @@ impl IdleHooks {
             .is_none_or(|at| now.saturating_duration_since(at) >= TICK);
         if due {
             self.last_tick = Some(now);
+            self.screen_moved = false;
         }
         due
     }
@@ -641,6 +699,7 @@ impl IdleHooks {
             return;
         }
         if view.working {
+            self.seen_work = true;
             self.phase = Phase::Working;
             self.exit_anchor = None;
         } else if view.at_prompt() {
@@ -1290,6 +1349,66 @@ mod tests {
             at(t0, 35_100),
         );
         assert_eq!(again["ok"], true);
+    }
+
+    #[test]
+    fn the_end_of_a_turn_is_followed_without_hooks_when_asked() {
+        let t0 = Instant::now();
+        let mut h = hooks();
+        h.track_turns();
+        assert!(h.wants_tick(t0), "looks once at the start");
+        h.observe(&working(), t0);
+        assert!(h.seen_work());
+        assert_eq!(h.idle_since(), None, "a turn runs");
+        assert!(!h.wants_tick(at(t0, 1000)), "nothing moved on screen");
+        h.on_output();
+        assert!(h.wants_tick(at(t0, 1300)), "the screen moved");
+        h.observe(&idle_screen(), at(t0, 1300));
+        h.on_output();
+        assert!(!h.wants_tick(at(t0, 1400)), "at most one look a tick");
+        assert!(
+            h.wants_tick(at(t0, 1600)),
+            "later output still gets its look"
+        );
+        h.observe(&idle_screen(), at(t0, 1600));
+        assert_eq!(h.idle_since(), Some(at(t0, 1300)), "the turn is over");
+        assert!(!h.wants_tick(at(t0, 5000)), "an idle agent costs nothing");
+
+        // A submission that never shows a busy marker is watched until it
+        // counts as over, without any output.
+        h.on_input(false, 12, true, at(t0, 6000));
+        assert_eq!(h.idle_since(), None);
+        assert!(h.wants_tick(at(t0, 16_500)));
+        h.observe(&idle_screen(), at(t0, 16_500));
+        assert_eq!(h.idle_since(), Some(at(t0, 6000)));
+    }
+
+    #[test]
+    fn turns_are_not_followed_unless_asked() {
+        let t0 = Instant::now();
+        let mut h = hooks();
+        h.on_output();
+        assert!(!h.wants_tick(t0));
+        assert!(
+            !h.seen_work(),
+            "the start-up prompt is not the end of a turn"
+        );
+        h.observe(&idle_screen(), t0);
+        assert_eq!(h.idle_since(), Some(t0));
+        assert!(!h.seen_work());
+    }
+
+    #[test]
+    fn our_own_message_in_flight_is_work() {
+        let t0 = Instant::now();
+        let mut h = hooks();
+        h.handle(set("next", "go on", 1000), &idle_screen(), t0);
+        h.observe(&working(), at(t0, 100));
+        h.observe(&idle_screen(), at(t0, 200));
+        assert_eq!(h.idle_since(), Some(at(t0, 200)));
+        let i = h.ready(&idle_screen(), true, at(t0, 2000)).expect("due");
+        h.begin(i, free_lock(), 0, at(t0, 2000));
+        assert_eq!(h.idle_since(), None, "typing our message");
     }
 
     #[test]
