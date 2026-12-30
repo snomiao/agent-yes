@@ -2492,7 +2492,7 @@
       ]
     },
     {
-      "name": "ls: a sequence only xterm.js knows",
+      "name": "ls: line drawing, and a character repeated",
       "args": [
         "ls"
       ],
@@ -2516,11 +2516,10 @@
           "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
-      ],
-      "handback": "vt100-ctt would draw it otherwise"
+      ]
     },
     {
-      "name": "status: a sequence only xterm.js knows",
+      "name": "status: line drawing, and a character repeated",
       "args": [
         "status",
         "{{pid:a}}"
@@ -2545,11 +2544,10 @@
           "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
-      ],
-      "handback": "vt100-ctt would draw it otherwise"
+      ]
     },
     {
-      "name": "tail: a sequence only xterm.js knows",
+      "name": "tail: line drawing, and a character repeated",
       "args": [
         "tail",
         "{{pid:a}}"
@@ -2574,8 +2572,7 @@
           "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
-      ],
-      "handback": "vt100-ctt would draw it otherwise"
+      ]
     },
     {
       "name": "status: a cursor saved before the screen scrolled, up 1",
@@ -2603,8 +2600,7 @@
           "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
-      ],
-      "handback": "vt100-ctt would draw it otherwise"
+      ]
     },
     {
       "name": "status: a cursor saved before the screen scrolled, up 2",
@@ -2632,8 +2628,7 @@
           "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
-      ],
-      "handback": "vt100-ctt would draw it otherwise"
+      ]
     },
     {
       "name": "status: a title with the end of a string in it",
@@ -2661,8 +2656,7 @@
           "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
-      ],
-      "handback": "vt100-ctt would draw it otherwise"
+      ]
     },
     {
       "name": "status: a kitty string with a letter beyond ASCII",
@@ -2690,8 +2684,7 @@
           "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
-      ],
-      "handback": "vt100-ctt would draw it otherwise"
+      ]
     },
     {
       "name": "ls: branch and changes of the agent's repository",
@@ -5679,11 +5672,10 @@
       ],
       "after": [
         "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
-      ],
-      "handback": "vt100-ctt keeps other rows, or cannot draw at all"
+      ]
     },
     {
-      "name": "cat: a recorded terminal of 2 by 1",
+      "name": "cat: a recorded terminal of 2 1",
       "args": [
         "cat",
         "{{pid:a}}"
@@ -5698,8 +5690,78 @@
       ],
       "after": [
         "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "cat: a recorded terminal of 1 1",
+      "args": [
+        "cat",
+        "{{pid:a}}"
       ],
-      "handback": "vt100-ctt keeps other rows, or cannot draw at all"
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/.agent-yes/ptysize/{{pid:a}}": "1 1",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "cat: a recorded terminal of 0 0",
+      "args": [
+        "cat",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/.agent-yes/ptysize/{{pid:a}}": "0 0",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "cat: a recorded terminal of 500 200",
+      "args": [
+        "cat",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/.agent-yes/ptysize/{{pid:a}}": "500 200",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail: more rows than are kept",
+      "args": [
+        "tail",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": ""
+      },
+      "setup": [
+        "yes 'row\r' | head -n 60000 > <HOME>/logs/a.raw.log"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
     },
     {
       "name": "tail: a stream session",
@@ -6288,7 +6350,7 @@
       ]
     },
     {
-      "name": "status --wait: a screen that only the JavaScript can draw",
+      "name": "status --wait: a note that is no text",
       "args": [
         "status",
         "{{pid:a}}",
@@ -6305,7 +6367,7 @@
       },
       "setup": [
         "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}",
-        "{ sleep 3; printf 'a\\033[3bc' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 3; echo '{\"pid\":{{pid:a}},\"note\":5}' > <HOME>/.agent-yes/notes.jsonl; } >/dev/null 2>&1 &",
         "{ sleep 9; printf '\\033[2J\\033[HDo you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No, tell Claude what to do\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
       ],
       "normalize": [
@@ -6554,7 +6616,7 @@
       ]
     },
     {
-      "name": "status --wait-idle: a screen that only the JavaScript can draw",
+      "name": "status --wait-idle: a note that is no text",
       "args": [
         "status",
         "{{pid:a}}",
@@ -6571,7 +6633,7 @@
       },
       "setup": [
         "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}",
-        "{ sleep 3; printf 'a\\033[3bc' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 3; echo '{\"pid\":{{pid:a}},\"note\":5}' > <HOME>/.agent-yes/notes.jsonl; } >/dev/null 2>&1 &",
         "{ sleep 9; printf '\\033[2J\\033[HDo you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No, tell Claude what to do\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
       ],
       "normalize": [

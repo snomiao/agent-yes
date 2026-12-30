@@ -5446,6 +5446,10 @@ async function loadXtermTerminal(): Promise<typeof import("@xterm/headless").Ter
   const Terminal = mod.Terminal ?? mod.default?.Terminal;
   if (!Terminal) throw new Error("@xterm/headless: no Terminal export");
   return class extends Terminal {
+    constructor(options?: import("@xterm/headless").ITerminalOptions) {
+      // By itself it prints what it knows about a sequence it cannot read.
+      super({ logLevel: "off", ...options });
+    }
     override write(data: string | Uint8Array, callback?: () => void): void {
       super.write(typeof data === "string" ? data : capLineCounts(data, this.rows), callback);
     }
