@@ -119,7 +119,7 @@ jobs:
         if: runner.os != 'Windows'
         working-directory: rs
         run: |
-          cargo test --release --lib -- cli_read cli_control fifo vterm
+          cargo test --release --lib -- cli_read cli_control fifo terminal vterm
           cargo test --release --test status_watch --test slow_reader
 
       - name: Build

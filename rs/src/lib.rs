@@ -21,6 +21,7 @@ pub mod running_lock;
 pub mod serve;
 pub mod stream;
 pub mod supported_clis;
+pub mod terminal;
 pub mod usage;
 pub mod utils;
 pub mod vterm;

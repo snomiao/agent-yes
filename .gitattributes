@@ -12,5 +12,8 @@ tests/fixtures/*.golden.txt text eol=lf
 # the Rust tests embed both files with include_str!. Same reason as above.
 tests/fixtures/front-door/** text eol=lf
 
+# What xterm.js draws (ts/tests/terminalCorpus.ts): the same.
+tests/fixtures/terminal.jsonl text eol=lf
+
 # `ay help` as the binary has it: the text of helpText in ts/subcommands.ts.
 rs/src/ay-help.txt text eol=lf

@@ -16,7 +16,7 @@
 //! - Free chunks below an arena's top stay resident until `malloc_trim`
 //!   releases their pages, which is done here every minute.
 //!
-//! The renders themselves are small now (see `vterm::render_text`); this only
+//! The renders themselves are small now (see `terminal::render`); this only
 //! stops what is left from lingering. musl, macOS and Windows return free
 //! memory on their own, so there is nothing to do on those targets.
 
