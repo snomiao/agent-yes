@@ -31,7 +31,10 @@ unset $(git rev-parse --local-env-vars)
 #
 # The classification lives in push-gate-plan.sh (tested by
 # ts/pushGatePlan.spec.ts): first line is the plan, the rest the pushed files.
-PLAN=$(sh "$(dirname "$0")/push-gate-plan.sh")
+REFS=$(cat) # stdin can be read once, and two scripts need it
+# Before any early exit: a prose-only push can carry a private name too.
+printf '%s\n' "$REFS" | sh "$(dirname "$0")/private-names.sh" push
+PLAN=$(printf '%s\n' "$REFS" | sh "$(dirname "$0")/push-gate-plan.sh")
 MODE=$(printf '%s\n' "$PLAN" | head -n 1)
 FILES=$(printf '%s\n' "$PLAN" | tail -n +2)
 

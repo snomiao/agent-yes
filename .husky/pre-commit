@@ -1,5 +1,7 @@
 #!/usr/bin/env sh
 set -e
+# First, and cheap: a private name must not wait behind a build to be reported.
+sh "$(dirname "$0")/private-names.sh" staged
 bunx lint-staged
 bun run build
 # NOTE: the full `bun run test:coverage` gate runs in pre-push, NOT here. It's
