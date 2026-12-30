@@ -770,11 +770,13 @@ Helper v8 adds a runtime fallback to the v7 behavior described below: when Bun i
 - **Arguments**: `std::env::args_os().skip(1)`, every one as it came, in order
   (`V5:templates/rust/js_fallback.rs:229,234`). Nothing is added, removed or rewritten: not for a
   bare `ay` (the JavaScript sees for itself that there are none), not for `help`.
-- **Environment**: this process's, with two removals and nothing added
+- **Environment**: this process's, with two removals
   (`V5:templates/rust/js_fallback.rs:230-238`): `RUSTIFY_HANDBACK_TRACE` always;
   `AGENT_YES_PACKAGE_ROOT` when it names this root (the launcher's or a script's value; a value of
   the user's own that names another directory stays). And the one change of 4.4, in the one state
-  where it applies.
+  where it applies. In the middle of `ay status --wait`, `--wait-idle`, `--watch` or
+  `ay result --wait`, `AGENT_YES_WAITED` is added: which agent it waits for, for how long it has,
+  and what a watch printed last. The JavaScript goes on from there and removes it.
 - **Working directory** and **stdio**: inherited.
 
 The JavaScript therefore starts with the environment it had when `ay` was the script, and bun

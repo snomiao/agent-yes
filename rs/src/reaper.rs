@@ -210,9 +210,8 @@ pub fn run_reap_with_writers(args: &[String], out: &mut dyn Write, err: &mut dyn
 
 /// Native `ay reap` CLI entry point.
 pub fn run_reap(args: &[String]) -> i32 {
-    let mut stdout = std::io::stdout().lock();
-    let mut stderr = std::io::stderr().lock();
-    run_reap_with_writers(args, &mut stdout, &mut stderr)
+    use crate::cli_read::{ErrOut, Out};
+    run_reap_with_writers(args, &mut Out, &mut ErrOut)
 }
 
 #[cfg(test)]

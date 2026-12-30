@@ -714,10 +714,10 @@ fn first_positional<'a>(rest: &'a [String], value_flags: &[&str]) -> Option<&'a 
 /// - Tier 1 read-only local subcommands (`ls`/`list`, `ps`, `status`,
 ///   `cat`/`read`/`tail`/`head`, `result`, `note`) and Tier 1 control/messaging
 ///   local subcommands (`stop`, `exit`, `restart`, `msgs`, `key`, `submit`,
-///   `send`): native unless static remote, streaming, wait, or unported
-///   flags/specs are present. Runtime remote aliases (from `remotes.yaml`),
-///   interactive TTY pickers, or complex delivery/composer flows still hand
-///   back cleanly via `CliOutcome::HandBack`.
+///   `send`): native unless static remote, streaming, or unported flags/specs
+///   are present; `status` and `result` also wait and watch. Runtime remote
+///   aliases (from `remotes.yaml`), interactive TTY pickers, or complex
+///   delivery/composer flows still hand back cleanly via `CliOutcome::HandBack`.
 pub fn is_native_subcommand(args: &[String]) -> bool {
     let Some(cmd) = args.first().map(String::as_str) else {
         return false;
@@ -750,20 +750,6 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
         "ps" => !rest
             .iter()
             .any(|a| matches!(a.as_str(), "--procs" | "--remote") || a.starts_with("--remote=")),
-        "status" => !rest.iter().any(|a| {
-            matches!(
-                a.as_str(),
-                "-w" | "--watch"
-                    | "--wait"
-                    | "--wait-idle"
-                    | "--timeout"
-                    | "--interval"
-                    | "--remote"
-            ) || a.starts_with("--timeout=")
-                || a.starts_with("--interval=")
-                || a.starts_with("--remote=")
-                || (!a.starts_with('-') && looks_like_remote_token(a))
-        }),
         "cat" | "read" | "tail" | "head" => !rest.iter().any(|a| {
             matches!(
                 a.as_str(),
@@ -788,21 +774,8 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
                 || a.starts_with("--remote=")
                 || (!a.starts_with('-') && looks_like_remote_token(a))
         }),
-        "result" => {
-            if rest.first().map(String::as_str) == Some("set") {
-                return false;
-            }
-            !rest.iter().any(|a| {
-                matches!(
-                    a.as_str(),
-                    "--wait" | "--timeout" | "--interval" | "--remote"
-                ) || a.starts_with("--timeout=")
-                    || a.starts_with("--interval=")
-                    || a.starts_with("--remote=")
-                    || (!a.starts_with('-') && looks_like_remote_token(a))
-            })
-        }
-        "note" => !rest.iter().any(|a| {
+        "result" if rest.first().is_some_and(|a| a == "set") => true,
+        "status" | "result" | "note" => !rest.iter().any(|a| {
             a == "--remote"
                 || a.starts_with("--remote=")
                 || (!a.starts_with('-') && looks_like_remote_token(a))
@@ -2475,9 +2448,9 @@ not json
     }
 
     #[test]
-    fn serve_native_vs_handback_routing() {
+    fn native_vs_handback_routing() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        // Native Rust serve invocations
+        // Native Rust invocations
         for args in [
             &["serve"][..],
             &["serve", "--help"][..],
@@ -2502,13 +2475,17 @@ not json
             &["serve", "status", "--show"][..],
             &["serve", "join-secret"][..],
             &["serve", "join-secret", "--new"][..],
+            &["status", "alpha", "--wait", "--timeout", "30s"][..],
+            &["status", "alpha", "--watch", "--interval=1"][..],
+            &["result", "alpha", "--wait"][..],
+            &["result", "set", "https://example.com"][..],
         ] {
             assert!(
                 is_native_subcommand(&s(args)),
                 "expected native for {args:?}"
             );
         }
-        // TS-only serve invocations (must HandBack)
+        // TS-only invocations (must HandBack)
         for args in [
             &["serve", "status", "--show", "--json"][..],
             &["serve", "status", "--json", "--show"][..],
@@ -2528,6 +2505,8 @@ not json
             &["serve", "--tls-cert", "c.pem", "--tls-key", "k.pem"][..],
             &["serve", "--webrtc", "--takeover"][..],
             &["serve", "status", "--json"][..],
+            &["status", "alpha", "--wait", "--remote", "host-a"][..],
+            &["result", "https://example.com", "--wait"][..],
         ] {
             assert!(
                 !is_native_subcommand(&s(args)),

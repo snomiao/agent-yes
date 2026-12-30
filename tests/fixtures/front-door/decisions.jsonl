@@ -2843,7 +2843,7 @@
 {"id":"F-9e54ff87c3","command":"ay","args":["--idle-timeout","yes","help","--idle-action","--","fix"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-0499aa429d","command":"ay","args":["--","glm","-m","glm"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-be317ab365","command":"ay","args":["--dangerously-skip-permissions","hello world","--","true","--yes","bash"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
-{"id":"F-a31f3c891a","command":"ay","args":["status","-m","false","read","the bug","--timeout"],"probes":{},"outcome":"handback","reason":"subcommand"}
+{"id":"F-a31f3c891a","command":"ay","args":["status","-m","false","read","the bug","--timeout"],"probes":{},"outcome":"native","runnerArgs":["status","-m","false","read","the bug","--timeout"]}
 {"id":"F-3316433e61","command":"ay","args":["--stream","claude-yes","--logFile","--prompt=hi","bash"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-6ea789a8a9","command":"ay","args":["--prompt=hi","--prompt=hi","glm","--robust=true","glm","-c","--idle-timeout"],"probes":{},"outcome":"handback","reason":"grammar-duplicate"}
 {"id":"F-4c4c8a9b1e","command":"ay","args":["-m","--exit-on-idle","qwen","--detach","bash","hello world","--queue"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
@@ -3407,7 +3407,7 @@
 {"id":"F-d74ad87c35","command":"ay","args":["CLAUDE","it","bash","yes","--foo","codex"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-37b75a055a","command":"ay","args":["--idle-action","---","cursor","codex","--detach"],"probes":{},"outcome":"handback","reason":"grammar-pre"}
 {"id":"F-1dec96de2b","command":"ay","args":["setup","qwen","--use-skills","claude-yes","--","--tray"],"probes":{},"outcome":"handback","reason":"subcommand"}
-{"id":"F-b154908e39","command":"ay","args":["status","ls","--dangerously-skip-permissions","--timeout"],"probes":{},"outcome":"handback","reason":"subcommand"}
+{"id":"F-b154908e39","command":"ay","args":["status","ls","--dangerously-skip-permissions","--timeout"],"probes":{},"outcome":"native","runnerArgs":["status","ls","--dangerously-skip-permissions","--timeout"]}
 {"id":"F-2f92b0f2f2","command":"ay","args":["--dangerously-skip-permissions","--logFile"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-105332e42c","command":"ay","args":["--attach","cursor","false","-p"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-0f68adf508","command":"ay","args":["--timeout=5s"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
@@ -3698,7 +3698,7 @@
 {"id":"F-3a97817b2c","command":"ay","args":["--exit-on-idle","--model","--max-turns","codex"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-4ea9109bbf","command":"ay","args":["glm","--exit-on-idle","--auto","--continue","--print","--dangerously-skip-permissions","-V"],"probes":{},"outcome":"handback","reason":"grammar-known-flag"}
 {"id":"F-8b9f344a4d","command":"ay","args":["--prompt=hi","--dangerously-skip-permissions","no"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
-{"id":"F-bc0fa0e160","command":"ay","args":["status","-m","glm","codex","--timeout=5s","-m"],"probes":{},"outcome":"handback","reason":"subcommand"}
+{"id":"F-bc0fa0e160","command":"ay","args":["status","-m","glm","codex","--timeout=5s","-m"],"probes":{},"outcome":"native","runnerArgs":["status","-m","glm","codex","--timeout=5s","-m"]}
 {"id":"F-fcb6606878","command":"ay","args":["bash","--timeout=5s","--","--","no","--prompt","fix"],"probes":{},"outcome":"handback","reason":"grammar-known-flag"}
 {"id":"F-645df9c4b8","command":"ay","args":["--","/exit","--","-c"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-7950a9e5c4","command":"ay","args":["hello world","--","--attach","--","--idle-action","--","bash"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
@@ -4030,7 +4030,7 @@
 {"id":"F-41d9797ce8","command":"ay","args":["claude-yes","cursor","glm","--attach","--"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-fa36473034","command":"ay","args":["qwen","claude","--dangerously-skip-permissions","-p","codex","codex"],"probes":{},"outcome":"native","runnerArgs":["--cli=qwen","claude","--dangerously-skip-permissions","-p","codex","codex"]}
 {"id":"F-15df7f66f6","command":"ay","args":["codex","setup","qwen","-t"],"probes":{},"outcome":"native","runnerArgs":["--cli=codex","setup","qwen","-t"]}
-{"id":"F-d0aaf9e0ee","command":"ay","args":["status","ls","help","glm","-y","--timeout=5s"],"probes":{},"outcome":"handback","reason":"subcommand"}
+{"id":"F-d0aaf9e0ee","command":"ay","args":["status","ls","help","glm","-y","--timeout=5s"],"probes":{},"outcome":"native","runnerArgs":["status","ls","help","glm","-y","--timeout=5s"]}
 {"id":"F-510c6f85e6","command":"ay","args":["glm","help","setup","--auto","-h","setup","--queue"],"probes":{},"outcome":"handback","reason":"grammar-known-flag"}
 {"id":"F-6cd9b29480","command":"ay","args":["glm","CLAUDE","yes"],"probes":{},"outcome":"native","runnerArgs":["--cli=glm","CLAUDE","yes"]}
 {"id":"F-55d602b228","command":"ay","args":["5s","--detach","--","--max-turns","--auto=no","--model"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
@@ -5623,7 +5623,7 @@
 {"id":"F-6bd2834387","command":"ay","args":["--prompt","CLAUDE","--queue"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-506a6ff8f2","command":"ay","args":["it","claude","help","yes","--idle-action","--model","/exit"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-e00d878208","command":"ay","args":["claude","it","claude-yes","the bug","--","--continue"],"probes":{},"outcome":"native","runnerArgs":["--cli=claude","it","claude-yes","the bug","--","--continue"]}
-{"id":"F-8a68ec095d","command":"ay","args":["status","--timeout=5s","glm","bash","-h","日本語"],"probes":{},"outcome":"handback","reason":"subcommand"}
+{"id":"F-8a68ec095d","command":"ay","args":["status","--timeout=5s","glm","bash","-h","日本語"],"probes":{},"outcome":"native","runnerArgs":["status","--timeout=5s","glm","bash","-h","日本語"]}
 {"id":"F-c40cb92a16","command":"ay","args":["--idle-action","qwen","0"],"probes":{},"outcome":"handback","reason":"grammar-pre-value-cli"}
 {"id":"F-194da6a97a","command":"ay","args":["--","42","-v","kill"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-0d73fd0bc0","command":"ay","args":["--stream","","-m","bash","it","--no-rust"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}

@@ -118,7 +118,9 @@ jobs:
       - name: Test the native commands (Rust)
         if: runner.os != 'Windows'
         working-directory: rs
-        run: cargo test --release --lib -- cli_read cli_control fifo vterm
+        run: |
+          cargo test --release --lib -- cli_read cli_control fifo vterm
+          cargo test --release --test status_watch --test slow_reader
 
       - name: Build
         run: bun run build

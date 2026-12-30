@@ -423,22 +423,6 @@ export function isNativeSubcommand(args: string[]): boolean {
   if (cmd === "ps") {
     return !rest.some((a) => a === "--procs" || a === "--remote" || a.startsWith("--remote="));
   }
-  if (cmd === "status") {
-    return !rest.some(
-      (a) =>
-        a === "-w" ||
-        a === "--watch" ||
-        a === "--wait" ||
-        a === "--wait-idle" ||
-        a === "--timeout" ||
-        a === "--interval" ||
-        a === "--remote" ||
-        a.startsWith("--timeout=") ||
-        a.startsWith("--interval=") ||
-        a.startsWith("--remote=") ||
-        (!a.startsWith("-") && looksLikeRemoteToken(a)),
-    );
-  }
   if (cmd === "cat" || cmd === "read" || cmd === "tail" || cmd === "head") {
     return !rest.some(
       (a) =>
@@ -465,21 +449,8 @@ export function isNativeSubcommand(args: string[]): boolean {
         (!a.startsWith("-") && looksLikeRemoteToken(a)),
     );
   }
-  if (cmd === "result") {
-    if (rest[0] === "set") return false;
-    return !rest.some(
-      (a) =>
-        a === "--wait" ||
-        a === "--timeout" ||
-        a === "--interval" ||
-        a === "--remote" ||
-        a.startsWith("--timeout=") ||
-        a.startsWith("--interval=") ||
-        a.startsWith("--remote=") ||
-        (!a.startsWith("-") && looksLikeRemoteToken(a)),
-    );
-  }
-  if (cmd === "note") {
+  if (cmd === "result" && rest[0] === "set") return true;
+  if (cmd === "status" || cmd === "result" || cmd === "note") {
     return !rest.some(
       (a) =>
         a === "--remote" ||

@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
+use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
@@ -60,7 +60,8 @@ pub enum ReadMode {
 pub struct OnlyJs;
 
 /// Work that is either done here or left to the JavaScript CLI. Nothing may be
-/// printed before the last `?` of a command.
+/// printed before the last `?` of a command, unless the JavaScript goes on from
+/// there ([`Wait::or_hand_over`]).
 type Native<T> = Result<T, OnlyJs>;
 
 fn outcome(result: Native<i32>) -> CliOutcome {
@@ -388,16 +389,75 @@ pub fn is_remote_keyword(kw: &str, aliases: &[String]) -> bool {
     false
 }
 
-pub(crate) fn write_stdout(text: &str) {
-    let mut out = std::io::stdout();
-    let _ = out.write_all(text.as_bytes());
-    let _ = out.flush();
+pub fn write_stdout(text: &str) {
+    let _ = write_out(text.as_bytes());
 }
 
 pub(crate) fn write_stderr(text: &str) {
-    let mut err = std::io::stderr();
-    let _ = err.write_all(text.as_bytes());
-    let _ = err.flush();
+    let _ = write_all(&mut std::io::stderr(), 2, text.as_bytes());
+}
+
+pub(crate) fn write_out(bytes: &[u8]) -> io::Result<()> {
+    write_all(&mut std::io::stdout(), 1, bytes)
+}
+
+/// stdout and stderr for `write!`, written in the same way.
+pub(crate) struct Out;
+pub(crate) struct ErrOut;
+
+impl Write for Out {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        write_out(bytes).map(|()| bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Write for ErrOut {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        write_all(&mut io::stderr(), 2, bytes).map(|()| bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Writes all of it to `out`, whose descriptor is `fd`. A pipe can be one that does
+/// not wait for its reader: a program that has it too decides that for all, as bun does.
+fn write_all(out: &mut impl Write, fd: i32, mut bytes: &[u8]) -> io::Result<()> {
+    loop {
+        let written = match bytes {
+            [] => out.flush().map(|()| 0),
+            _ => out.write(bytes),
+        };
+        match written {
+            Ok(_) if bytes.is_empty() => return Ok(()),
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => bytes = &bytes[count..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => wait_for_room(fd),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn wait_for_room(fd: i32) {
+    let mut pipe = libc::pollfd {
+        fd,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: it is given one entry, which outlives the call.
+    unsafe { libc::poll(&mut pipe, 1, -1) };
+}
+
+#[cfg(not(unix))]
+fn wait_for_room(_fd: i32) {
+    std::thread::sleep(Duration::from_millis(10));
 }
 
 // ---------------------------------------------------------------------------
@@ -1525,19 +1585,34 @@ fn quiet_state(rec: &EnrichedRecord, mtime: Option<f64>) -> &'static str {
     }
 }
 
-/// `readTurnState` + `turnSaysIdle`.
-fn turn_says_idle(rec: &EnrichedRecord, mtime: Option<f64>) -> bool {
-    let Some((agent_id, turn)) = crate::fifo::read_turn_state(rec.record.pid) else {
-        return false;
-    };
+/// `readTurnState`, which the TypeScript asks only where the agent has a log.
+fn turn_of(rec: &EnrichedRecord) -> Option<crate::fifo::TurnState> {
+    rec.log_file()?;
+    let (agent_id, turn) = crate::fifo::read_turn_state(rec.record.pid)?;
     let ours = match (agent_id.as_deref(), rec.record.agent_id.as_deref()) {
         (Some(theirs), Some(mine)) if !theirs.is_empty() && !mine.is_empty() => theirs == mine,
         _ => turn.since_ms as f64 >= rec.record.started_at as f64,
     };
+    ours.then_some(turn)
+}
+
+/// `turnSaysIdle`
+fn turn_says_idle(rec: &EnrichedRecord, mtime: Option<f64>) -> bool {
     let now = now_ms() as f64;
-    ours && turn.idle
-        && now - turn.since_ms as f64 >= TURN_SETTLE_MS
-        && mtime.is_none_or(|at| now - at >= TURN_SETTLE_MS)
+    turn_of(rec).is_some_and(|turn| {
+        turn.idle
+            && now - turn.since_ms as f64 >= TURN_SETTLE_MS
+            && mtime.is_none_or(|at| now - at >= TURN_SETTLE_MS)
+    })
+}
+
+/// `endedSince`: a turn ended, and the next one began before anybody looked.
+fn ended_since(rec: &EnrichedRecord, since: f64) -> bool {
+    let idle = turn_of(rec).and_then(|turn| turn.last_idle);
+    let ended = idle.is_some_and(|(start, end)| {
+        start as f64 >= since && end as f64 - start as f64 >= TURN_SETTLE_MS
+    });
+    ended && !rec.is_stream()
 }
 
 fn state_by_mtime(mtime: Option<f64>) -> &'static str {
@@ -2770,10 +2845,143 @@ fn status_snapshot(rec: &EnrichedRecord) -> Native<JsObj> {
 }
 
 const STATUS: Shape = Shape {
-    flags: &["-h", "--help", "--json", "--all", "--latest"],
-    texts: &["--cwd"],
+    flags: &[
+        "-h",
+        "--help",
+        "--json",
+        "--all",
+        "--latest",
+        "--wait",
+        "--wait-idle",
+        "--watch",
+        "-w",
+    ],
+    texts: &["--cwd", "--timeout", "--interval"],
     counts: &[],
 };
+
+/// A command that looks again and again, as `--interval` and `--timeout` say.
+struct Wait {
+    interval_ms: f64,
+    timeout_ms: Option<f64>,
+    began: f64,
+    waited: Option<Waited>,
+}
+
+/// What an `ay` before this one did of a wait. (`takeWaited` in ts/subcommands.ts.)
+struct Waited {
+    /// The agent that it looks at.
+    pid: String,
+    ms: f64,
+    /// What a watch printed last.
+    printed: Option<JsObj>,
+}
+
+impl Waited {
+    /// It stays in the environment, for the JavaScript if that has to go on.
+    fn read() -> Native<Option<Self>> {
+        let Ok(text) = std::env::var("AGENT_YES_WAITED") else {
+            return Ok(None);
+        };
+        match js::parse(&text) {
+            js::Parsed::Value(waited) => Ok(waited.as_obj().and_then(Self::from)),
+            js::Parsed::Invalid => Ok(None),
+            js::Parsed::OnlyJs => Err(OnlyJs),
+        }
+    }
+
+    fn from(waited: &JsObj) -> Option<Self> {
+        let number = |key| waited.get(key).and_then(Js::as_f64);
+        Some(Self {
+            pid: number("pid").filter(|pid| *pid > 0.0).map(js::number)?,
+            ms: number("ms").filter(|ms| *ms >= 0.0)?,
+            printed: waited.get("printed").and_then(Js::as_obj).cloned(),
+        })
+    }
+}
+
+impl Wait {
+    fn begin(argv: &Args) -> Native<Self> {
+        let seconds = argv.text("--interval").map_or(Ok(2.0), decimal)?;
+        let waited = Waited::read()?;
+        Ok(Self {
+            interval_ms: (seconds * 1000.0).max(500.0),
+            timeout_ms: argv.text("--timeout").map(milliseconds).transpose()?,
+            began: now_ms() as f64 - waited.as_ref().map_or(0.0, |waited| waited.ms),
+            waited,
+        })
+    }
+
+    /// The agent that is waited for already, or the one that is asked for.
+    fn agent<'a>(&'a self, keyword: &'a str) -> &'a str {
+        self.waited.as_ref().map_or(keyword, |waited| &waited.pid)
+    }
+
+    /// By the clock: the time that a computer sleeps counts too.
+    fn ms(&self) -> f64 {
+        now_ms() as f64 - self.began
+    }
+
+    fn is_over(&self) -> bool {
+        self.timeout_ms.is_some_and(|limit| self.ms() >= limit)
+    }
+
+    fn sleep(&self) {
+        std::thread::sleep(Duration::from_secs_f64(self.interval_ms / 1000.0));
+    }
+
+    /// What was looked up. Where only the JavaScript can tell, it gets the rest
+    /// of the wait, not a new one: the agent, the time that is over, and what a
+    /// watch printed last. (`takeWaited` in ts/subcommands.ts.)
+    fn or_hand_over<T>(&self, found: Native<T>, pid: u32, printed: Option<&JsObj>) -> Native<T> {
+        if found.is_err() {
+            // Not less than nothing, though the clock can have been set back.
+            let mut so_far = JsObj::new().with("pid", pid).with("ms", self.ms().max(0.0));
+            if let Some(printed) = printed {
+                so_far.set("printed", printed.clone());
+            }
+            std::env::set_var("AGENT_YES_WAITED", Js::Obj(so_far).stringify());
+        }
+        found
+    }
+}
+
+/// Digits, with a fraction or without: every reader of numbers agrees on these.
+fn decimal(text: &str) -> Native<f64> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+    if !is_count(whole) || !is_count(fraction) {
+        return Err(OnlyJs);
+    }
+    text.parse().map_err(|_| OnlyJs)
+}
+
+/// What the package `ms` makes of a plain time: `500`, `30s`, `1.5m`.
+fn milliseconds(text: &str) -> Native<f64> {
+    let unit = text.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let each = match unit {
+        "" | "ms" => 1.0,
+        "s" => 1e3,
+        "m" => 6e4,
+        "h" => 3.6e6,
+        "d" => 8.64e7,
+        _ => return Err(OnlyJs),
+    };
+    Ok(decimal(&text[..text.len() - unit.len()])? * each)
+}
+
+/// Ctrl-C is how a watch ends, and not an error.
+fn end_on_ctrl_c() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    if let Ok(runtime) = runtime {
+        std::thread::spawn(move || {
+            if runtime.block_on(tokio::signal::ctrl_c()).is_ok() {
+                std::process::exit(0);
+            }
+        });
+    }
+}
 
 /// `resolveOne`, with its complaint printed: `Err` of the exit code.
 fn find_agent(
@@ -2798,6 +3006,7 @@ fn status(args: &[String]) -> Native<i32> {
         write_stdout(STATUS_HELP);
         return Ok(0);
     }
+    let wait = Wait::begin(&argv)?;
     let Some(keyword) = argv.keyword() else {
         return fail("status", "usage: ay status <keyword> [--watch | --wait | --wait-idle] [--timeout=Ns] [--cwd=DIR] [--latest]");
     };
@@ -2808,13 +3017,68 @@ fn status(args: &[String]) -> Native<i32> {
         latest: argv.has("--latest"),
         cwd_scope: argv.cwd_scope(),
     };
-    let record = match find_agent("status", Some(&keyword), &opts)? {
+    let record = match find_agent("status", Some(wait.agent(&keyword)), &opts)? {
         Ok(record) => record,
         Err(code) => return Ok(code),
     };
-    let snapshot = status_snapshot(&record)?;
-    write_stdout(&format!("{}\n", Js::Obj(snapshot).stringify()));
-    Ok(0)
+    let pid = record.record.pid;
+    let print = |snapshot: JsObj| write_stdout(&format!("{}\n", Js::Obj(snapshot).stringify()));
+    let (any, idle) = (argv.has("--wait"), argv.has("--wait-idle"));
+    if any || idle {
+        loop {
+            let snapshot = wait.or_hand_over(status_snapshot(&record), pid, None)?;
+            let code = match snapshot.get("state").and_then(Js::as_str) {
+                Some("idle" | "stuck" | "unreachable") => Some(0),
+                Some("active") if ended_since(&record, wait.began) => Some(0),
+                Some("needs_input") if any => Some(0),
+                Some("stopped") => Some(i32::from(!any)),
+                _ => wait.is_over().then_some(2),
+            };
+            if let Some(code) = code {
+                print(snapshot);
+                return Ok(code);
+            }
+            wait.sleep();
+        }
+    }
+    if !argv.has("--watch") && !argv.has("-w") {
+        print(status_snapshot(&record)?);
+        return Ok(0);
+    }
+
+    // What it prints a new line for.
+    let view = |of: &JsObj| {
+        ["state", "activity", "question", "exit_code"]
+            .iter()
+            .fold(JsObj::new(), |view, key| view.with_copied(key, of, key))
+    };
+    let waited = wait.waited.as_ref();
+    let mut printed = waited.and_then(|waited| waited.printed.as_ref().map(view));
+    let mut first = true;
+    loop {
+        let snapshot = wait.or_hand_over(status_snapshot(&record), pid, printed.as_ref())?;
+        if printed.is_none() {
+            let every = js::number(wait.interval_ms / 1000.0);
+            write_stderr(&format!(
+                "watching pid {pid} every {every}s… (Ctrl-C to stop)\n"
+            ));
+        }
+        let view = view(&snapshot);
+        let text = |view: &JsObj| Js::Obj(view.clone()).stringify();
+        if printed.as_ref().map(text) != Some(text(&view)) {
+            printed = Some(view);
+            let mut line = JsObj::new().with("ts", now_ms());
+            line.spread(snapshot);
+            let line = format!("{}\n", Js::Obj(line).stringify());
+            if write_out(line.as_bytes()).is_err() {
+                return Ok(1); // Nobody reads it any more.
+            }
+        }
+        if std::mem::take(&mut first) {
+            end_on_ctrl_c();
+        }
+        wait.sleep();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3174,9 +3438,15 @@ Options:
 ";
 
 const RESULT: Shape = Shape {
-    flags: &["-h", "--help", "--json", "--all", "--latest"],
-    texts: &["--cwd"],
+    flags: &["-h", "--help", "--json", "--all", "--latest", "--wait"],
+    texts: &["--cwd", "--timeout", "--interval"],
     counts: &[],
+};
+
+const RESULT_SET: Shape = Shape {
+    flags: &[],
+    texts: &[],
+    counts: &["--pid"],
 };
 
 /// The envelope an agent deposited, as `loadStoredResult` finds it.
@@ -3195,15 +3465,53 @@ pub fn run_result(args: &[String]) -> CliOutcome {
     outcome(result(args))
 }
 
+/// `ay result set <text>`: the agent deposits its own envelope.
+fn set_result(args: &[String]) -> Native<i32> {
+    let argv = read_args(args, &RESULT_SET)?;
+    let own = std::env::var("AGENT_YES_PID").unwrap_or_default();
+    let pid = argv.text("--pid").unwrap_or(&own);
+    // Without a text it is read from stdin.
+    let text = argv.words.first().filter(|text| *text != "-");
+    let (Some(text), true) = (text, is_count(pid)) else {
+        return Err(OnlyJs);
+    };
+    let pid = pid
+        .parse::<u32>()
+        .ok()
+        .filter(|pid| *pid > 0)
+        .ok_or(OnlyJs)?;
+    let envelope = match js::parse(text) {
+        // As good as nothing, it says.
+        js::Parsed::Value(Js::Null) => return Err(OnlyJs),
+        js::Parsed::Value(value) => value,
+        js::Parsed::Invalid => Js::Obj(JsObj::new().with("summary", text.as_str())),
+        js::Parsed::OnlyJs => return Err(OnlyJs),
+    };
+    let stored = JsObj::new()
+        .with("pid", pid)
+        .with("written_at", now_ms())
+        .with("result", envelope);
+    let dir = global_dir().join("results");
+    fs::create_dir_all(&dir)
+        .and_then(|()| {
+            let text = format!("{}\n", Js::Obj(stored).stringify());
+            fs::write(dir.join(format!("{pid}.json")), text)
+        })
+        .map_err(|_| OnlyJs)?;
+    write_stdout(&format!("result envelope written for pid {pid}\n"));
+    Ok(0)
+}
+
 fn result(args: &[String]) -> Native<i32> {
     if args.first().map(String::as_str) == Some("set") {
-        return Err(OnlyJs);
+        return set_result(&args[1..]);
     }
     let argv = read_args(args, &RESULT)?;
     if wants_help(args) {
         write_stdout(RESULT_HELP);
         return Ok(0);
     }
+    let wait = Wait::begin(&argv)?;
     let Some(keyword) = argv.keyword() else {
         return fail(
             "result",
@@ -3217,7 +3525,7 @@ fn result(args: &[String]) -> Native<i32> {
         latest: argv.has("--latest"),
         cwd_scope: argv.cwd_scope(),
     };
-    let record = match find_agent("result", Some(&keyword), &opts)? {
+    let record = match find_agent("result", Some(wait.agent(&keyword)), &opts)? {
         Ok(record) => record,
         Err(code) => return Ok(code),
     };
@@ -3240,20 +3548,26 @@ fn result(args: &[String]) -> Native<i32> {
         }))
     };
 
-    if let Some(found) = deposited()? {
-        print(found);
-        return Ok(0);
+    loop {
+        if let Some(found) = wait.or_hand_over(deposited(), pid, None)? {
+            print(found);
+            return Ok(0);
+        }
+        let snapshot = wait.or_hand_over(status_snapshot(&record), pid, None)?;
+        let state = snapshot.get("state").and_then(Js::as_str).unwrap_or("");
+        let over = state == "stopped" || state == "unreachable";
+        // It may have written its result on the way out.
+        let last = if over { deposited() } else { Ok(None) };
+        if let Some(found) = wait.or_hand_over(last, pid, None)? {
+            print(found);
+            return Ok(0);
+        }
+        if over || !argv.has("--wait") || wait.is_over() {
+            print(answer(false).with("state", state));
+            return Ok(if over { 1 } else { 2 });
+        }
+        wait.sleep();
     }
-    let snapshot = status_snapshot(&record)?;
-    let state = snapshot.get("state").and_then(Js::as_str).unwrap_or("");
-    let over = state == "stopped" || state == "unreachable";
-    // It may have written its result on the way out.
-    if let Some(found) = if over { deposited()? } else { None } {
-        print(found);
-        return Ok(0);
-    }
-    print(answer(false).with("state", state));
-    Ok(if over { 1 } else { 2 })
 }
 
 // ---------------------------------------------------------------------------
@@ -3363,6 +3677,32 @@ mod tests {
     use super::*;
     use crate::log_files::ENV_LOCK;
 
+    #[cfg(unix)]
+    #[test]
+    fn all_is_written_to_a_pipe_that_does_not_wait() {
+        use std::os::fd::AsRawFd;
+        let (mut reader, mut writer) = io::pipe().unwrap();
+        let fd = writer.as_raw_fd();
+        // SAFETY: the flags of a descriptor that `writer` holds open.
+        unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) };
+        let text = "a row of text\n".repeat(50_000);
+        let got = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            let mut got = String::new();
+            reader.read_to_string(&mut got).unwrap();
+            got
+        });
+        write_all(&mut writer, fd, text.as_bytes()).unwrap();
+        drop(writer);
+        assert!(got.join().unwrap() == text);
+
+        let (reader, mut writer) = io::pipe().unwrap();
+        drop(reader);
+        let fd = writer.as_raw_fd();
+        let closed = write_all(&mut writer, fd, b"x").unwrap_err();
+        assert_eq!(closed.kind(), io::ErrorKind::BrokenPipe);
+    }
+
     fn sample_record(
         pid: u32,
         cli: &str,
@@ -3420,6 +3760,7 @@ mod tests {
         with_temp_home(|_| {
             use crate::fifo::{write_turn_state, TurnState};
             let mut rec = sample_record(4646, "claude", "/repo/alpha", None, Some("a1"), "active");
+            rec.record.log_file = Some("/repo/alpha/4646.raw.log".into());
             rec.record.started_at = 0;
             let now = now_ms() as u64;
             let quiet = Some(now as f64 - 3_000.0);
@@ -3941,10 +4282,10 @@ mod tests {
                 CliOutcome::Exit(0)
             );
             assert_eq!(run_status(&["--help".into()]), CliOutcome::Exit(0));
-            assert_eq!(
-                run_status(&[pid.to_string(), "--wait".into()]),
-                CliOutcome::HandBack
-            );
+            for (limit, expected) in [("0", CliOutcome::Exit(2)), ("soon", CliOutcome::HandBack)] {
+                let line = format!("{pid} --wait --timeout {limit}");
+                assert_eq!(run_status(&words(&line)), expected);
+            }
 
             // cat/read/tail/head work natively on static reads
             assert_eq!(
@@ -4000,11 +4341,19 @@ mod tests {
             .unwrap();
             assert_eq!(run_result(&[pid.to_string()]), CliOutcome::Exit(0));
             assert_eq!(
-                run_result(&["set".into(), "ok".into()]),
-                CliOutcome::HandBack
+                run_result(&words(&format!("{pid} --wait"))),
+                CliOutcome::Exit(0)
             );
             assert_eq!(
-                run_result(&[pid.to_string(), "--wait".into()]),
+                run_result(&words(&format!("set --pid {pid} ok"))),
+                CliOutcome::Exit(0)
+            );
+            let stored = fs::read(home.join("results").join(format!("{pid}.json"))).unwrap();
+            let stored: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+            assert_eq!(stored["result"], serde_json::json!({ "summary": "ok" }));
+            // Its text is on stdin.
+            assert_eq!(
+                run_result(&words(&format!("set --pid {pid}"))),
                 CliOutcome::HandBack
             );
         });

@@ -2092,6 +2092,406 @@
       ]
     },
     {
+      "name": "status: its turn is over",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"idle\",\"since\":{{ms:-5000}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: its turn is over",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"idle\",\"since\":{{ms:-5000}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: its turn is over, but it has no log",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"idle\",\"since\":{{ms:-5000}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":null,\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: its turn is over, but it has no log",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"idle\",\"since\":{{ms:-5000}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":null,\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: its turn is over since a moment ago",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"idle\",\"since\":{{ms:3600}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: its turn is over since a moment ago",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"idle\",\"since\":{{ms:3600}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: its turn goes on",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"working\",\"since\":{{ms:-5000}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: its turn goes on",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"working\",\"since\":{{ms:-5000}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: its turn is over, for an agent without an id",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":null,\"state\":\"idle\",\"since\":{{ms:-5000}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: its turn is over, for an agent without an id",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":null,\"state\":\"idle\",\"since\":{{ms:-5000}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: its turn is of another agent",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"another\",\"state\":\"idle\",\"since\":{{ms:-5000}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: its turn is of another agent",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"another\",\"state\":\"idle\",\"since\":{{ms:-5000}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: its turn is of an earlier process",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":null,\"state\":\"idle\",\"since\":{{ms:-9500}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: its turn is of an earlier process",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":null,\"state\":\"idle\",\"since\":{{ms:-9500}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: its turn is in a state nobody knows",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"asleep\",\"since\":{{ms:-5000}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: its turn is in a state nobody knows",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"asleep\",\"since\":{{ms:-5000}},\"idle_start\":null,\"idle_end\":null}",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
       "name": "ls: a sequence only xterm.js knows",
       "args": [
         "ls"
@@ -5461,6 +5861,1148 @@
       },
       "setup": [
         "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "result set: an object",
+      "args": [
+        "result",
+        "set",
+        "{\"status\":\"done\",\"b\":1.50,\"10\":1,\"2\":{\"x\":null},\"é\":\"\\u65e5\"}"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+      ]
+    },
+    {
+      "name": "result set: a list, and --pid",
+      "args": [
+        "result",
+        "set",
+        "--pid",
+        "4242",
+        "[1, -0, 1e21]"
+      ],
+      "env": {},
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+      ]
+    },
+    {
+      "name": "result set: a text",
+      "args": [
+        "result",
+        "set",
+        "all tests pass"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+      ]
+    },
+    {
+      "name": "result set: one word of several",
+      "args": [
+        "result",
+        "set",
+        "all",
+        "tests",
+        "pass"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+      ]
+    },
+    {
+      "name": "result set: a number",
+      "args": [
+        "result",
+        "set",
+        "42"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+      ]
+    },
+    {
+      "name": "result set: over an older one",
+      "args": [
+        "result",
+        "set",
+        "{}"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+      ],
+      "files": {
+        "../home/.agent-yes/results/4242.json": "older and longer\n"
+      }
+    },
+    {
+      "name": "result set: from stdin",
+      "args": [
+        "result",
+        "set",
+        "-"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+      ],
+      "stdin": "{\"a\":1}",
+      "handback": "stdin is the JavaScript's"
+    },
+    {
+      "name": "result set: nobody's",
+      "args": [
+        "result",
+        "set",
+        "{}"
+      ],
+      "env": {},
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+      ],
+      "handback": "the JavaScript says what is missing"
+    },
+    {
+      "name": "result set: what serde does not read",
+      "args": [
+        "result",
+        "set",
+        "\"\\ud800\""
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+      ],
+      "handback": "yargs takes the quotes off"
+    },
+    {
+      "name": "result set: half a pair",
+      "args": [
+        "result",
+        "set",
+        "[\"\\ud800\"]"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+      ],
+      "handback": "only JavaScript has such strings"
+    },
+    {
+      "name": "result set: nothing, over an older one",
+      "args": [
+        "result",
+        "set",
+        "null"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+      ],
+      "files": {
+        "../home/.agent-yes/results/4242.json": "older\n"
+      },
+      "handback": "the JavaScript complains"
+    },
+    {
+      "name": "result set: a file where the directory should be",
+      "args": [
+        "result",
+        "set",
+        "{}"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+      ],
+      "files": {
+        "../home/.agent-yes/results": ""
+      },
+      "handback": "the error's text is the JavaScript runtime's"
+    },
+    {
+      "name": "status --wait: an agent that is gone",
+      "args": [
+        "status",
+        "4194501",
+        "--wait",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait: until the time is over",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--timeout",
+        "1s",
+        "--wait",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait: a question",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--timeout=8s",
+        "--wait",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; printf '\\033[2J\\033[HDo you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No, tell Claude what to do\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait: quiet",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--wait",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; touch -d '2 hours ago' <HOME>/logs/a.raw.log || touch -t 202001010000 <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait: a turn that ended between two looks",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--wait",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"working\",\"since\":{{ms:-5000}},\"idle_start\":{{ms:3600}},\"idle_end\":{{ms:3602}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait: a turn that ended before",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--timeout",
+        "1s",
+        "--wait",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"working\",\"since\":{{ms:-5000}},\"idle_start\":{{ms:-4000}},\"idle_end\":{{ms:-3000}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait: a screen that only the JavaScript can draw",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--timeout",
+        "7s",
+        "--wait",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; printf 'a\\033[3bc' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 9; printf '\\033[2J\\033[HDo you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No, tell Claude what to do\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ],
+      "handback": "it gets the rest of the wait"
+    },
+    {
+      "name": "status --wait-idle: an agent that is gone",
+      "args": [
+        "status",
+        "4194501",
+        "--wait-idle",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait-idle: until the time is over",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--timeout",
+        "1s",
+        "--wait-idle",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait-idle: a question",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--timeout=8s",
+        "--wait-idle",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; printf '\\033[2J\\033[HDo you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No, tell Claude what to do\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait-idle: quiet",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--wait-idle",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; touch -d '2 hours ago' <HOME>/logs/a.raw.log || touch -t 202001010000 <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait-idle: a turn that ended between two looks",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--wait-idle",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"working\",\"since\":{{ms:-5000}},\"idle_start\":{{ms:3600}},\"idle_end\":{{ms:3602}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait-idle: a turn that ended before",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--timeout",
+        "1s",
+        "--wait-idle",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/activity/{{pid:a}}.turn": "{\"agent_id\":\"613030303030\",\"state\":\"working\",\"since\":{{ms:-5000}},\"idle_start\":{{ms:-4000}},\"idle_end\":{{ms:-3000}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait-idle: a screen that only the JavaScript can draw",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--timeout",
+        "7s",
+        "--wait-idle",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; printf 'a\\033[3bc' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 9; printf '\\033[2J\\033[HDo you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No, tell Claude what to do\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ],
+      "handback": "it gets the rest of the wait"
+    },
+    {
+      "name": "status --wait: the rest of one that another ay began",
+      "args": [
+        "status",
+        "4194501",
+        "--wait",
+        "--timeout",
+        "1h",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ],
+      "env": {
+        "AGENT_YES_WAITED": "{\"pid\":{{pid:a}},\"ms\":3599000}"
+      }
+    },
+    {
+      "name": "result --wait: the rest of one that another ay began",
+      "args": [
+        "result",
+        "4194501",
+        "--wait",
+        "--timeout",
+        "1h",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ],
+      "env": {
+        "AGENT_YES_WAITED": "{\"pid\":{{pid:a}},\"ms\":3599000}"
+      }
+    },
+    {
+      "name": "status --wait: the rest of one, with half a character",
+      "args": [
+        "status",
+        "4194501",
+        "--wait",
+        "--timeout",
+        "1h",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ],
+      "env": {
+        "AGENT_YES_WAITED": "{\"pid\":{{pid:a}},\"ms\":3599000,\"printed\":{\"activity\":\"\\ud83d\"}}"
+      },
+      "handback": "only JavaScript has such strings"
+    },
+    {
+      "name": "status --wait --timeout 500",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--wait",
+        "--timeout",
+        "500",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait --timeout 0.01m",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--wait",
+        "--timeout",
+        "0.01m",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "status --wait --timeout 1 s",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--wait",
+        "--timeout",
+        "1 s",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ],
+      "handback": "a time with a space"
+    },
+    {
+      "name": "status --wait --timeout soon",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--wait",
+        "--timeout",
+        "soon",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ],
+      "handback": "no time"
+    },
+    {
+      "name": "status --timeout without a wait",
+      "args": [
+        "status",
+        "{{pid:a}}",
+        "--timeout",
+        "1h",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "result --wait: an agent that is gone",
+      "args": [
+        "result",
+        "4194501",
+        "--wait",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "result --wait: until the time is over",
+      "args": [
+        "result",
+        "{{pid:a}}",
+        "--wait",
+        "--timeout",
+        "1s",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
+      ]
+    },
+    {
+      "name": "result --wait: an envelope",
+      "args": [
+        "result",
+        "{{pid:a}}",
+        "--wait",
+        "--interval",
+        "0.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; mkdir <HOME>/.agent-yes/results && echo '{\"written_at\":1,\"result\":{\"ok\":true}}' > <HOME>/.agent-yes/results/{{pid:a}}.json; } >/dev/null 2>&1 &"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"log_mtime_ms\":[\\d.]+",
+          "\"log_mtime_ms\":<T>"
+        ]
       ]
     },
     {
