@@ -1,6 +1,6 @@
 //! Native `ay usage [show|watch|ingest|pace|wait]` CLI command handler.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ use super::store::{
     CollectorCache, UsageSnapshot,
 };
 use super::PROVIDERS;
+use crate::cli_read::{write_stderr, Out};
 
 const HELP_TEXT: &str = "\
 Usage: ay usage [show|watch|ingest <provider>|pace <adaptive|manual|off>|wait <provider>] [options]
@@ -195,11 +196,11 @@ fn format_iso(ms: i64) -> String {
 
 fn print_snapshots(snapshots: &[UsageSnapshot], json: bool, stale_ms: u64) -> Result<()> {
     if json {
-        println!("{}", serde_json::to_string_pretty(snapshots)?);
+        writeln!(Out, "{}", serde_json::to_string_pretty(snapshots)?)?;
         return Ok(());
     }
     if snapshots.is_empty() {
-        println!("No usage observations for this workspace yet.");
+        writeln!(Out, "No usage observations for this workspace yet.")?;
         return Ok(());
     }
     let now = now_ms();
@@ -227,7 +228,8 @@ fn print_snapshots(snapshots: &[UsageSnapshot], json: bool, stale_ms: u64) -> Re
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        println!(
+        writeln!(
+            Out,
             "{} {}: tokens={}{}; quota={}; observed={}",
             s.provider,
             s.session_id,
@@ -235,7 +237,7 @@ fn print_snapshots(snapshots: &[UsageSnapshot], json: bool, stale_ms: u64) -> Re
             partial_str,
             quota_str,
             format_iso(s.observed_at)
-        );
+        )?;
     }
     Ok(())
 }
@@ -243,17 +245,24 @@ fn print_snapshots(snapshots: &[UsageSnapshot], json: bool, stale_ms: u64) -> Re
 pub fn run_usage(args: &[String]) -> i32 {
     match run_usage_inner(args) {
         Ok(code) => code,
+        // Whoever read it has seen enough.
+        Err(err) if is_broken_pipe(&err) => 0,
         Err(err) => {
-            eprintln!("ay usage: {err}");
+            write_stderr(&format!("ay usage: {err}\n"));
             1
         }
     }
 }
 
+fn is_broken_pipe(err: &anyhow::Error) -> bool {
+    let error = err.downcast_ref::<std::io::Error>();
+    error.is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
+}
+
 fn run_usage_inner(args: &[String]) -> Result<i32> {
     let parsed = parse_usage_args(args)?;
     if parsed.help {
-        print!("{HELP_TEXT}");
+        write!(Out, "{HELP_TEXT}")?;
         return Ok(0);
     }
     let cwd = match &parsed.cwd {
@@ -270,7 +279,7 @@ fn run_usage_inner(args: &[String]) -> Result<i32> {
     if verb == "pace" {
         if second.is_empty() {
             let policy = read_pace_policy(&cwd)?;
-            println!("{}", serde_json::to_string_pretty(&policy)?);
+            writeln!(Out, "{}", serde_json::to_string_pretty(&policy)?)?;
             return Ok(0);
         }
         let current = read_pace_policy(&cwd)?;
@@ -282,7 +291,7 @@ fn run_usage_inner(args: &[String]) -> Result<i32> {
         set_pace_policy(&cwd, &next)?;
         publish_usage_pace(&cwd)?;
         let saved = read_pace_policy(&cwd)?;
-        println!("{}", serde_json::to_string_pretty(&saved)?);
+        writeln!(Out, "{}", serde_json::to_string_pretty(&saved)?)?;
         return Ok(0);
     }
 
@@ -311,7 +320,7 @@ fn run_usage_inner(args: &[String]) -> Result<i32> {
         let result = ingest_usage(&cwd, second, value)?;
         publish_usage_pace(&cwd)?;
         if !parsed.quiet {
-            println!("{}", serde_json::to_string_pretty(&result)?);
+            writeln!(Out, "{}", serde_json::to_string_pretty(&result)?)?;
         }
         return Ok(0);
     }

@@ -4293,6 +4293,43 @@ describe("subcommands.cmdStatus", () => {
     expect(code).toBe(2);
   });
 
+  it("goes on with a wait that the binary began", async () => {
+    const mod = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const logFile = path.join(testHome, "waited.raw.log");
+    await writeFile(logFile, "fresh\n");
+    for (const pid of [process.pid, process.ppid])
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "waited-test",
+        cwd: "/repo/waited",
+        log_file: logFile,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now() - 10_000,
+      });
+    const said: string[] = [];
+    (process.stdout as any).write = (s: any) => said.push(String(s)) > 0;
+    (process.stderr as any).write = () => true;
+    const status = (...options: string[]) =>
+      mod.runSubcommand(["bun", "cli.js", "status", "/repo/waited", ...options]);
+    try {
+      // Two agents match the word; the binary had already found which one is
+      // meant. An hour of the wait is over, which leaves nothing of it.
+      process.env.AGENT_YES_WAITED = JSON.stringify({ pid: process.pid, ms: 3_600_000 });
+      expect(await status("--wait", "--timeout=1h")).toBe(2);
+      expect(JSON.parse(said.join(""))).toMatchObject({ pid: process.pid, state: "active" });
+      expect(process.env.AGENT_YES_WAITED).toBeUndefined();
+      // Text from anywhere else does not count.
+      process.env.AGENT_YES_WAITED = "{";
+      expect(await status("--wait", "--timeout=1h")).toBe(1);
+    } finally {
+      delete process.env.AGENT_YES_WAITED;
+    }
+  });
+
   // The wrapper publishes the end of a turn in activity/<pid>.turn (see
   // ts/turnState.ts). Before it, idle meant "log quiet for 60s", so --wait-idle
   // returned a minute after the agent was done.

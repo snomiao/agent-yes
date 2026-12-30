@@ -20,6 +20,7 @@ use crate::front_door::{
     RUNNER_FILE,
 };
 use crate::js_fallback;
+use agent_yes::cli_read::write_stdout;
 
 // ---------------------------------------------------------------------------
 // Who am I (section 2)
@@ -1103,9 +1104,7 @@ pub fn forget_launcher_env(command: &Command) {
 /// The native answer: the text on stdout, exit 0.
 pub fn answer(command: &Command, text: &str) -> ! {
     forget_launcher_env(command);
-    let mut out = std::io::stdout();
-    let _ = out.write_all(text.as_bytes());
-    let _ = out.flush();
+    write_stdout(text);
     std::process::exit(0)
 }
 
@@ -1113,9 +1112,7 @@ pub fn answer(command: &Command, text: &str) -> ! {
 /// JavaScript would have printed is printed.
 pub fn start_native(command: &Command, banner: &str) {
     forget_launcher_env(command);
-    let mut out = std::io::stdout();
-    let _ = out.write_all(banner.as_bytes());
-    let _ = out.flush();
+    write_stdout(banner);
 }
 
 // ---------------------------------------------------------------------------
