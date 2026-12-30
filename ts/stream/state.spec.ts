@@ -2,7 +2,8 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { eventFile, readEvents, streamSnapshot } from "./state.ts";
+import type { GlobalPidRecord } from "../globalPidIndex.ts";
+import { eventFile, readEvents, readStreamSnapshot, streamSnapshot } from "./state.ts";
 
 describe("stream state", () => {
   it("uses protocol events rather than quiet time and does not double-count session cost", () => {
@@ -49,6 +50,41 @@ describe("stream state", () => {
       expect(eventFile({ cwd: "/repo/alpha", pid: 1111, log_file: null })).toBe(
         path.join("/repo/alpha", ".agent-yes", "1111.events.jsonl"),
       );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it("finds a question of any length, whatever was queued after it", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-events-"));
+    const record = { pid: 1111, cwd: dir, log_file: path.join(dir, "1111.raw.log"), started_at: 0 };
+    const read = async (...events: object[]) => {
+      await writeFile(eventFile(record), events.map((e) => JSON.stringify(e) + "\n").join(""));
+      return await readStreamSnapshot(record as GlobalPidRecord);
+    };
+    const asks = (command: string) => ({
+      type: "needs_permission",
+      reqId: "req-one",
+      tool: "Bash",
+      input: { command },
+      options: [],
+    });
+    const queued = Array(20).fill({ type: "user", id: "queued", text: "y".repeat(100 * 1024) });
+    const long = "x".repeat(300 * 1024);
+    try {
+      for (const [command, after] of [
+        [long, []],
+        ["ls", queued],
+      ] as const)
+        expect(await read({ type: "turn_start", turn: 1 }, asks(command), ...after)).toEqual({
+          state: "needs_input",
+          question: `Bash: {"command":"${command}"}`,
+          costUsd: undefined,
+        });
+      // Nothing to be found, however far back.
+      expect(await read(...queued)).toMatchObject({ state: "active", question: null });
+      // Nor is it looked for in hundreds of MB.
+      const much = Array(9).fill(queued).flat();
+      expect(await read(asks("ls"), ...much)).toMatchObject({ state: "active", question: null });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

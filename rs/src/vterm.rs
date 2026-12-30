@@ -9,6 +9,9 @@
 //! public surface for tooling / future callers; not all are wired up today.
 #![allow(dead_code)]
 
+use once_cell::sync::Lazy;
+use regex::bytes::{Captures, Regex};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Once};
@@ -48,6 +51,25 @@ fn catch_unwind_silent<F: FnOnce() -> R + std::panic::UnwindSafe, R>(
 /// Rows of history a `VTermProxy` keeps above its screen. `render_text` keeps
 /// the same number, so both drop exactly the same oldest rows.
 pub const SCROLLBACK_ROWS: usize = 10_000;
+
+/// Scrolling a screen by more lines than it has, or inserting or deleting more,
+/// is the same as by as many as it has. vt100-ctt does it line by line, though:
+/// one `ESC[65535T` takes it 10 ms, and a log can hold thousands. This gives it
+/// the bytes of a log with counts no higher than `rows`. (`capLineCounts` in
+/// ts/capLineCounts.ts.)
+pub fn cap_line_counts(log: &[u8], rows: u16) -> Cow<'_, [u8]> {
+    static COUNT: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?-u)\x1b\[([0-9]{3,})([;:0-9]*[STLM])").unwrap());
+    COUNT.replace_all(log, |found: &Captures| {
+        let count = found[1].iter().fold(0u32, |n, digit| {
+            n.saturating_mul(10).saturating_add(u32::from(digit - b'0'))
+        });
+        if count <= u32::from(rows) {
+            return found[0].to_vec();
+        }
+        [format!("\x1b[{rows}").as_bytes(), &found[2]].concat()
+    })
+}
 
 /// Collects terminal query responses (DSR, DA, etc.) via vt100 callbacks.
 #[derive(Clone, Default)]
@@ -268,7 +290,8 @@ impl VTermProxy {
     /// next redraw repopulates it.
     fn feed(&mut self, data: &[u8]) {
         let parser = &mut self.parser;
-        let fed = catch_unwind_silent(std::panic::AssertUnwindSafe(|| parser.process(data)));
+        let data = cap_line_counts(data, parser.screen().size().0);
+        let fed = catch_unwind_silent(std::panic::AssertUnwindSafe(|| parser.process(&data)));
         if fed.is_err() {
             let (rows, cols) = self.parser.screen().size();
             tracing::debug!("vt100 parser panicked; resetting the virtual screen ({rows}x{cols})");
@@ -462,7 +485,7 @@ pub fn render_text(data: &[u8], rows: u16, cols: u16) -> Vec<String> {
 /// long text does not wait for it either.
 pub fn render_text_within(data: &[u8], rows: u16, cols: u16, most: usize) -> Option<Vec<String>> {
     let mut replay = TextReplay::new(rows, cols);
-    for piece in data.chunks(64 * 1024) {
+    for piece in cap_line_counts(data, rows).chunks(64 * 1024) {
         replay.feed(piece);
         if replay.history.len() >= most {
             return None;
@@ -686,6 +709,62 @@ mod tests {
         );
         // Wide characters are read once.
         assert_eq!(first_row("> 配额 ok", false).1, "> 配额 ok");
+    }
+
+    #[test]
+    fn capped_line_counts_draw_the_same() {
+        let screen = |log: &[u8]| {
+            let mut parser = vt100_ctt::Parser::new(10, 20, 100);
+            parser.process(log);
+            parser.screen_mut().set_scrollback(usize::MAX);
+            let screen = parser.screen();
+            let above: Vec<String> = screen.rows(0, 20).collect();
+            (
+                screen.scrollback(),
+                above,
+                screen.cursor_position(),
+                screen.contents(),
+            )
+        };
+        let text: String = (0..14).map(|i| format!("row {i} 日本\r\n")).collect();
+        for last in ["S", "T", "L", "M"] {
+            for count in ["9", "10", "11", "099", "100", "250", "250;3", "99999999999"] {
+                for before in ["", "\x1b[4;2H", "\x1b[3;8r\x1b[5;1H"] {
+                    let log = format!("{text}{before}\x1b[{count}{last}after\r\n日本");
+                    let capped = cap_line_counts(log.as_bytes(), 10);
+                    assert_eq!(screen(&capped), screen(log.as_bytes()), "{log:?}");
+                    let high = !["9", "10", "11", "099"].contains(&count);
+                    assert!(!high || capped.len() < log.len(), "{log:?}");
+                }
+            }
+        }
+        // Nothing else is touched.
+        for other in [
+            "\x1b[010T",
+            "\x1b[?250S",
+            "\x1b[250X",
+            "\x1b[250;1H",
+            "[250T",
+            "\x1b[250",
+        ] {
+            assert_eq!(cap_line_counts(other.as_bytes(), 10), other.as_bytes());
+        }
+    }
+
+    #[test]
+    fn a_log_full_of_long_scrolls_is_drawn_at_once() {
+        for last in ["S", "T", "L", "M"] {
+            let log = format!("\x1b[65535{last}").repeat(2_000) + "end";
+            let start = std::time::Instant::now();
+            assert_eq!(render_text(log.as_bytes(), 50, 200).last().unwrap(), "end");
+            let mut live = VTermProxy::new(50, 200);
+            live.process(log.as_bytes());
+            assert!(live.contents().contains("end"));
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(8),
+                "{last}"
+            );
+        }
     }
 
     #[test]

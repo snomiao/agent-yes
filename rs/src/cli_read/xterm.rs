@@ -6,7 +6,7 @@
 //! else in it is for the JavaScript.
 
 use super::js;
-use crate::vterm::{render_text_within, SCROLLBACK_ROWS};
+use crate::vterm::{cap_line_counts, render_text_within, SCROLLBACK_ROWS};
 use std::collections::HashMap;
 
 /// `CSI ? n h` and `l` that draw nothing (cursor, mouse, paste, focus and
@@ -24,7 +24,7 @@ pub fn rows(raw: &[u8], rows: u16, cols: u16, tail: usize) -> Option<Vec<String>
     input.read(raw)?;
     let on_screen = || {
         let mut terminal = vt100_ctt::Parser::new(rows, cols, 0);
-        terminal.process(&input.out);
+        terminal.process(&cap_line_counts(&input.out, rows));
         let rows: Vec<String> = terminal.screen().rows(0, cols).collect();
         input.originals(rows.iter().map(String::as_str))
     };

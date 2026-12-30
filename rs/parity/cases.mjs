@@ -455,6 +455,27 @@ for (const [size, more] of [
       normalize: age,
     });
 }
+// What it waits for is further from the end than what is read at first.
+for (const [name, asked, queued] of [
+  ["a question of 300 KB", 3e5, 0],
+  ["2 MB of messages after its question", 1, 2e6],
+]) {
+  const one = world({
+    agents: [agent("a", { mode: "stream" })],
+    logs: { "a.raw.log": "you: hello\n", "a.events.jsonl": "" },
+  });
+  const write =
+    "const w = (e) => require('fs').appendFileSync(process.argv[1], JSON.stringify(e) + String.fromCharCode(10));" +
+    `w({ type: 'needs_permission', reqId: 'r', tool: 'Bash', input: { command: 'x'.repeat(${asked}) }, options: [] });` +
+    `w({ type: 'user', id: 'u', text: 'y'.repeat(${queued}) })`;
+  const setup = [`node -e "${write}" <HOME>/logs/a.events.jsonl`, ...one.setup];
+  add(`ls: a stream session with ${name}`, ["ls"], { ...one, setup });
+  add(`status: a stream session with ${name}`, ["status", "{{pid:a}}"], {
+    ...one,
+    setup,
+    normalize: age,
+  });
+}
 const unmarked = world({
   agents: [agent("a")],
   logs: { "a.raw.log": "text\n", "a.events.jsonl": streams.idle },

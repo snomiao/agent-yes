@@ -16,6 +16,7 @@ import { ConptyModeFilter } from "./conptyModeFilter.ts";
 import { codexSubcommandIndex } from "./codexFlags.ts";
 import { randomBytes } from "node:crypto";
 import { QueuedImmediate } from "./queuedImmediate.ts";
+import { writeMarker } from "./stdinActivity.ts";
 import { SubagentApproval } from "./subagentApproval.ts";
 import { execaCommandSync, parseCommandString } from "execa";
 import { fromWritable } from "from-node-stream";
@@ -1766,10 +1767,7 @@ export default async function agentYes({
     const now = Date.now();
     if (now - lastStdinStampAt < 1000) return;
     lastStdinStampAt = now;
-    const dir = path.resolve(agentYesHome(), "activity");
-    mkdir(dir, { recursive: true })
-      .then(() => writeFile(path.join(dir, `${shell.pid}.stdin`), String(now)))
-      .catch(() => {});
+    void writeMarker(path.resolve(agentYesHome(), "activity", `${shell.pid}.stdin`), now);
   };
   const stdinStream = new ReadableStream<Buffer>(
     {

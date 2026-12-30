@@ -12,6 +12,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 const DEFAULT_TAIL_BYTES: u64 = 256 * 1024;
+/// No event about the state in so much: it would take too long at every look.
+const MOST_TAIL_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StreamSnapshot {
@@ -178,11 +180,34 @@ pub fn snapshot_from_events(events: &[AyEvent]) -> StreamSnapshot {
     snap
 }
 
+/// Whether an event says what the agent does now.
+fn says_state(event: &AyEvent) -> bool {
+    !matches!(
+        event,
+        AyEvent::Session { .. } | AyEvent::User { .. } | AyEvent::Meta { .. }
+    )
+}
+
+/// The events at the end of the file, from the last one that says what the
+/// agent does at the latest. That one can be longer than the usual window, or
+/// have any number of queued messages after it.
+fn latest_events(path: &Path) -> Vec<AyEvent> {
+    let most = std::fs::metadata(path).map_or(0, |m| m.len().min(MOST_TAIL_BYTES));
+    let mut window = DEFAULT_TAIL_BYTES;
+    loop {
+        let events = read_events(path, window);
+        if window >= most || events.iter().any(says_state) {
+            return events;
+        }
+        window *= 4;
+    }
+}
+
 /// Read the latest stream snapshot for a `PidRecord`, falling back to a full
 /// cost scan if the tail window had no `turn_end.costUsd`.
 pub fn read_stream_snapshot(record: &PidRecord) -> StreamSnapshot {
     let path = event_file_for(record.log_file.as_deref(), &record.cwd, record.pid);
-    let events = read_events(&path, DEFAULT_TAIL_BYTES);
+    let events = latest_events(&path);
     let mut snap = snapshot_from_events(&events);
     if snap.cost_usd.is_none() {
         snap.cost_usd = scan_latest_cost(&path);
@@ -230,4 +255,43 @@ pub fn is_stream_record(record: &PidRecord) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ay send --answer` takes the request from here.
+    #[test]
+    fn a_question_of_any_length_is_found_whatever_was_queued_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let record: PidRecord = serde_json::from_value(serde_json::json!({
+            "pid": 1111, "cli": "claude", "cwd": "/repo/alpha", "status": "active",
+            "started_at": 0, "log_file": dir.path().join("1111.raw.log"),
+        }))
+        .unwrap();
+        let line = |event: serde_json::Value| format!("{event}\n");
+        let ask = |command: &str| {
+            line(serde_json::json!({
+                "type": "needs_permission", "reqId": "req-one", "tool": "Bash",
+                "input": { "command": command }, "options": [],
+            }))
+        };
+        let long = "x".repeat(300 * 1024);
+        let queued = line(serde_json::json!({ "type": "user", "id": "queued", "text": long }));
+        let events = dir.path().join("1111.events.jsonl");
+        for (command, after) in [(&*long, 0), ("ls", 5)] {
+            std::fs::write(&events, ask(command) + &queued.repeat(after)).unwrap();
+            let snap = read_stream_snapshot(&record);
+            assert_eq!(snap.state, "needs_input");
+            assert_eq!(snap.pending_req.unwrap().req_id, "req-one");
+            let question = format!("Bash: {{\"command\":\"{command}\"}}");
+            assert!(snap.question == Some(question));
+        }
+        // None, or too far back.
+        for before in [String::new(), ask("ls")] {
+            std::fs::write(&events, before + &queued.repeat(60)).unwrap();
+            assert_eq!(read_stream_snapshot(&record).state, "active");
+        }
+    }
 }
