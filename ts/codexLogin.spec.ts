@@ -1,3 +1,4 @@
+import { programInPath } from "./windowsPrograms.ts";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,7 +31,7 @@ beforeEach(async () => {
   mode = "chatgpt";
   loginCode = 0;
   spawn.mockImplementation((binary, args, options) => {
-    expect(binary).toBe("codex");
+    expect(binary).toBe(programInPath("codex"));
     expect(options.cwd).toBe(options.env.CODEX_HOME);
     expect(options.env.OPENAI_API_KEY).toBeUndefined();
     const child = Object.assign(new EventEmitter(), {

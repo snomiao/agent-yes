@@ -4,6 +4,7 @@ import { spawn, spawnSync } from "child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
 import { ownCwd, ownEnv, ownValue } from "../ownEnv.ts";
+import { programInPath } from "../windowsPrograms.ts";
 import {
   API_PREFIX,
   DEFAULT_PORT,
@@ -96,7 +97,10 @@ async function hubUp(): Promise<boolean> {
 }
 
 export function tailnetHost(): string | null {
-  const r = spawnSync("tailscale", ["status", "--json"], { encoding: "utf8", env: ownEnv() });
+  const r = spawnSync(programInPath("tailscale"), ["status", "--json"], {
+    encoding: "utf8",
+    env: ownEnv(),
+  });
   if (r.status !== 0) return null;
   try {
     return (JSON.parse(r.stdout).Self?.DNSName ?? "").replace(/\.$/, "") || null;
@@ -153,7 +157,7 @@ function mount(on: boolean): boolean {
     const args = on
       ? ["serve", "--bg", "--set-path", prefix, target]
       : ["serve", "--https=443", "--set-path", prefix, "off"];
-    const r = spawnSync("tailscale", args, { encoding: "utf8", env: ownEnv() });
+    const r = spawnSync(programInPath("tailscale"), args, { encoding: "utf8", env: ownEnv() });
     if (r.status !== 0) {
       ok = false;
       console.error(`tailscale ${args.join(" ")}: ${(r.stderr || r.stdout).trim()}`);
@@ -271,8 +275,10 @@ export async function cmdExt(argv: string[]): Promise<number> {
       const running = await hubUp();
       const built = existsSync(path.join(findDistDir(), "agent-yes.user.js"));
       const ts =
-        spawnSync("tailscale", ["serve", "status"], { encoding: "utf8", env: ownEnv() }).stdout ??
-        "";
+        spawnSync(programInPath("tailscale"), ["serve", "status"], {
+          encoding: "utf8",
+          env: ownEnv(),
+        }).stdout ?? "";
       console.log(`hub:     ${running ? `running on ${local()}` : "stopped"}`);
       console.log(`build:   ${built ? findDistDir() : "not built"}`);
       console.log(

@@ -26,6 +26,7 @@ import { isCommandPlace } from "./ayScript.ts";
 import { HASHES_FILE, type NativeHashes, sha256 } from "./nativeHashes.ts";
 import { ownEnv, ownSearchPath, ownWhich, runClean } from "./ownEnv.ts";
 import { compareVersions, getInstalledPackage } from "./versionChecker.ts";
+import { system32, windowsPowerShell } from "./windowsPrograms.ts";
 
 // Platform/arch to binary name mapping: the name of the runner and of the
 // GitHub release archive it comes in (rust-build.yml's `artifact` of the build
@@ -688,10 +689,6 @@ export function getDownloadUrl(version = "latest"): string {
   return `https://github.com/snomiao/agent-yes/releases/download/v${version}/${binaryName}${ext}`;
 }
 
-/** Where Windows keeps its own programs. */
-const system32 = () =>
-  path.join(process.env.SystemRoot || process.env.windir || "C:\\Windows", "System32");
-
 /**
  * Extract a release .zip on Windows.
  *
@@ -712,6 +709,9 @@ export async function extractZipWindows(
   // Overridable so tests can exercise the Expand-Archive fallback.
   tarExe = path.join(system32(), "tar.exe"),
 ): Promise<void> {
+  // They start elsewhere, on another drive perhaps.
+  zipPath = path.resolve(zipPath);
+  destDir = path.resolve(destDir);
   const run = (command: string, args: string[], env = ownEnv()) => {
     const cwd = system32();
     const done = spawnSync(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
@@ -730,19 +730,11 @@ export async function extractZipWindows(
     }
   }
 
-  const env = ownEnv();
-  for (const k of Object.keys(env)) if (k.toLowerCase() === "psmodulepath") delete env[k];
   const quote = (p: string) => `'${p.replace(/'/g, "''")}'`;
-  const r = run(
-    path.join(system32(), "WindowsPowerShell", "v1.0", "powershell.exe"),
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      `$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath ${quote(zipPath)} -DestinationPath ${quote(destDir)} -Force`,
-    ],
-    env,
+  const { file, args, env } = windowsPowerShell(
+    `$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath ${quote(zipPath)} -DestinationPath ${quote(destDir)} -Force`,
   );
+  const r = run(file, args, env);
   if (r.code === 0) return;
   errors.push(`Expand-Archive exited ${r.code}: ${r.stderr}`);
   throw new Error(`Failed to extract ${zipPath}:\n${errors.join("\n")}`);

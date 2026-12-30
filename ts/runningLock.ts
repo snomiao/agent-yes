@@ -1,10 +1,11 @@
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import { lock } from "proper-lockfile";
 import { agentYesHome } from "./agentYesHome.ts";
 import { mkdir, readFile, rename, writeFile } from "fs/promises";
 import { homedir } from "os";
 import path from "path";
 import { ownEnv } from "./ownEnv.ts";
+import { programInPath } from "./windowsPrograms.ts";
 
 export interface Task {
   cwd: string;
@@ -74,7 +75,7 @@ function gitCleanEnv() {
  */
 function getGitRoot(cwd: string): string | null {
   try {
-    const result = execSync("git rev-parse --show-toplevel", {
+    const result = execFileSync(programInPath("git"), ["rev-parse", "--show-toplevel"], {
       cwd,
       encoding: "utf8",
       stdio: ["pipe", "pipe", "ignore"],

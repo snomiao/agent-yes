@@ -1,3 +1,4 @@
+import { programInPath } from "./windowsPrograms.ts";
 import { ownEnv, ownValue } from "./ownEnv.ts";
 import { matchProfile } from "./profileSelector.ts";
 import { spawn } from "node:child_process";
@@ -88,7 +89,7 @@ async function inspect(
   userId?: string;
   windows?: Snapshot;
 }> {
-  const child = spawn("codex", ["app-server", "--listen", "stdio://"], {
+  const child = spawn(programInPath("codex"), ["app-server", "--listen", "stdio://"], {
     cwd: home,
     env: { ...ownEnv(), ...withoutOverrides, CODEX_HOME: home },
     stdio: ["pipe", "pipe", "ignore"],
@@ -215,7 +216,7 @@ async function add(
   if (!base) {
     await mkdir(target, { recursive: true, mode: 0o700 });
     const code = await new Promise<number | null>((resolve, reject) => {
-      spawn("codex", key ? ["login", "--with-api-key"] : ["login"], {
+      spawn(programInPath("codex"), key ? ["login", "--with-api-key"] : ["login"], {
         cwd: target,
         env: { ...ownEnv(), ...withoutOverrides, CODEX_HOME: target },
         stdio: key ? ["inherit", "ignore", "ignore"] : "inherit",

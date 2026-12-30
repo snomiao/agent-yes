@@ -18,6 +18,7 @@ const INSTALL = "ownInstall's or runClean's";
 
 /** Text in the call, and why it does not get ownEnv. */
 const PROGRAMS: Record<string, Record<string, string>> = {
+  "ts/agentVersions.ts": { "(file, args, { timeout: 8000,": "ownEnv, if its caller gives none" },
   "ts/box/credentials.ts": { "env: o.env": GIVEN },
   "ts/box/dockerBackend.ts": { "env: this.env": "ownEnv, with docker's own PATH" },
   "ts/box/run.ts": {
@@ -242,6 +243,18 @@ describe("what agent-yes starts and asks for", () => {
       expect(seen.match(UNSEEN) ?? [], file).toEqual(others);
     }
     for (const file of rust) expect(code(file).match(UNSEEN_RS) ?? [], file).toEqual([]);
+  });
+
+  it("gives the path of a program where the name is not enough on Windows", () => {
+    // Not started on Windows, but for cargo in a checkout. `ay ext` builds in its own directory.
+    const others = /^\w+\( ?"(cargo|codesign|id|mkfifo|ps|sh|stty|tar)"|cwd: dir\b/;
+    const named = [...sources].flatMap(([file, text]) =>
+      calls(text, runs(text))
+        .filter((call) => /^\w+\( ?"[\w.-]+"/.test(call) && !others.test(call))
+        .map((call) => `${file}: ${call}`),
+    );
+    // `ay box` is not for Windows. The others use programInPath (ts/windowsPrograms.ts).
+    expect(named.filter((call) => !call.startsWith("ts/box/"))).toEqual([]);
   });
 
   it("makes every request with ownFetch and every WebSocket with ownSocket", () => {
