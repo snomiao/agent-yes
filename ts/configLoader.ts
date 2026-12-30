@@ -2,17 +2,21 @@
 //! Supports JSON, YAML, YML formats
 //! Priority: project-dir > home-dir > package-dir
 
+import { existsSync } from "node:fs";
 import { readFile, writeFile, access } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { parse as parseYaml } from "yaml";
 import { logger } from "./logger.ts";
 import type { AgentYesConfig } from "./index.ts";
+import { RUN_ENV } from "./box/outside.ts";
 import { normalizeAgentYesConfig } from "./configShared.ts";
 import { deepMixin } from "./utils.ts";
 
 const CONFIG_FILENAME = ".agent-yes.config";
 const CONFIG_EXTENSIONS = [".json", ".yml", ".yaml"] as const;
+/** Settings as code, in a project's directory. (agent-yes.config.ts) */
+export const LEGACY_CONFIGS = ["node_modules/.agent-yes/config.ts", ".agent-yes/config.ts"];
 const SCHEMA_URL =
   "https://raw.githubusercontent.com/snomiao/agent-yes/main/agent-yes.config.schema.json";
 const YAML_SCHEMA_COMMENT = `# yaml-language-server: $schema=${SCHEMA_URL}`;
@@ -91,8 +95,23 @@ function getPackageDir(): string {
   return path.dirname(new URL(import.meta.url).pathname);
 }
 
+/**
+ * Where the project's settings are, if they count. (`project_dir` in
+ * rs/src/config_loader.rs.) They say what runs on the host, so in a run of `ay box`
+ * they do not: its agent can write them.
+ */
+export function projectConfigDir(): string | null {
+  return process.env[RUN_ENV] ? null : process.cwd();
+}
+
+/** The files with settings that a project has. */
+export function projectConfigs(dir: string): string[] {
+  const names = [...CONFIG_EXTENSIONS.map((ext) => CONFIG_FILENAME + ext), ...LEGACY_CONFIGS];
+  return names.filter((name) => existsSync(path.join(dir, name)));
+}
+
 export interface ConfigLoadOptions {
-  /** Override the project directory (defaults to process.cwd()) */
+  /** Override the project directory (defaults to projectConfigDir()) */
   projectDir?: string;
   /** Override the home directory (defaults to os.homedir()) */
   homeDir?: string;
@@ -106,7 +125,7 @@ export interface ConfigLoadOptions {
 export async function loadCascadingConfig(
   options: ConfigLoadOptions = {},
 ): Promise<Partial<AgentYesConfig>> {
-  const projectDir = options.projectDir ?? process.cwd();
+  const projectDir = options.projectDir ?? projectConfigDir();
   const homeDir = options.homeDir ?? os.homedir();
   const packageDir = getPackageDir();
 
@@ -117,7 +136,7 @@ export async function loadCascadingConfig(
     // Home directory (middle priority - user defaults)
     loadConfigFromDir(homeDir),
     // Project directory (highest priority - project-specific)
-    loadConfigFromDir(projectDir),
+    projectDir === null ? {} : loadConfigFromDir(projectDir),
   ]);
 
   // Filter out empty configs and merge
@@ -142,13 +161,14 @@ export async function loadCascadingConfig(
  * Get all possible config file paths (for debugging/user info)
  */
 export function getConfigPaths(options: ConfigLoadOptions = {}): string[] {
-  const projectDir = options.projectDir ?? process.cwd();
+  const projectDir = options.projectDir ?? projectConfigDir();
   const homeDir = options.homeDir ?? os.homedir();
   const packageDir = getPackageDir();
 
   const paths: string[] = [];
 
   for (const dir of [packageDir, homeDir, projectDir]) {
+    if (dir === null) continue;
     for (const ext of CONFIG_EXTENSIONS) {
       paths.push(path.join(dir, `${CONFIG_FILENAME}${ext}`));
     }
@@ -222,7 +242,7 @@ function addSchemaReference(content: string, ext: string): string {
 export async function ensureSchemaInConfigFiles(
   options: ConfigLoadOptions = {},
 ): Promise<{ modified: string[]; skipped: string[] }> {
-  const projectDir = options.projectDir ?? process.cwd();
+  const projectDir = options.projectDir ?? projectConfigDir();
   const homeDir = options.homeDir ?? os.homedir();
 
   const modified: string[] = [];
@@ -230,7 +250,7 @@ export async function ensureSchemaInConfigFiles(
 
   // Check both project and home directories (not package dir - that's read-only)
   for (const dir of [homeDir, projectDir]) {
-    const filepath = await findConfigInDir(dir);
+    const filepath = dir && (await findConfigInDir(dir));
     if (!filepath) continue;
 
     try {

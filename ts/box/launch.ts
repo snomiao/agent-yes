@@ -8,6 +8,7 @@
  */
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { boxCliSpec } from "./clis.ts";
@@ -145,6 +146,10 @@ export async function prepareBoxLaunch(
   // A -p / non-interactive run ends by itself once the agent is done (then hands back).
   const ayFlags = [...rest, ...(await oneShotFlags(rest, cli, args, Boolean(process.stdin.isTTY)))];
   const cwd = process.cwd();
+  const { projectConfigs } = await import("../configLoader.ts");
+  const unused = path.relative(os.homedir(), cwd) ? projectConfigs(cwd) : [];
+  if (unused.length)
+    say(`ay box: settings of a project do not count here: ${unused.join(", ")} (docs/box.md)\n`);
 
   const sid = resumeSessionId(cli, args);
   const prior = sid ? fork.findRecordBySession(sid) : null;

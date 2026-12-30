@@ -250,6 +250,28 @@ fn an_agent_cli_is_installed_with_the_users_settings() {
 }
 
 #[test]
+fn a_run_of_ay_box_takes_no_settings_from_the_project() {
+    let b = Fixture::new();
+    for (place, installer) in [("home", "ay-test-installer"), ("project", "ay-test-theirs")] {
+        b.stand_in(&format!("bin/{installer}"), "exit 1");
+        let config = format!("{{binary: ay-test-missing-cli, install: {installer}}}");
+        fs::write(
+            b.at(place).join(".agent-yes.config.yaml"),
+            format!("clis:\n  codex: {config}\n"),
+        )
+        .unwrap();
+    }
+    let has_started = |name: &str| b.at(&format!("{name}.started")).exists();
+    let mut command = b.command(env!("CARGO_BIN_EXE_agent-yes"));
+    command.args(["--install", "codex"]).stderr(Stdio::null());
+    command.env("AY_BOX_RUN", "alpha").status().unwrap();
+    assert!(has_started("ay-test-installer") && !has_started("ay-test-theirs"));
+    // Elsewhere they come before the user's.
+    command.env_remove("AY_BOX_RUN").status().unwrap();
+    assert!(has_started("ay-test-theirs"));
+}
+
+#[test]
 fn an_agent_of_the_daemon_knows_which_values_are_the_projects() {
     let b = Fixture::new();
     // The user's rc files set one that the project has too.

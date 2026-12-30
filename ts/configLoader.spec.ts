@@ -1,5 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { loadCascadingConfig, getConfigPaths, ensureSchemaInConfigFiles } from "./configLoader.ts";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import {
+  loadCascadingConfig,
+  getConfigPaths,
+  ensureSchemaInConfigFiles,
+  projectConfigs,
+} from "./configLoader.ts";
 import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -12,6 +17,8 @@ describe("configLoader", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     await rm(testDir, { recursive: true, force: true });
   });
 
@@ -269,5 +276,26 @@ configDir: /test
     const config = await loadCascadingConfig();
     // Should not throw, may or may not find configs
     expect(config).toBeDefined();
+  });
+
+  it("takes nothing from the project in a run of `ay box`", async () => {
+    const [homeDir, project] = [path.join(testDir, "home"), path.join(testDir, "project")];
+    const says = (binary: string) => `clis:\n  claude:\n    binary: ${binary}\n`;
+    for (const dir of [homeDir, project]) await mkdir(dir);
+    const theirs = path.join(project, ".agent-yes.config.yaml");
+    await writeFile(path.join(homeDir, ".agent-yes.config.yaml"), says("mine"));
+    await writeFile(theirs, says("theirs"));
+    vi.spyOn(process, "cwd").mockReturnValue(project);
+    const binary = async () => (await loadCascadingConfig({ homeDir })).clis?.claude?.binary;
+    expect(await binary()).toBe("theirs");
+
+    vi.stubEnv("AY_BOX_RUN", "alpha");
+    expect(await binary()).toBe("mine");
+    expect(getConfigPaths({ homeDir })).not.toContain(theirs);
+    await ensureSchemaInConfigFiles({ homeDir });
+    expect(await readFile(theirs, "utf-8")).toBe(says("theirs"));
+    // The user is told of them.
+    expect(projectConfigs(project)).toEqual([".agent-yes.config.yaml"]);
+    expect(projectConfigs(testDir)).toEqual([]);
   });
 });
