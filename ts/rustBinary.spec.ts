@@ -30,6 +30,7 @@ import {
   downloadBinary,
   ensureExecutable,
   extractedBinaries,
+  extractZipWindows,
   findInPlatformPackage,
   findRustBinary,
   gcOldBinaryDirs,
@@ -461,6 +462,91 @@ describe("installArchive", () => {
       }
     },
   );
+});
+
+// Windows release bundles are .zip. Run from a PowerShell 7 session, the
+// inherited PSModulePath made powershell.exe 5.1 load PS7's Archive module,
+// whose Expand-Archive threw and extracted nothing while exiting 0 — so the
+// download "succeeded" and the spawn then died with "Rust binary not found".
+describe.skipIf(process.platform !== "win32")("extractZipWindows", () => {
+  const sysRoot = process.env.SystemRoot || String.raw`C:\Windows`;
+  const tarExe = path.join(sysRoot, "System32", "tar.exe");
+
+  function makeZip(dir: string): string {
+    const src = path.join(dir, "src");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(path.join(src, "agent-yes-win32-x64.exe"), "bin");
+    writeFileSync(path.join(src, "ayrs.exe"), "ayrs");
+    const zip = path.join(dir, "bundle.zip");
+    execFileSync(tarExe, ["-a", "-cf", zip, "-C", src, "."]);
+    return zip;
+  }
+
+  const poisonedModulePath = [
+    String.raw`C:\Program Files\PowerShell\7\Modules`,
+    String.raw`C:\Windows\system32\WindowsPowerShell\v1.0\Modules`,
+  ].join(";");
+
+  for (const via of ["tar", "Expand-Archive fallback"] as const) {
+    it(`extracts every file via ${via} despite a PS7 PSModulePath`, async () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), "ay-zip-"));
+      const prev = process.env.PSModulePath;
+      try {
+        const zip = makeZip(dir);
+        const out = path.join(dir, "out");
+        mkdirSync(out);
+        process.env.PSModulePath = poisonedModulePath;
+        // A tar.exe that doesn't exist forces the Expand-Archive fallback.
+        await extractZipWindows(zip, out, via === "tar" ? undefined : path.join(dir, "no-tar.exe"));
+        expect(existsSync(path.join(out, "agent-yes-win32-x64.exe"))).toBe(true);
+        expect(existsSync(path.join(out, "ayrs.exe"))).toBe(true);
+      } finally {
+        if (prev === undefined) delete process.env.PSModulePath;
+        else process.env.PSModulePath = prev;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("runs nothing that was in the archive", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "ay-zip-"));
+    try {
+      const zip = makeZip(dir);
+      const out = path.join(dir, "out");
+      mkdirSync(out);
+      // It fails with these arguments, and nothing is unpacked then.
+      const other = path.join(sysRoot, "System32", "whoami.exe");
+      for (const name of ["powershell.exe", "tar.exe"]) copyFileSync(other, path.join(out, name));
+      await extractZipWindows(zip, out, path.join(dir, "no-tar.exe"));
+      expect(existsSync(path.join(out, "ayrs.exe"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("takes paths from the current directory on", async () => {
+    const dir = mkdtempSync("ay-zip-");
+    try {
+      const zip = makeZip(dir);
+      const out = path.join(dir, "out");
+      mkdirSync(out);
+      await extractZipWindows(zip, out);
+      expect(existsSync(path.join(out, "ayrs.exe"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("throws instead of returning silently on a corrupt zip", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "ay-zip-"));
+    try {
+      const zip = path.join(dir, "bad.zip");
+      writeFileSync(zip, "not a zip");
+      await expect(extractZipWindows(zip, dir)).rejects.toThrow(/Failed to extract/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("extractedBinaries", () => {
