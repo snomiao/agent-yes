@@ -52,11 +52,12 @@ if (moduleCommand) process.exit(await runModuleCommand(moduleCommand, true));
 // which would otherwise see `box` as the first word.
 const isBox = process.argv[2] === "box" && !invokedCliName(process.argv);
 if (isBox || process.env.AY_BOX_RUN) {
-  // With AY_BOX_RUN it is that launch, started again after an update, in a clone
-  // that may have a .env file of its own.
   const { dropTheirs, sayNotTaken } = await import("./ownEnv.ts");
   const unused = dropTheirs();
   if (isBox) sayNotTaken("box", unused);
+  // With AY_BOX_RUN it is that launch, started again, or something it starts.
+  // After dropTheirs: a .env file here is not to say where.
+  await (await import("./box/outside.ts")).enterBoxCwd();
 }
 if (isBox) {
   if (process.platform === "win32") {

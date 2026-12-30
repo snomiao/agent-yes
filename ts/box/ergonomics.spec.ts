@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { VERB_USAGE, verbArgs } from "./cmd.ts";
-import { describeDrop, indexedAgentPid, type BoxRecord } from "./fork.ts";
+import { describeDrop, handBackSummary, indexedAgentPid, type BoxRecord } from "./fork.ts";
 import { pullBoxFlags, takeBoxFlags } from "./forkPlan.ts";
 import { ONE_SHOT_IDLE, oneShotPlan } from "./launch.ts";
 
@@ -119,6 +119,13 @@ describe("box verb flags", () => {
 
   it("passes words after -- as positionals", () => {
     expect(verbArgs("apply", ["r1", "--", "-odd-name"], []).pos).toEqual(["r1", "-odd-name"]);
+  });
+
+  it("says where the work stays that could not be handed back, if it is anywhere", () => {
+    const r = { id: "a", clone: "/repo/clone" } as BoxRecord;
+    const failed = { ok: false, error: "no space" };
+    expect(handBackSummary(r, failed, false)).toContain("the work stays in /repo/clone\n");
+    expect(handBackSummary(r, { ...failed, gone: true }, false)).not.toContain("/repo/clone");
   });
 
   it("describes what a drop removes", () => {

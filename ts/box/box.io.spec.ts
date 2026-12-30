@@ -110,7 +110,7 @@ describe.skipIf(process.platform === "win32")("credential watcher", () => {
       refreshCommand: [
         process.execPath,
         "-e",
-        `require("fs").writeFileSync(${JSON.stringify(marker)}, "1");
+        `require("fs").writeFileSync(${JSON.stringify(marker)}, process.cwd());
          require("fs").writeFileSync(${JSON.stringify(src)}, JSON.stringify({claudeAiOauth:{accessToken:"a2",refreshToken:"r2",expiresAt:${soon + 3_600_000}}}))`,
       ],
       env: process.env,
@@ -123,7 +123,9 @@ describe.skipIf(process.platform === "win32")("credential watcher", () => {
       const staged = JSON.parse(
         readFileSync(path.join(creds, "claude", ".credentials.json"), "utf8"),
       );
-      expect(existsSync(marker)).toBe(true);
+      // Not in this directory, which would be the clone.
+      expect(readFileSync(marker, "utf8")).toMatch(/agent-yes$/);
+      expect(readFileSync(marker, "utf8")).not.toBe(process.cwd());
       expect(staged.claudeAiOauth.accessToken).toBe("a2");
       expect(JSON.stringify(staged)).not.toMatch(/r2|refresh/);
       expect(logs.join("\n")).toMatch(/login changed/);
@@ -278,7 +280,7 @@ describe.skipIf(process.platform === "win32")("boxed launch rewrite", () => {
     const shimDir = process.env.AY_BOX_SHIM_DIR!;
     expect(process.env.PATH).toBe(`${shimDir}:/usr/bin:/bin`);
     const shim = readFileSync(path.join(shimDir, "claude"), "utf8");
-    expect(shim).toContain("execEntry.ts' 'claude' \"$@\"");
+    expect(shim).toContain("execEntry.ts' run 'claude' \"$@\"");
     expect(shim).toContain(process.execPath);
   });
 

@@ -55,6 +55,16 @@ test("creates from current HEAD, excludes state, reuses without changing edits",
   expect(await prepareManagedWorktree(repo, "admin")).toBe(target);
   expect(await readFile(path.join(target, "file.txt"), "utf8")).toBe("changed");
 });
+test("makes none in a clone of `ay box`, whose agent can say what git runs there", async () => {
+  const ran = path.join(tmp, "ran");
+  await writeFile(path.join(tmp, "program"), `#!/bin/sh\necho > '${ran}'\n`, { mode: 0o755 });
+  git(repo, "config", "core.fsmonitor", path.join(tmp, "program"));
+  const records = path.join(tmp, "home/box/records");
+  await mkdir(records, { recursive: true });
+  await writeFile(path.join(records, "a.json"), JSON.stringify({ clone: repo }));
+  await expect(prepareManagedWorktree(repo, "admin")).rejects.toThrow(/is a clone of `ay box`/);
+  await expect(readFile(ran)).rejects.toThrow(/ENOENT/);
+});
 test("a linked checkout uses the primary root but its own HEAD", async () => {
   const sibling = path.join(tmp, "sibling");
   git(repo, "worktree", "add", "-b", "other", sibling);

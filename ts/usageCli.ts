@@ -10,6 +10,7 @@ import {
   usageProvider,
   waitForUsagePace,
 } from "./usagePace.ts";
+import { outside } from "./box/outside.ts";
 import { selfEnv } from "./ownEnv.ts";
 
 export function startUsageMonitor(cwd: string, cli: string, parent = process.pid): void {
@@ -29,9 +30,10 @@ export function startUsageMonitor(cwd: string, cli: string, parent = process.pid
         ? [process.execPath, [path.resolve(process.argv[1]), ...watchArgs]]
         : [null, []];
     if (!cmd) return;
+    const start = outside(cwd);
     const child = spawn(cmd, args, {
-      cwd,
-      env: selfEnv(),
+      cwd: start.cwd,
+      env: { ...selfEnv(), ...start.env },
       stdio: "ignore",
       detached: true,
       windowsHide: true,

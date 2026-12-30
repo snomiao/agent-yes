@@ -1,16 +1,16 @@
-import { execFile } from "node:child_process";
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { ownEnv } from "./ownEnv.ts";
+import { gitLook, inBoxClone } from "./gitLook.ts";
 
+/** null: not looked at (see gitLook.ts). */
 export interface GitInfo {
   branch: string | null;
-  dirty: boolean;
-  changed: number; // real file changes (excludes submodule pin-bumps & internal dirt)
-  pins: number; // submodule gitlinks pointing at new commit(s) — pin-bump/drift
-  subDirty: number; // submodule has internal changes but its recorded pin is unchanged
-  ahead: number;
-  behind: number;
+  dirty: boolean | null;
+  changed: number | null; // real file changes (excludes submodule pin-bumps & internal dirt)
+  pins: number | null; // submodule gitlinks pointing at new commit(s) — pin-bump/drift
+  subDirty: number | null; // submodule has internal changes but its recorded pin is unchanged
+  ahead: number | null;
+  behind: number | null;
 }
 
 /**
@@ -104,25 +104,7 @@ const gitFiles = (repo: { gitDir: string; commonDir: string; upstream: string | 
 
 export type RunGit = (args: string[], cwd: string) => Promise<string | null>;
 
-export const runGit: RunGit = (args, cwd) =>
-  new Promise((resolve) => {
-    execFile(
-      "git",
-      args,
-      {
-        cwd,
-        // Without a lock on the index: this runs behind the user's back, so it must
-        // not make their own `git` fail, nor leave a lock behind when killed. It
-        // also keeps our runs from touching the files that trigger the next one.
-        env: { ...ownEnv(), GIT_OPTIONAL_LOCKS: "0" },
-        timeout: 10_000,
-        maxBuffer: 64 * 1024 * 1024,
-        windowsHide: true,
-      },
-      // An error is: git missing, not a repo, or timed out.
-      (err, stdout) => resolve(err ? null : stdout),
-    );
-  });
+export const runGit: RunGit = (args, cwd) => gitLook(args, cwd, 10_000);
 
 const mtimeOf = (file: string) =>
   stat(file).then(
@@ -201,6 +183,14 @@ interface Repo {
   agents: Map<number, { log: string | null; outputAt: number; usedAt: number }>;
 }
 
+interface Cwd {
+  repo?: Repo | null;
+  /** What is known instead when it is in a clone of `ay box`. */
+  clone?: GitInfo | null;
+  foundAt: number;
+  usedAt: number;
+}
+
 /**
  * Git status per repo for a list that is read about once a second.
  *
@@ -217,6 +207,8 @@ interface Repo {
  * At most `MAX_GITS` run at once, the open repo first and one per repo, so a big
  * fleet makes the snapshots later rather than the host slower. With no client
  * connected nothing runs, except the one look a lone `/api/ls` asks for.
+ *
+ * Of an agent in a clone of `ay box` only the branch is known (see gitLook.ts).
  *
  * Deliberately no file watcher. A recursive one reports every write below the
  * repo, build output and dependencies included, although git ignores those; and
@@ -237,7 +229,7 @@ export function createRepoGitStatus({
   const repos = new Map<string, Repo>();
   // cwd -> its repo, null when it is in none, so that agents in the same repo (or
   // its subdirs) share one snapshot. `undefined` until it is looked up.
-  const cwds = new Map<string, { repo?: Repo | null; foundAt: number; usedAt: number }>();
+  const cwds = new Map<string, Cwd>();
   let clients = 0;
   let running = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -296,8 +288,11 @@ export function createRepoGitStatus({
       repo.upstream = /^# branch\.upstream (.+)$/m.exec(out)?.[1] ?? null;
     }
     // A run that failed keeps the last good snapshot and waits its turn like any
-    // other, unless the repo is gone (a worktree that was removed).
-    else if ((await mtimeOf(path.join(repo.gitDir, "HEAD"))) === null) {
+    // other, unless the repo is gone (a worktree that was removed) or a box's.
+    else if (
+      (await mtimeOf(path.join(repo.gitDir, "HEAD"))) === null ||
+      (await inBoxClone(repo.root))
+    ) {
       repos.delete(repo.root);
       for (const [cwd, e] of cwds) if (e.repo === repo) cwds.delete(cwd);
     }
@@ -335,8 +330,9 @@ export function createRepoGitStatus({
     }
   };
 
-  const find = async (cwd: string, entry: { repo?: Repo | null; usedAt: number }) => {
-    const found = await findRepo(cwd);
+  const find = async (cwd: string, entry: Cwd) => {
+    entry.clone = await inBoxClone(cwd);
+    const found = entry.clone ? null : await findRepo(cwd);
     if (!found) return void (entry.repo = null);
     let repo = repos.get(found.root);
     if (!repo) {
@@ -374,15 +370,15 @@ export function createRepoGitStatus({
       const t = now();
       sweep(t);
       let entry = cwds.get(cwd);
-      // A directory outside any repo may become one (`git init`).
+      // A directory outside any repo may become one (`git init`, `ay box drop`).
       if (!entry || (entry.repo === null && t - entry.foundAt >= IDLE_MS)) {
-        entry = { foundAt: t, usedAt: t };
+        entry = { clone: entry?.clone, foundAt: t, usedAt: t };
         cwds.set(cwd, entry);
         const looked = entry;
         void find(cwd, looked).then(() => looked.repo && note(looked.repo, agent, t));
       }
       entry.usedAt = t;
-      if (!entry.repo) return null;
+      if (!entry.repo) return entry.clone ?? null;
       note(entry.repo, agent, t);
       return entry.repo.val;
     },

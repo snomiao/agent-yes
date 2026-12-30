@@ -221,6 +221,8 @@ import {
 } from "./composerGuard.ts";
 import { ownFetch } from "./ownFetch.ts";
 import { isAttributableAgent, SHELL_CLIS } from "./attributableAgent.ts";
+import { gitLook, inBoxClone } from "./gitLook.ts";
+import { outside, RUN_ENV } from "./box/outside.ts";
 import { ownEnv, selfEnv, selfEnvOf } from "./ownEnv.ts";
 import { type GitInfo, parseGitStatus } from "./repoGitStatus.ts";
 
@@ -3419,7 +3421,7 @@ async function refreshRemoteSnapshot(
  * drainer): its own session (setsid on unix), so it outlives this process and
  * its process group. stdout/stderr go to `logFile` when given.
  */
-function spawnDetachedAy(args: string[], logFile?: string): number | null {
+export function spawnDetachedAy(args: string[], logFile?: string): number | null {
   const launcher = drainerLauncher(process.execPath, process.argv[1], ayScriptOnPath());
   if (!launcher) return null;
   const [cmd, ...pre] = launcher;
@@ -3429,8 +3431,10 @@ function spawnDetachedAy(args: string[], logFile?: string): number | null {
       mkdirSync(path.dirname(logFile), { recursive: true });
       fd = openSync(logFile, "a");
     }
+    const start = outside();
     const child = spawnChild(cmd!, [...pre, ...args], {
-      env: selfEnv(),
+      cwd: start.cwd,
+      env: { ...selfEnv(), ...start.env },
       detached: true,
       stdio: fd === null ? "ignore" : ["ignore", fd, fd],
     });
@@ -4120,13 +4124,14 @@ async function deriveLastActiveAt(r: GlobalPidRecord): Promise<number> {
  */
 function gitLabel(g: GitInfo | null | undefined): string {
   if (!g) return "";
-  const parts: string[] = [];
-  if (g.changed > 0) parts.push("±" + g.changed);
-  if (g.pins > 0) parts.push("⑂" + g.pins);
-  if (g.subDirty > 0) parts.push("⊙" + g.subDirty);
-  if (g.ahead > 0) parts.push("↑" + g.ahead);
-  if (g.behind > 0) parts.push("↓" + g.behind);
-  return parts.join(" ");
+  const tag = (mark: string, n: number | null) => (n !== null && n > 0 ? [mark + n] : []);
+  return [
+    ...tag("±", g.changed),
+    ...tag("⑂", g.pins),
+    ...tag("⊙", g.subDirty),
+    ...tag("↑", g.ahead),
+    ...tag("↓", g.behind),
+  ].join(" ");
 }
 
 /**
@@ -4151,24 +4156,6 @@ function badgeLabels(ids: string[] | null | undefined): string {
   return ids.map((id) => badgeLabel(id)).join(" ");
 }
 
-async function runGitCli(args: string[], cwd: string): Promise<string | null> {
-  try {
-    const proc = Bun.spawn(["git", ...args], {
-      cwd,
-      // Without a lock on the index: a git that is killed would leave it behind.
-      env: { ...ownEnv(), GIT_OPTIONAL_LOCKS: "0" },
-      stdout: "pipe",
-      stderr: "ignore",
-      signal: AbortSignal.timeout(2000),
-    });
-    const out = await new Response(proc.stdout).text();
-    await proc.exited;
-    return proc.exitCode === 0 ? out : null;
-  } catch {
-    return null; // git missing, not a repo, or timed out
-  }
-}
-
 /**
  * One-shot git status for the `ay ls` CLI. serve.ts answers from a cache it
  * refreshes in the background; a one-shot CLI has no later read to show that
@@ -4181,14 +4168,16 @@ async function gitStatusOnce(
   infoCache: Map<string, GitInfo | null>,
 ): Promise<GitInfo | null> {
   if (!cwd) return null;
+  const clone = await inBoxClone(cwd);
+  if (clone) return clone;
   let root = rootCache.get(cwd);
   if (root === undefined) {
-    root = ((await runGitCli(["rev-parse", "--show-toplevel"], cwd)) ?? "").trim();
+    root = ((await gitLook(["rev-parse", "--show-toplevel"], cwd)) ?? "").trim();
     rootCache.set(cwd, root);
   }
   if (!root) return null; // not a git repo
   if (infoCache.has(root)) return infoCache.get(root)!;
-  const out = await runGitCli(["status", "--porcelain=v2", "--branch"], root);
+  const out = await gitLook(["status", "--porcelain=v2", "--branch"], root);
   const info = out != null ? parseGitStatus(out) : null;
   infoCache.set(root, info);
   return info;
@@ -7872,15 +7861,17 @@ export function drainerStartFailedNote(pid: number): string {
   return `ay send: the drainer did not start; run: ay send-drain ${pid}\n`;
 }
 
-async function ensureSendDrainer(pid: number): Promise<number | null> {
+export async function ensureSendDrainer(pid: number): Promise<number | null> {
   const existing = await liveDrainer(pid);
   if (existing) return existing;
   const { spawn } = await import("node:child_process");
   const launcher = drainerLauncher(process.execPath, process.argv[1], ayScriptOnPath());
   if (!launcher) return null;
   const [cmd, ...pre] = launcher;
+  const start = outside();
   const child = spawn(cmd!, [...pre, "send-drain", String(pid)], {
-    env: selfEnv(),
+    cwd: start.cwd,
+    env: { ...selfEnv(), ...start.env },
     detached: true,
     stdio: "ignore",
   });
@@ -11507,6 +11498,25 @@ async function readLiveLaunch(
   return readOne(fallbackPid);
 }
 
+/** The same for an agent, by its runner. */
+async function liveLaunch(record: GlobalPidRecord) {
+  return isPidAlive(record.pid)
+    ? await readLiveLaunch(record.wrapper_pid ?? record.pid, record.pid)
+    : { argv: null, env: null };
+}
+
+/**
+ * The run of an agent of `ay box` that `ay restart` would start outside its box.
+ * The shim that puts it inside is in the environment of its runner, `env`, but
+ * nobody can read that once it has ended, or on macOS. And the TypeScript runner
+ * was started without it.
+ */
+export async function lostBox(record: GlobalPidRecord, env?: Record<string, string> | null) {
+  env = env === undefined ? (await liveLaunch(record)).env : env;
+  if (env?.[RUN_ENV]) return null;
+  return (await import("./box/fork.ts")).findRecordByAgent(record);
+}
+
 /**
  * Whether `ay restart` must detach before doing anything. When the caller runs
  * inside the target agent's own process tree (an agent restarting itself from
@@ -11740,9 +11750,7 @@ async function cmdRestart(rest: string[]): Promise<number> {
   // Read the launch flags and environment BEFORE stopping it (or attempting
   // in-place restart that may fall back after the wrapper exits) — /proc/<pid>
   // vanishes on exit.
-  const live = isPidAlive(record.pid)
-    ? await readLiveLaunch(record.wrapper_pid ?? record.pid, record.pid)
-    : { argv: null, env: null };
+  const live = await liveLaunch(record);
 
   if (foreground) {
     if (!isPidAlive(record.pid)) {
@@ -11760,10 +11768,37 @@ async function cmdRestart(rest: string[]): Promise<number> {
     }
   }
 
+  const boxed = await lostBox(record, live.env);
+  if (boxed) {
+    const { resumeCommand } = await import("./box/fork.ts");
+    // A CLI names its session when it ends. Until then the box does not know it.
+    const next = isPidAlive(record.pid)
+      ? `  ay stop ${record.pid}\n  ay restart ${record.pid}   # then names the command that goes on in the box\n`
+      : `  ${resumeCommand(boxed)}\n`;
+    process.stderr.write(
+      `pid ${record.pid} (${record.cli}) is an agent of ay box — ay restart would start it outside its box.\n${next}`,
+    );
+    return 1;
+  }
+
   // Live agent: gracefully stop it (claude /exit / double-Ctrl+C via FIFO), then
   // wait for it to actually exit before relaunching.
+  const run = live.env?.[RUN_ENV];
+  const box = run ? await import("./box/fork.ts") : null;
   if (isPidAlive(record.pid)) {
+    // Between the two its run has no runner, and with --prune-on-exit its clone would go. A second
+    // restart meanwhile would start another agent there, which nothing knows of.
+    const isOther = () => {
+      const { pid = 0, until = 0 } = box?.readRecord(run!)?.restarter ?? {};
+      if (pid === process.pid || until < Date.now() || !isPidAlive(pid)) return false;
+      process.stderr.write(`pid ${record.pid} is being restarted already, by pid ${pid}\n`);
+      return true;
+    };
+    if (isOther()) return 1;
+    const restarter = { pid: process.pid, until: Date.now() + 3 * 60_000 };
+    box?.updateRecord(run!, (r) => (r.restarter = restarter));
     await gracefulExitAgent(record, "restart");
+    if (isOther()) return 1; // both began at once
     process.stdout.write(`stopping pid ${record.pid} (${record.cli}) before restart…\n`);
     let exited = await waitForExit(record.pid, 30_000);
     if (!exited) {
@@ -11840,24 +11875,35 @@ async function cmdRestart(rest: string[]): Promise<number> {
   // index.ts), so subagents don't collide on the id.
   //
   // The launcher is resolved on the CALLER's PATH, so a restart picks up the
-  // installed agent-yes even when the agent's own PATH differs.
-  Bun.spawn(
+  // installed agent-yes even when the agent's own PATH differs. Not for an agent
+  // of `ay box`: that is started from outside its clone, which not every version
+  // knows (ts/box/outside.ts).
+  const start = outside(record.cwd, live.env ?? {});
+  const next = Bun.spawn(
     [
-      ...agentYesCommand(),
+      ...agentYesCommand(start.cwd === record.cwd ? undefined : () => null),
       ...buildRestartArgv(record.cli, live.argv, record.prompt, resumeArgs, conf?.restoreArgs, {
         fresh: resumeKind === "fresh",
         stream: record.mode === "stream",
       }),
     ],
     {
-      cwd: record.cwd,
+      cwd: start.cwd,
       detached: true,
       stdio: ["ignore", "ignore", "ignore"],
       // Start from the agent's own launch env when readable (falling back to
       // the caller's), then strip parent self-links and carry stable agent_id.
-      env: restartLaunchEnv(live.env ? selfEnvOf(live.env) : selfEnv(), record, isPidAlive),
+      env: restartLaunchEnv(
+        { ...(live.env ? selfEnvOf(live.env) : selfEnv()), ...start.env },
+        record,
+        isPidAlive,
+      ),
     },
   );
+  box?.updateRecord(run!, (r) => {
+    delete r.restarter;
+    if (!isPidAlive(r.ownerPid)) r.ownerPid = next.pid; // else its new runner has it already
+  });
 
   const { out, err } = restartHintLines(record.cli, record.cwd, strategy);
   process.stdout.write(out);

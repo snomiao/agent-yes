@@ -125,7 +125,7 @@ and `ay box ls` shows it as running until then. Add `--attach` to wait for it
 in the foreground instead, with the agent's output in `out.log`.
 
 If the box cannot start (the container engine does not answer, the image
-cannot be built, a login is missing), the run stops with
+cannot be built, a login is missing, the clone is gone), the run stops with
 `ay box: cannot start: …` and the reason, instead of being restarted as if
 the CLI had crashed.
 
@@ -147,7 +147,14 @@ capabilities, the box user), because after a run the clone's `.git` is
 box-written and the host must not run git in it (its config could name
 commands such as `core.fsmonitor`). The host then only `git fetch`es from the
 clone, which runs git's upload-pack — documented as safe on untrusted
-repositories (no hooks, no config-defined commands). The branch is updated:
+repositories (no hooks, no config-defined commands). No other command of ay
+runs git in a clone on the host, nor in a work tree that was made from one:
+`ay ls` and the console show the branch of the run and no counts of changes,
+`ay ws` says why it has no status, and a clone cannot be forked or refreshed,
+nor can `ay box` or `ay --worktree` make another checkout from it. (Typed in a
+clone, `ay box` asks `git rev-parse` where it is, which starts no program.)
+The console does not offer it as a checkout of its repository. The branch is
+updated:
 
 - `ay/box/<id>`: always (it is ay's);
 - `--branch <name>`: only when it is a fast-forward and not checked out;
@@ -181,9 +188,20 @@ Clones are **kept** by default. `ay prune --worktrees` (and `ay box gc`)
 removes kept clones whose work is already on their branch: owner gone, handed
 back, and — checked in a helper box — HEAD still the handed-back tip with
 nothing uncommitted. A clone with newer work is kept and reported.
-`--prune-on-exit` deletes the clone right after a successful hand-back
-(`ay box config set pruneOnExit true` makes that the default; `--keep`
-overrides it). The fetched branch always survives.
+`--prune-on-exit` deletes the clone after a successful hand-back, as soon as the
+runner has ended (`ay box config set pruneOnExit true` makes that the default;
+`--keep` overrides it). The fetched branch always survives. If the run goes on by
+then (by `ay restart`, after a crash, or as the next run for the same `--branch`),
+the clone stays until that work is handed back as well. Where nothing comes after
+all, `ay box gc` removes it.
+
+What you put where a clone was, a work tree for its branch, say, is yours: no
+command of ay takes it for the clone. ay knows a clone by the time at which its
+directory was made, since an agent can change everything else about it. Where it
+cannot tell (the run is of an older version, or the file system does not keep
+that time), `ay box drop` refuses and leaves the choice to you: delete the
+directory, or move it away. Without the run's record, ay would treat a clone like
+any checkout of yours.
 
 ### Resume
 
@@ -197,9 +215,10 @@ Resume in the box: ay box claude --resume <session>
 
 (`ay box codex resume <session>` for codex). ay records which run printed
 which session, so that command resumes in the **same clone and branch** (the
-clone is re-made from the branch if it was pruned), with the same `/work/<rel>`
-path and the same per-repo state volume — the session file is found. A run
-started with `--rw`/`--ro` resumes in the same folder with the same mode.
+clone is re-made from the branch if it was pruned, unless a later run has one for
+that branch by then), with the same `/work/<rel>` path and the same per-repo
+state volume — the session file is found. A run started with `--rw`/`--ro`
+resumes in the same folder with the same mode.
 
 ## Modes
 
@@ -217,10 +236,25 @@ Set the default with `ay box config set mode rw` (or in `ay box setup`).
 
 `ay box claude …` becomes a normal `ay claude …` launch with a small shim named
 `claude` first on `PATH`. The ay runner starts the shim in its PTY like any
-CLI; the shim runs `box-exec.js claude …` (`ts/box/execEntry.ts`), which runs the real CLI in the
-container. So the pid index, logs, `ay ls / tail / status / send / notify`,
-auto-yes, idle timeouts and restarts work unchanged. The agent inside cannot
-reach the host, so `ay send` from inside a box to other agents does not work.
+CLI; the shim runs `box-exec.js run claude …` (`ts/box/execEntry.ts`), which runs
+the real CLI in the container. What it mounts, the run's record says. So the pid
+index, logs, `ay ls / tail / status / send / notify`, auto-yes, idle timeouts and
+the restart after a crash work unchanged. The agent inside cannot reach the host,
+so `ay send` from inside a box to other agents does not work.
+
+bun, too, goes by files of the directory it is started in. So whatever is started with
+it for a boxed run (the shim, the clean-up, another `ay` for a restart, an update or a
+message) starts in the root directory. What belongs in the run's directory goes there
+by itself (`ts/box/outside.ts`).
+
+`ay restart` puts a running agent into its box again where it finds the shim in the
+environment of its runner: on Linux, with the native runner. Elsewhere, and once the
+agent has ended, it would start the CLI on the host. It refuses then, and names the
+command that goes on with the run in its box. (A CLI names its session when it ends,
+so stop a running one first.) The console's restart refuses as well. Both know the
+agents of a run by its record, so not after `ay box drop`. While one `ay restart` of
+an agent is under way, another one is refused: it would start a second agent in the
+clone.
 
 After a run its log stays readable: the hand-back summary ends with
 `log  ay cat --all <pid>` (`ay tail` is for live agents; for an exited one it

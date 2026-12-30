@@ -400,8 +400,10 @@ describe.skipIf(process.platform === "win32")("arg passthrough", () => {
 
   it("writes an executable shim that runs the box exec entry with quoted paths", () => {
     expect(shimScript("/opt/my bun/bun", "/x/it's/box-exec.js", "claude")).toContain(
-      `exec '/opt/my bun/bun' '/x/it'\\''s/box-exec.js' 'claude' "$@"`,
+      `exec '/opt/my bun/bun' '/x/it'\\''s/box-exec.js' run 'claude' "$@"`,
     );
+    // An older version takes the first word for the CLI, and must not know it.
+    expect(boxCliSpec("run")).toBeUndefined();
     const dir = ensureShim("/usr/bin/bun", "/x/cli.js", "claude", tmp);
     const st = statSync(path.join(dir, "claude"));
     expect(st.mode & 0o111).not.toBe(0);

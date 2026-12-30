@@ -15,7 +15,6 @@
  * BEFORE spawning children (or across a fan-out gap) always has a live daemon.
  */
 
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "fs/promises";
 import { type ChildObservation, type RouterState, stepRouter } from "./notifyRouter.ts";
@@ -34,6 +33,7 @@ import { osProcessStartToken, osStartTokenMismatch } from "./procStartTime.ts";
 import { startOwnerHeartbeat } from "./ownerHeartbeat.ts";
 import { logger } from "./logger.ts";
 import { ayLauncher, ayScriptOnPath } from "./ayScript.ts";
+import { gitLook } from "./gitLook.ts";
 import { ownCwd, ownEnv } from "./ownEnv.ts";
 
 const POLL_MS = 2000;
@@ -43,15 +43,8 @@ const IDLE_EXIT_GRACE_MS = 60_000; // exit if no watcher this long
 const LS_OPTS = { all: true, active: false, json: false, latest: false, cwdScope: null } as const;
 
 /** Short git HEAD of a cwd, best-effort, never blocks emission. */
-function gitHead(cwd: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile(
-      "git",
-      ["-C", cwd, "rev-parse", "--short", "HEAD"],
-      { timeout: 1500, windowsHide: true, env: ownEnv() },
-      (err, stdout) => resolve(err ? null : stdout.trim() || null),
-    );
-  });
+export async function gitHead(cwd: string): Promise<string | null> {
+  return (await gitLook(["rev-parse", "--short", "HEAD"], cwd, 1500))?.trim() || null;
 }
 
 /** Last few rendered log lines, compacted, so the parent needn't tail. */

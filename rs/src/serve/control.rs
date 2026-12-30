@@ -7,6 +7,7 @@
 // after the git operation, but the same admission gates apply (koho provision
 // hook when configured, else the provisionAllowlist).
 
+use crate::git_look;
 use serde_json::{json, Value};
 
 /// CLIs `/api/spawn` accepts — the same list the runtime validates against, so
@@ -862,6 +863,21 @@ pub fn kill(body: &str) -> super::api::ApiResponse {
     ok_json(json!({ "ok": true, "pid": rec.pid, "killed": killed }))
 }
 
+/// Whether `ay restart` finds the shim that puts an agent of `ay box` into its
+/// box again: in the environment of its runner. As `lostBox` in ts/subcommands.ts.
+fn has_shim(agent: &crate::pid_store::PidRecord) -> bool {
+    let environ = |pid: u32| std::fs::read(format!("/proc/{pid}/environ")).ok();
+    let runner = agent.wrapper_pid.unwrap_or(agent.pid);
+    crate::pid_store::is_process_alive(agent.pid)
+        && environ(runner)
+            .filter(|env| !env.is_empty())
+            .or_else(|| environ(agent.pid))
+            .is_some_and(|env| {
+                env.split(|b| *b == 0)
+                    .any(|v| v.starts_with(b"AY_BOX_RUN="))
+            })
+}
+
 /// POST /api/restart {keyword, fresh?} — stop the agent then relaunch it,
 /// resuming its session (or `--fresh` to start clean).
 ///
@@ -884,17 +900,36 @@ pub fn restart(body: &str) -> super::api::ApiResponse {
         Ok(r) => r,
         Err(e) => return bad(404, e),
     };
+    let cwd = std::path::Path::new(&rec.cwd);
+    let boxed = git_look::is_boxed(rec.wrapper_pid.unwrap_or(rec.pid), cwd);
+    if boxed && !has_shim(&rec) {
+        // It would refuse, and nobody would see that.
+        return bad(
+            409,
+            format!(
+                "pid {0} is an agent of ay box. On a terminal, `ay restart {0}` names the command that goes on with it in its box.",
+                rec.pid
+            ),
+        );
+    }
     let Some(bin) = ay_bin() else {
         return bad(
             500,
             "cannot locate the agent-yes executable to run the restart",
         );
     };
+    // By its pid it is the same agent from anywhere. In its own directory, bun
+    // would run what a boxed agent has written there.
+    let cwd = if boxed || git_look::in_box_clone(cwd).is_some() {
+        crate::own_env::home().to_string_lossy().into_owned()
+    } else {
+        rec.cwd.clone()
+    };
     let mut args = vec!["restart".to_string(), rec.pid.to_string()];
     if b.get("fresh").and_then(|v| v.as_bool()).unwrap_or(false) {
         args.push("--fresh".into());
     }
-    match spawn_detached(&bin, &args, &rec.cwd, None) {
+    match spawn_detached(&bin, &args, &cwd, None) {
         Ok(_) => ok_json(json!({ "ok": true, "pid": rec.pid })),
         Err(e) => bad(500, format!("failed to launch restart: {e}")),
     }
@@ -992,6 +1027,10 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
             return bad(400, "fork requires a non-empty fromCwd and branch");
         }
         let src = std::path::PathBuf::from(&from_cwd);
+        if git_look::in_box_clone(&src).is_some() {
+            let why = git_look::NOT_IN_A_CLONE;
+            return bad(409, format!("cannot fork {from_cwd}: {why}"));
+        }
         let origin = crate::serve::ws::origin_owner_repo(&src);
         match crate::serve::ws::run_provision_hook(
             &src,
@@ -1105,6 +1144,10 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
             return bad(400, format!("cannot create cwd {plain}: {e}"));
         }
         cwd = plain;
+    }
+    // Whoever names a repository only does not know what is at its default branch.
+    if provisioned.is_some() && git_look::in_box_clone(std::path::Path::new(&cwd)).is_some() {
+        return bad(409, format!("{cwd} is {}", git_look::NOT_IN_A_CLONE));
     }
     let Some(bin) = ay_bin() else {
         return bad(

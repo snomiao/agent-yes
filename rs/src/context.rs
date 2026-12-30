@@ -2911,11 +2911,11 @@ impl AgentContext {
             .unwrap_or_else(|| "ay".to_string());
         // Never one that the project has put on PATH.
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let spawned = agent_yes::own_env::self_env(&mut std::process::Command::new(&launcher))
+        let mut cmd = std::process::Command::new(&launcher);
+        let spawned = agent_yes::own_env::self_env(cmd.current_dir(&self.cwd))
             .env("PATH", agent_yes::own_env::own_path(&path))
             .args(["send", &to, line])
             .env("AGENT_YES_PID", std::process::id().to_string())
-            .current_dir(&self.cwd)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

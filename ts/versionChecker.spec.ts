@@ -286,6 +286,22 @@ describe("versionChecker", () => {
       expect(process.exit).toHaveBeenCalled();
     });
 
+    it("restarts a boxed run outside its clone", async () => {
+      const { readFile } = await import("fs/promises");
+      const { execFileSync } = await import("child_process");
+      vi.stubEnv("AY_BOX_RUN", "a");
+      vi.mocked(execFileSync).mockClear();
+      vi.mocked(readFile).mockResolvedValueOnce(
+        JSON.stringify({ checkedAt: Date.now(), latestVersion: "999.0.0" }) as any,
+      );
+      await checkAndAutoUpdate();
+      vi.unstubAllEnvs();
+      expect(vi.mocked(execFileSync).mock.calls.at(-1)?.[2]).toMatchObject({
+        cwd: "/",
+        env: { AY_BOX_CWD: process.cwd() },
+      });
+    });
+
     it("should fetch and write cache when stale, install and re-exec if behind", async () => {
       const { readFile, writeFile } = await import("fs/promises");
       const { execaCommand } = await import("execa");

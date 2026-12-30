@@ -9,6 +9,7 @@ pub mod cli_control;
 pub mod cli_read;
 pub mod config_loader;
 pub mod fifo;
+pub mod git_look;
 pub mod hot_upgrade;
 pub mod identity;
 pub mod live_output;

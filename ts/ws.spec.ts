@@ -289,6 +289,41 @@ describe("cmdWs (mocked provision)", () => {
     expect(table).toContain("error: boom");
   });
 
+  it("does not run git in a clone of `ay box`", async () => {
+    const clone = mkCheckout("o/r/tree/boxed");
+    const records = path.join(process.env.AGENT_YES_HOME!, "box", "records");
+    mkdirSync(records, { recursive: true });
+    writeFileSync(path.join(records, "a.json"), JSON.stringify({ clone, createdAt: "" }));
+    expect(await cmdWs(["ls", "--status"])).toBe(0);
+    expect(out.join("")).toContain("error: a clone of `ay box`");
+    out.length = 0;
+    expect(await cmdWs(["status", clone])).toBe(1);
+    expect(out.join("")).toMatch(/^ {2}state: {4}error: a clone of `ay box`/m);
+    expect(out.join("")).not.toContain("branch:");
+    out.length = 0;
+    expect(await cmdWs(["status", clone, "--json"])).toBe(1);
+    const { workspace } = JSON.parse(out.join(""));
+    expect(workspace).toMatchObject({ branch: "boxed", path: clone, git: null });
+    expect(workspace.gitError).toContain("a clone of `ay box`");
+    expect(prov.readStatus).not.toHaveBeenCalled();
+
+    const refused = `failed (error): ${clone} is a clone of \`ay box\`: git is not run in it`;
+    expect(await cmdWs(["new", "o/r@boxed"])).toBe(1);
+    expect(err.join("")).toContain(`provision ${refused}`);
+    expect(prov.provision).not.toHaveBeenCalled();
+    expect(await cmdWs(["fork", "feat/x", "--from", clone])).toBe(1);
+    expect(err.join("")).toContain(`fork failed: ${clone} is a clone of \`ay box\``);
+    expect(prov.forkWorktree).not.toHaveBeenCalled();
+
+    // The records are there, and the others are treated as before.
+    const main = mkCheckout("o/r/tree/main");
+    prov.provision.mockResolvedValue({ ok: true, action: "fetched", folder: main });
+    prov.forkWorktree.mockResolvedValue({ ok: true, action: "forked", folder: "/x" });
+    expect(await cmdWs(["new", "o/r"])).toBe(0);
+    expect(await cmdWs(["fork", "feat/x", "--from", main])).toBe(0);
+    expect((await workspaceStatus(main)).git).toEqual(CLEAN);
+  });
+
   it("ls rejects positional args and unknown flags", async () => {
     await expect(cmdWs(["ls", "stray"])).rejects.toThrow(/no positional/);
     await expect(cmdWs(["ls", "--nope"])).rejects.toThrow(/unknown flag --nope/);

@@ -165,7 +165,7 @@ export function prepareRunDir(runDir: string, entrypoint: string, ownerPid = pro
   writeFileSync(path.join(runDir, "owner.pid"), String(ownerPid));
 }
 
-const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /**
  * A detached janitor: waits until the owner process is gone (however it died,
