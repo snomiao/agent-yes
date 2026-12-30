@@ -42,6 +42,14 @@ export function buildRustArgs(
     if (rawRustArgs.slice(0, cliPositionalIndex).some((a) => /^--profile(=|$)/.test(a)))
       return rawRustArgs;
     const cli = rawRustArgs[cliPositionalIndex];
+    // Hoisting would make clap consume Codex's -c as ay --continue.
+    if (
+      (cli === "codex" || cli?.startsWith("codex-")) &&
+      rawRustArgs
+        .slice(cliPositionalIndex + 1, optionEnd)
+        .some((arg) => arg === "-c" || arg.startsWith("-c="))
+    )
+      return rawRustArgs;
     const rest = rawRustArgs.filter((_, i) => i !== cliPositionalIndex);
     return [`--cli=${cli}`, ...rest];
   }

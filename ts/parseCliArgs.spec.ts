@@ -912,3 +912,14 @@ describe("stream transport", () => {
     expect(r.prompt).toBe("go");
   });
 });
+
+it("only uses -c before a positional Codex selector for resume", () => {
+  for (const prefix of [[], ["-c"]]) {
+    for (const tail of [["-c"], ["-c", "model=example"], ["-c=model=example"]]) {
+      const parsed = parseCliArgs(["node", "/path/to/ay", ...prefix, "codex", ...tail]);
+      expect(Boolean(parsed.resume)).toBe(prefix.length > 0);
+      expect(parsed.cliArgs).toEqual(tail);
+      expect(parsed.prompt).toBeFalsy();
+    }
+  }
+});

@@ -13,18 +13,26 @@ import { lock } from "proper-lockfile";
 type Kind = "chatgpt" | "apiKey";
 export type CodexProfile = {
   alias: string;
+  useEmailAsName?: boolean;
   kind: Kind;
   email?: string;
   userId?: string;
   home: string;
 };
 type Registry = { selected: string | null; profiles: CodexProfile[] };
-type Window = { usedPercent?: number; resetsAt?: number; windowDurationMins?: number };
+type Window = {
+  usedPercent?: number;
+  resetsAt?: number;
+  windowDurationMins?: number;
+};
 type Snapshot = { primary?: Window; secondary?: Window };
 const registryFile = () => path.join(homedir(), ".config", "agent-yes", "codex-profiles.json");
 const validEmail = (s: string) => /^[^\s@]+@[^\s@]+$/.test(s);
 const validAlias = (s: string) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(s);
 const help = [
+  "ay auth profiles codex login [ALIAS]  Sign in to a new home. Defaults to the login email.",
+  "ay auth profiles codex save [ALIAS]  Save the current login. Defaults to its email.",
+  "ay auth profiles codex add [--current]  Same as save. API keys require an alias.",
   "ay auth profiles codex add ALIAS [--current | --home ABSOLUTE_DIR | --api-key | --from QUERY] [--email LABEL]",
   "--api-key reads a key from stdin via codex login. API-key profiles are local only.",
   "--from shares an API-key profile's Codex home. --email is an optional lookup label for API keys.",
@@ -34,7 +42,7 @@ const help = [
   "ay auth profiles codex switch QUERY | switch --reset",
   "ay auth profiles codex usage [QUERY] [--json]",
   "ay auth profiles codex remove QUERY",
-  "Without --home or --current, add starts codex login in a new dedicated home.",
+  "add ALIAS starts a new login. Use save ALIAS to name the current login.",
   "QUERY must match a single email or alias, ignoring case. Removal only unregisters.",
   "ay --profile=QUERY codex [--profile=CONFIG]  |  ay --profile=QUERY codex-cloud [--env ID]",
 ].join("\n");
@@ -125,7 +133,11 @@ async function inspect(
         send("account/rateLimits/read", {}, 3);
       } else if (id === 3) {
         if (!login || !result?.rateLimits) break;
-        return { kind: "chatgpt", ...login, windows: result.rateLimits as Snapshot };
+        return {
+          kind: "chatgpt",
+          ...login,
+          windows: result.rateLimits as Snapshot,
+        };
       }
     }
   } catch {
@@ -265,13 +277,16 @@ export async function cmdCodexProfiles(
     ["ls", "list"],
     ["get", "show"],
     ["create", "add"],
+    ["login", "add"],
     ["rename", "update"],
     ["delete", "remove"],
     ["rm", "remove"],
   ]);
-  const op = names.get(verb) ?? verb;
+  const op = verb === "save" ? "add" : (names.get(verb) ?? verb);
+  if (verb === "save" || (verb === "add" && q === undefined)) v.current = true;
+  const emailName = op === "add" && (v.current || verb === "login") && q === undefined;
   const expected =
-    op === "list" || (op === "switch" && v.reset)
+    emailName || op === "list" || (op === "switch" && v.reset)
       ? 0
       : op === "update"
         ? 2
@@ -281,7 +296,7 @@ export async function cmdCodexProfiles(
   if (
     !["list", "show", "usage", "add", "switch", "update", "remove"].includes(op) ||
     Math.max(0, positionals.length - 1) !== expected ||
-    (op !== "add" &&
+    ((op !== "add" || verb === "login") &&
       (v.home !== undefined ||
         v.current ||
         v["api-key"] ||
@@ -293,6 +308,7 @@ export async function cmdCodexProfiles(
   if (["list", "show", "usage"].includes(op)) {
     const result: {
       alias: string;
+      name?: string;
       kind: Kind;
       selected: boolean;
       email?: string;
@@ -308,7 +324,7 @@ export async function cmdCodexProfiles(
         alias: a.alias,
         kind: a.kind,
         selected: existing.selected === a.alias,
-        ...(v["show-email"] ? { email: a.email } : {}),
+        ...(v["show-email"] ? { email: a.email, name: a.useEmailAsName ? a.email : a.alias } : {}),
       };
       if (op !== "usage") {
         result.push(row);
@@ -336,10 +352,10 @@ export async function cmdCodexProfiles(
       for (const a of result)
         out(
           (a.selected ? "* " : "  ") +
-            a.alias +
+            (a.name ?? a.alias) +
             "  " +
             a.kind +
-            (a.email ? "  " + a.email : "") +
+            (a.email && a.name !== a.email ? "  " + a.email : "") +
             (a.windows
               ? "  " +
                 (a.windows
@@ -356,13 +372,34 @@ export async function cmdCodexProfiles(
         );
     return 0;
   }
-  if (op === "add") checkAlias(existing, q!);
-  const candidate = op === "add" ? await add(q!, existing, v) : undefined;
+  // The registry already indexes email. Keep the public alias safe for
+  // process metadata, legacy readers, logs and the shared console.
+  let candidate: CodexProfile | undefined;
+  if (op === "add") {
+    const alias = q ?? "profile-" + randomUUID().slice(0, 12);
+    checkAlias(existing, alias);
+    candidate = await add(alias, existing, v);
+    if (emailName) {
+      if (candidate.kind !== "chatgpt" || !candidate.email)
+        throw new Error("No account email available. Use ay auth profiles codex save ALIAS");
+      candidate.useEmailAsName = true;
+    }
+  }
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const release = await lock(file, { realpath: false, retries: 3 });
   try {
     const r = await readRegistry(file);
     if (candidate) {
+      if (candidate.useEmailAsName) {
+        const { home, email, userId } = candidate;
+        const matches = r.profiles.filter((a) => a.email?.toLowerCase() === email?.toLowerCase());
+        if (matches.length === 1 && matches[0]!.home === home && matches[0]!.userId === userId) {
+          out("Current Codex login already saved as " + matches[0]!.alias);
+          return 0;
+        }
+        if (matches.length)
+          throw new Error("Email already registered. Use a distinct alias for another login");
+      }
       checkAlias(r, candidate.alias);
       if (v.from !== undefined) {
         const shared = matchCodexProfile(r, v.from)!;
@@ -382,6 +419,7 @@ export async function cmdCodexProfiles(
         checkAlias(r, next!);
         if (r.selected === a.alias) r.selected = next!;
         a.alias = next!;
+        delete a.useEmailAsName;
       }
       if (op === "remove") {
         r.profiles = r.profiles.filter((x) => x !== a);
@@ -396,7 +434,9 @@ export async function cmdCodexProfiles(
         ? "Unregistered. Login files were preserved."
         : op === "switch"
           ? "ay default is " + (r.selected ?? "inherited")
-          : "Saved Codex profile " + (candidate?.alias ?? next),
+          : candidate?.useEmailAsName
+            ? "Saved Codex profile under the login email. Use list --show-email to view it."
+            : "Saved Codex profile " + (candidate?.alias ?? next),
     );
     return 0;
   } finally {

@@ -1078,6 +1078,14 @@ pub fn build_rust_args(
         {
             return raw;
         }
+        // Keep Codex config flags after the positional clap boundary.
+        if (raw[i] == "codex" || raw[i].starts_with("codex-"))
+            && raw[i + 1..end]
+                .iter()
+                .any(|a| a == "-c" || a.starts_with("-c="))
+        {
+            return raw;
+        }
         let mut out = vec![format!("--cli={}", raw[i])];
         out.extend(
             raw.iter()

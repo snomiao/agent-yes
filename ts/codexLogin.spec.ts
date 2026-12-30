@@ -187,3 +187,31 @@ it("fails closed on corrupt metadata, directories and moved homes", async () => 
   await mkdir(file);
   await expect(call()).rejects.toThrow(/Cannot read/);
 });
+
+it("saves the current email privately without fresh login or duplicate entries", async () => {
+  vi.stubEnv("CODEX_HOME", dir);
+  expect(await call("add")).toContain("login email");
+  expect(await call("add", "--current")).toContain("already saved");
+  expect(await call("save")).toContain("already saved");
+  expect(spawn.mock.calls.some(([, args]) => args[0] === "login")).toBe(false);
+  expect(await call("list", "--json")).not.toContain("@");
+  expect(JSON.parse(await call("show", "dev@", "--show-email", "--json"))[0].name).toBe(
+    "dev@example.test",
+  );
+  await expect(call("login")).rejects.toThrow(/already registered/);
+  await call("update", "dev@", "local");
+  expect(await call("list", "--show-email")).toContain("local");
+  await call("remove", "local");
+  expect(await call("login")).toContain("login email");
+  await call("remove", "dev@");
+  expect(await call("login", "work")).toContain("work");
+});
+
+it("requires a name for API keys and rejects conflicting login sources", async () => {
+  vi.stubEnv("CODEX_HOME", dir);
+  mode = "apiKey";
+  await expect(call("save")).rejects.toThrow(/save ALIAS/);
+  await expect(call("login", "--current")).rejects.toThrow();
+  await expect(call("save", "--home", dir)).rejects.toThrow();
+  expect(await call("save", "local")).toContain("local");
+});
