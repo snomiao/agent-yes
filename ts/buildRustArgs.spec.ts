@@ -27,6 +27,57 @@ function argv(...userArgs: string[]): string[] {
 }
 
 describe("buildRustArgs", () => {
+  describe("foreground launch options", () => {
+    const run = (...args: string[]) => buildRustArgs(argv(...args), undefined, SUPPORTED_CLIS);
+
+    it.each(["--attach", "--foreground", "--attach=true", "--foreground=true"])(
+      "keeps --robust false visible to the runner after %s",
+      (flag) => {
+        expect(run(flag, "--robust", "false", "codex", "--", "task")).toEqual([
+          "--cli=codex",
+          "--robust",
+          "false",
+          "--",
+          "task",
+        ]);
+      },
+    );
+
+    it("consumes launcher booleans without dropping other options or their values", () => {
+      expect(run("--cli", "codex", "--attach", "false", "--robust=false")).toEqual([
+        "--cli",
+        "codex",
+        "--robust=false",
+      ]);
+      expect(run("--robust", "false", "--foreground", "true", "claude")).toEqual([
+        "--cli=claude",
+        "--robust",
+        "false",
+      ]);
+      expect(run("--prompt", "--attach", "--foreground", "codex")).toEqual([
+        "--cli=codex",
+        "--prompt",
+        "--attach",
+      ]);
+      expect(run("--no-attach", "--foreground=false", "--no-foreground", "codex")).toEqual([
+        "--cli=codex",
+      ]);
+    });
+
+    it("keeps child flags and literal prompt text across option boundaries", () => {
+      for (const suffix of [
+        ["codex", "exec", "--attach", "--foreground"],
+        ["--", "--attach", "true"],
+        ["--child-option", "--attach"],
+        ["-", "--foreground"],
+      ]) {
+        const expected = suffix[0] === "codex" ? ["--cli=codex", ...suffix.slice(1)] : suffix;
+        expect(run("--attach", ...suffix)).toEqual(expected);
+        expect(run(...suffix)).toEqual(expected);
+      }
+    });
+  });
+
   // ─── Core: CLI name passed via --cli= flag ─────────────────────────
   // The CLI name is passed via --cli= flag at the start, so it doesn't
   // get mixed with trailing positional args (which are prompt text).
