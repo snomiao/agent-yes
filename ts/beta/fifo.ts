@@ -8,7 +8,7 @@ import { createServer } from "net";
 import { ownEnv } from "../ownEnv.ts";
 
 /**
- * Creates an IPC stream (FIFO on Linux, Named Pipes on Windows) for additional stdin input
+ * Creates an IPC stream (FIFO on Linux and macOS, Named Pipes on Windows) for additional stdin input
  * @param cli - The CLI name for logging purposes
  * @param customPath - Optional custom path for the IPC file; if provided, uses this instead of generating a path
  * @returns An object with stream and cleanup function, or null if failed
@@ -19,8 +19,8 @@ export async function createFifoStream(
 ): Promise<(AsyncDisposable & { stream: ReadableStream<string> }) | null> {
   if (process.platform === "win32") {
     return await createWindowsNamedPipe(cli, customPath);
-  } else if (process.platform === "linux") {
-    return await createLinuxFifo(cli, customPath);
+  } else if (process.platform === "linux" || process.platform === "darwin") {
+    return await createUnixFifo(cli, customPath);
   } else {
     logger.warn(`[${cli}-yes] IPC not supported on platform: ${process.platform}`);
     return null;
@@ -183,16 +183,16 @@ export function pollFifoStream(
 }
 
 /**
- * Creates a Linux FIFO for IPC (original implementation)
+ * Creates a FIFO for IPC on Linux and macOS
  */
-async function createLinuxFifo(
+async function createUnixFifo(
   cli: string,
   customPath?: string,
 ): Promise<(AsyncDisposable & { stream: ReadableStream<string> }) | null> {
   let fifoPath: string | null = null;
   let stopReading: (() => void) | null = null;
 
-  logger.debug(`[${cli}-yes] Creating Linux FIFO with customPath: ${customPath}`);
+  logger.debug(`[${cli}-yes] Creating FIFO with customPath: ${customPath}`);
 
   try {
     if (customPath) {
@@ -217,7 +217,7 @@ async function createLinuxFifo(
     // the literal quotes, turning an absolute path into a bogus relative one
     // ("No such file or directory" even though the dir exists). argv form needs
     // no quoting and handles spaces/special chars in the path safely.
-    const mkfifoResult = execaSync("mkfifo", [fifoPath], {
+    const mkfifoResult = execaSync("mkfifo", ["-m", "600", fifoPath], {
       env: ownEnv(),
       extendEnv: false,
       reject: false,

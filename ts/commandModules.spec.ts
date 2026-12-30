@@ -2,7 +2,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { hasRegistration, moduleArgs, runModuleCommand } from "./commandModules.ts";
+import {
+  hasRegistration,
+  moduleArgs,
+  requireCodexCloud,
+  runModuleCommand,
+} from "./commandModules.ts";
 import { isSubcommand } from "./subcommands.ts";
 
 const { launch, binary } = vi.hoisted(() => ({ launch: vi.fn(), binary: vi.fn() }));
@@ -51,6 +56,19 @@ describe("trusted local commands", () => {
       expect(await moduleArgs(["bun", alias, "sample"])).toBeUndefined();
       expect(await moduleArgs(["bun", alias, "mod", "ls"])).toBeUndefined();
     }
+  });
+
+  it("routes the bundled Codex Cloud command without intercepting the native relay", async () => {
+    expect(await ay("codex-cloud", "--help")).toEqual(["run", "codex-cloud", "--help"]);
+    expect(() => requireCodexCloud()).not.toThrow();
+    writeFileSync(join(dir, "modules", "codex-cloud.disabled"), "");
+    expect(() => requireCodexCloud()).toThrow("ay mod add codex-cloud");
+    rmSync(join(dir, "modules", "codex-cloud.disabled"));
+    register("codex-cloud");
+    expect(await ay("codex-cloud", "ls", "--json")).toEqual(["run", "codex-cloud", "ls", "--json"]);
+    expect(await ay("--cli=codex-cloud", "--", "ls")).toBeUndefined();
+    expect(await ay("--profile=dev", "codex-cloud", "--", "test")).toBeUndefined();
+    expect(await ay("codex", "--", "codex-cloud")).toBeUndefined();
   });
 
   it("leaves built-ins, configured agents and legacy config to the existing dispatcher", async () => {

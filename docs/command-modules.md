@@ -11,6 +11,24 @@ environment and start processes. Its initializers can execute before the host
 can even check the entry point. Process isolation keeps native code out of
 the server. It provides no security sandbox.
 
+## Bundled Codex Cloud
+
+The native runner includes `codex-cloud`. Its first-word shortcut is available
+even in an empty catalog. Use `ay codex-cloud --help` or
+`ay mod run codex-cloud --help`. A manager flag before the name, such as
+`ay --profile=work codex-cloud`, goes to the regular terminal launcher.
+
+`ay mod rm codex-cloud` removes any local override and records the opt-out
+in `modules/codex-cloud.disabled` under the ay home. It leaves running
+terminals and login profiles alone. To restore the bundled command run
+`ay mod add codex-cloud` without a file. This works offline.
+
+On platforms that support native libraries, `ay mod add codex-cloud FILE`
+registers a trusted build in place of the bundled implementation. A local
+build takes priority across upgrades until removed. Use the normal update
+and rollback commands for these snapshots. See
+[the module checks](../modules/codex-cloud/README.md).
+
 ## Experimental WebLM reader
 
 Run `ay mod add weblm` once for each user who wants the reader. Installing or

@@ -192,6 +192,11 @@ pub fn maybe_delegate_subcommand() -> Option<i32> {
         return is_bare_manager_invocation(false, &exe_base)
             .then(|| delegate_to_js(&["help".to_string()]));
     };
+    // A direct runner invocation must not forward a JS runtime selector and
+    // the following CLI name as arguments to the default agent.
+    if first == "--no-rust" && invoked_cli_name(&exe_base).is_none() {
+        return Some(delegate_to_js(&raw[1..]));
+    }
     if Args::try_parse_from(&raw)
         .ok()
         .is_some_and(|a| a.worktree.is_some())
@@ -372,6 +377,7 @@ pub use crate::supported_clis::SUPPORTED_CLIS;
 #[derive(Debug, Clone)]
 pub struct CliArgs {
     pub cli: String,
+    pub profile: Option<String>,
     pub cli_args: Vec<String>,
     /// Unsplit args after the CLI name (preserving `--` and native flags after `--`
     /// for stream-mode planning).
@@ -430,6 +436,15 @@ pub(crate) struct Args {
     /// CLI tool to use (claude, codex, copilot, cursor, grok, qwen, auggie)
     #[arg(long, default_value = "claude")]
     cli: String,
+
+    /// The JS launcher has already chosen the foreground path. Consume this
+    /// option so clap still sees later wrapper flags, especially --profile.
+    #[arg(long, alias = "foreground", hide = true)]
+    attach: bool,
+
+    /// Match one registered Codex alias or email (case-insensitive substring)
+    #[arg(long)]
+    profile: Option<String>,
 
     /// Run in a managed git worktree (handled by the JS launcher).
     #[arg(long)]
@@ -563,10 +578,39 @@ pub fn parse_args() -> Result<CliArgs> {
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
         .unwrap_or_default();
 
-    let mut args = Args::parse();
     let raw: Vec<String> = env::args().skip(1).collect();
-    args.escape_at = escape_index(&raw, args.args.len());
+    let args = parse_launch_args(&exe_name, &raw).unwrap_or_else(|err| err.exit());
     resolve_args(args, &exe_name)
+}
+
+/// Stop parsing wrapper flags at a native profile after an explicit --cli.
+/// With a positional CLI, clap's trailing_var_arg already keeps that boundary.
+pub(crate) fn parse_launch_args(exe: &str, raw: &[String]) -> clap::error::Result<Args> {
+    let end = raw.iter().position(|a| a == "--").unwrap_or(raw.len());
+    let prefix = &raw[..end];
+    if prefix
+        .iter()
+        .take_while(|a| !SUPPORTED_CLIS.contains(&a.as_str()) && !a.starts_with("--cli="))
+        .any(|a| a == "--account" || a.starts_with("--account="))
+    {
+        return Err(clap::Error::raw(
+            clap::error::ErrorKind::UnknownArgument,
+            "Unknown --account. Use --profile before the CLI name\n",
+        ));
+    }
+    let native = prefix
+        .iter()
+        .position(|a| a == "--cli" || a.starts_with("--cli="))
+        .and_then(|at| {
+            (at + 1..end).find(|&i| raw[i] == "--profile" || raw[i].starts_with("--profile="))
+        })
+        .unwrap_or(raw.len());
+    let mut args = Args::try_parse_from(
+        std::iter::once(exe.to_string()).chain(raw[..native].iter().cloned()),
+    )?;
+    args.args.extend_from_slice(&raw[native..]);
+    args.escape_at = escape_index(raw, args.args.len());
+    Ok(args)
 }
 
 /// Resolve parsed clap Args into CliArgs (testable without process args)
@@ -574,7 +618,15 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
     let cli_from_name = detect_cli_from_name(exe_name);
 
     // Parse trailing args - first arg might be CLI name
-    let (trailing_cli, remaining_args) = extract_cli_from_args(&args.args);
+    let (trailing_cli, remaining_args) = if args.cli == "codex-cloud" && args.escape_at == Some(0) {
+        // clap consumes the separator after an explicit selector. Restore it
+        // so a literal task may itself be an option, CLI or subcommand name.
+        let mut literal = vec!["--".to_owned()];
+        literal.extend(args.args.iter().cloned());
+        (None, literal)
+    } else {
+        extract_cli_from_args(&args.args)
+    };
 
     // Determine CLI: priority is explicit --cli, then trailing positional, then binary name
     let cli = if args.cli != "claude" {
@@ -682,6 +734,16 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
         extract_prompt_from_args_for(&cli, remaining_args, args.prompt)
     };
 
+    if cli_args
+        .iter()
+        .any(|arg| arg == "--account" || arg.starts_with("--account="))
+        && matches!(cli.as_str(), "codex" | "codex-cloud")
+    {
+        return Err(anyhow!(
+            "Unknown --account. Use --profile before the Codex CLI name"
+        ));
+    }
+
     // Handle swarm mode: new --swarm flag takes precedence over deprecated flags
     let swarm = if args.swarm.is_some() {
         args.swarm.clone()
@@ -694,6 +756,7 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
 
     Ok(CliArgs {
         cli,
+        profile: args.profile,
         cli_args,
         raw_cli_args,
         explicit_prompt,
@@ -1146,7 +1209,7 @@ mod tests {
 
     #[test]
     fn test_supported_clis_count() {
-        assert_eq!(SUPPORTED_CLIS.len(), 20);
+        assert_eq!(SUPPORTED_CLIS.len(), 21);
         // The claude-compatible providers (run the `claude` binary via env) must
         // be present, else their `*-yes` bins fail validation in the Rust runtime.
         for cli in ["glm", "pi", "agy"] {
@@ -1164,6 +1227,8 @@ mod tests {
 
     fn default_args() -> Args {
         Args {
+            attach: false,
+            profile: None,
             worktree: None,
             cli: "claude".into(),
             prompt: None,
@@ -1276,11 +1341,8 @@ mod tests {
 
     /// Resolve an argv exactly as the binary would (clap parse, then resolve_args).
     fn resolve(argv: &[&str]) -> CliArgs {
-        let mut full = vec!["agent-yes"];
-        full.extend_from_slice(argv);
-        let mut args = Args::try_parse_from(&full).unwrap();
-        let raw: Vec<String> = full.iter().skip(1).map(|a| a.to_string()).collect();
-        args.escape_at = escape_index(&raw, args.args.len());
+        let raw: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+        let args = parse_launch_args("agent-yes", &raw).unwrap();
         resolve_args(args, "agent-yes").unwrap()
     }
 
@@ -1302,6 +1364,60 @@ mod tests {
         let r = resolve(&["--cli=codex", "resume", "--last", "--", "do", "it"]);
         assert_eq!(r.cli_args, vec!["resume", "--last"]);
         assert_eq!(r.prompt, Some("do it".into()));
+    }
+
+    #[test]
+    fn codex_cloud_profile_and_environment_have_different_owners() {
+        let r = resolve(&[
+            "--profile=dev@",
+            "codex-cloud",
+            "--env",
+            "saved",
+            "--",
+            "check",
+        ]);
+        assert_eq!(r.profile.as_deref(), Some("dev@"));
+        assert_eq!(r.cli, "codex-cloud");
+        assert_eq!(r.cli_args, ["--env", "saved"]);
+        assert_eq!(r.prompt.as_deref(), Some("check"));
+        let attached = resolve(&["--attach", "--profile=dev2", "codex-cloud"]);
+        assert_eq!(attached.profile.as_deref(), Some("dev2"));
+        assert!(attached.cli_args.is_empty());
+        let both = resolve(&[
+            "--profile",
+            "work",
+            "codex",
+            "--profile=review",
+            "--",
+            "task",
+        ]);
+        assert_eq!(both.profile.as_deref(), Some("work"));
+        assert_eq!(both.cli_args, ["--profile=review"]);
+        let inner = resolve(&["codex", "--profile", "review", "exec", "--json"]);
+        assert_eq!(inner.profile, None);
+        assert_eq!(inner.cli_args, ["--profile", "review", "exec", "--json"]);
+        let restarted = resolve(&[
+            "--cli=codex",
+            "--prompt=hello world",
+            "--profile",
+            "review",
+            "--config",
+            "k=v",
+        ]);
+        assert!(restarted.profile.is_none());
+        assert_eq!(restarted.prompt.as_deref(), Some("hello world"));
+        assert_eq!(
+            restarted.cli_args,
+            ["--profile", "review", "--config", "k=v"]
+        );
+        for task in ["codex", "--profile=other", "--account=literal", "exec"] {
+            let literal = resolve(&["--cli=codex-cloud", "--", task]);
+            assert_eq!(literal.prompt.as_deref(), Some(task));
+            assert!(literal.cli_args.is_empty());
+        }
+        let plain = resolve(&["codex", "--", "--profile=other"]);
+        assert!(plain.profile.is_none());
+        assert_eq!(plain.prompt.as_deref(), Some("--profile=other"));
     }
 
     #[test]

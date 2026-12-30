@@ -161,6 +161,9 @@ const agent = (over = {}) => ({
 });
 
 describe("cliLabel", () => {
+  it("shows the Cloud terminal and its login alias", () => {
+    expect(cliLabel(agent({ cli: "codex-cloud", codex_profile: "work" }))).toBe("codex-cloud@work");
+  });
   it("omits the default claude CLI", () => {
     expect(cliLabel(agent({ cli: "claude" }))).toBe("");
   });

@@ -141,6 +141,11 @@ export function buildParser(argv: string[], supportedClis?: readonly string[]) {
       default: true,
       alias: ["ipc", "fifo"], // backward compatibility
     })
+    .option("profile", {
+      type: "string",
+      requiresArg: true,
+      description: "Match one registered Codex alias or email (case-insensitive substring)",
+    })
     .option("auto", {
       type: "string",
       description:
@@ -407,6 +412,55 @@ export function agentYesFlagNames(): string[] {
   return [...new Set(optionNames(buildParser(["bun", "agent-yes"])))];
 }
 
+/** Keep the CLI word as the boundary when both ay and the child use --profile. */
+function profileBoundary(argv: string[], parser: ReturnType<typeof buildParser>) {
+  const raw = argv.slice(2);
+  const end = raw.indexOf("--");
+  const before = raw.slice(0, end < 0 ? raw.length : end);
+  if (!before.some((a) => /^--(account|profile)(=|$)/.test(a))) return { argv, profile: undefined };
+  const values = valueOptionNames(parser);
+  const bools = booleanOptionNames(parser);
+  let profile: string | undefined;
+  for (let i = 0; i < before.length; i++) {
+    const arg = before[i]!;
+    if (!arg.startsWith("-") || arg === "-") break;
+    const name = arg.split("=", 1)[0]!.replace(/^-+/, "");
+    if (name === "cli") {
+      // Make the native --profile following an explicit --cli behave exactly
+      // like the one following a positional CLI name.
+      if (before.slice(i + 1).some((a) => /^--profile(=|$)/.test(a))) {
+        const cli = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : raw[i + 1];
+        if (!cli) break;
+        raw.splice(i, arg.includes("=") ? 1 : 2);
+        // An explicit selector can precede wrapper options on restart.
+        let at = i;
+        while (at < raw.length) {
+          const flag = raw[at]!;
+          const key = flag.split("=", 1)[0]!.replace(/^-+/, "");
+          if (!flag.startsWith("-") || key === "profile" || (!values.has(key) && !bools.has(key)))
+            break;
+          at += !flag.includes("=") && values.has(key) ? 2 : 1;
+        }
+        raw.splice(at, 0, cli);
+        argv = [...argv.slice(0, 2), ...raw];
+      }
+      break;
+    }
+    if (name === "account") throw new Error("Unknown --account. Use --profile before the CLI name");
+    if (arg === "--profile" || arg.startsWith("--profile=")) {
+      const value = arg === "--profile" ? before[++i] : arg.slice("--profile=".length);
+      if (profile !== undefined || !value?.trim() || value.startsWith("-"))
+        throw new Error("Use a single nonempty --profile selector before the CLI name");
+      profile = value;
+    } else if (
+      !arg.includes("=") &&
+      (values.has(name) || (bools.has(name) && /^(true|false)$/.test(before[i + 1] ?? "")))
+    )
+      i++;
+  }
+  return { argv, profile };
+}
+
 /**
  * Parse CLI arguments the same way cli.ts does
  * This is a test helper that mirrors the parsing logic in cli.ts
@@ -427,6 +481,8 @@ export function parseCliArgs(
   const cliName = invokedCliName(argv);
 
   let yargsInstance = buildParser(argv, supportedClis);
+  const boundary = profileBoundary(argv, yargsInstance);
+  argv = boundary.argv;
   // A callback is what keeps yargs from printing and from exiting.
   const parseWith = (inst: typeof yargsInstance, args: string[]) =>
     quiet ? inst.parseSync(hideBin(args), {}, () => {}) : inst.parseSync(hideBin(args));
@@ -574,6 +630,7 @@ export function parseCliArgs(
       "",
   );
   const isCodexCli = resolvedCli === "codex" || resolvedCli.startsWith("codex-");
+  if (isCodexCli) knownAyFlags.delete("--profile");
   const wrapperOpts = {
     valueOpts: valueOptionNames(yargsInstance),
     boolOpts: booleanOptionNames(yargsInstance),
@@ -726,6 +783,7 @@ export function parseCliArgs(
       if (parsedArgv._[0] !== undefined && !cliName && separator !== -1) args.splice(separator, 1);
       return args;
     })(),
+    profile: boundary.profile,
     worktree: parsedArgv.worktree,
     explicitPrompt: parsedArgv.prompt,
     stream: parsedArgv.stream,

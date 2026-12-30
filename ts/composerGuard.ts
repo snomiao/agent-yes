@@ -348,6 +348,7 @@ const SUPPORTED_COMPOSER_CLIS = new Set([
   "claude",
   "glm",
   "codex",
+  "codex-cloud",
   "codex-ds",
   "codex-ds-direct",
   "gemini",

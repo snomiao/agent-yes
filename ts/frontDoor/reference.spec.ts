@@ -103,14 +103,26 @@ describe("front door: the decisions fixture", () => {
     expect(h.allClear).toEqual(ALL_CLEAR);
   });
 
-  it("has every decision sound against the launcher's own code", () => {
-    const wrong: string[] = [];
-    for (const c of cases) {
-      const why = unsound("ay", c.args, { ...ALL_CLEAR, ...c.probes }, c.decision);
-      if (why) wrong.push(`${c.id} ${JSON.stringify(c.args)} ${JSON.stringify(c.probes)}: ${why}`);
-    }
-    expect(wrong.slice(0, 20)).toEqual([]);
-    // The room left for widening: hand-backs by shape where the launcher would simply start.
+  // Report the affected range even on slow, heavily shared hosts. Exercise
+  // the full corpus with the same oracle and independent diagnostics.
+  const batchSize = 1000;
+  for (let start = 0; start < cases.length; start += batchSize) {
+    const batch = cases.slice(start, start + batchSize);
+    it(
+      "checks launcher decisions " + (start + 1) + "–" + (start + batch.length),
+      () => {
+        const wrong: string[] = [];
+        for (const c of batch) {
+          const why = unsound("ay", c.args, { ...ALL_CLEAR, ...c.probes }, c.decision);
+          if (why)
+            wrong.push(`${c.id} ${JSON.stringify(c.args)} ${JSON.stringify(c.probes)}: ${why}`);
+        }
+        expect(wrong.slice(0, 20)).toEqual([]);
+      },
+      120_000,
+    );
+  }
+  it("reports hand-backs by shape where the launcher would simply start", () => {
     const room: Record<string, number> = {};
     for (const c of cases) {
       if (c.decision.outcome !== "handback" || Object.keys(c.probes).length) continue;
@@ -364,11 +376,11 @@ describe("front door: the tables", () => {
     expect(rs).not.toBeNull();
     // Compared as sets: the two files list them in different orders.
     expect([...rs!].sort()).toEqual([...TABLES.clis].sort());
-    expect(TABLES.clis).toHaveLength(20);
+    expect(TABLES.clis).toHaveLength(21);
   });
 
-  it("T6 has the 44 names of docs/front-door.md", () => {
-    expect(TABLES.knownFlagNames).toHaveLength(44);
+  it("T6 has the 45 names of docs/front-door.md", () => {
+    expect(TABLES.knownFlagNames).toHaveLength(45);
   });
 
   const frontDoorRs = path.join(REPO_ROOT, "rs/src/front_door.rs");

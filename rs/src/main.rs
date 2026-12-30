@@ -2,11 +2,13 @@
 use agent_yes::hot_upgrade;
 use agent_yes::{
     agent_permissions, build_info, cli_control, cli_read, config_loader, fifo, identity,
-    live_output, log_files, pid_store, reaper, running_lock, serve, stream, supported_clis, usage,
-    utils, vterm, whoami, workdir_sampler,
+    live_output, log_files, own_env, pid_store, reaper, running_lock, serve, stream,
+    supported_clis, usage, utils, vterm, whoami, workdir_sampler,
 };
 
 mod cli;
+mod codex_cloud;
+mod codex_profile;
 mod codex_restart;
 mod codex_sessions;
 mod command_mod;
@@ -479,7 +481,35 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     use crate::pid_store::PidStore;
     use crate::pty_spawner::spawn_agent;
 
-    let cli_config = get_runtime_cli_config(&args.cli)?;
+    let mut cli_config = get_runtime_cli_config(&args.cli)?;
+    let cloud = args.cli == "codex-cloud";
+    if cloud {
+        command_mod::require_cloud()?;
+    }
+    let profile = codex_profile::select(&args.cli, args.profile.as_deref(), &cli_config).await?;
+    if let Some(ref selected) = profile {
+        cli_config
+            .env
+            .insert("CODEX_HOME".into(), selected.home.clone());
+        args.profile = Some(selected.alias.clone());
+    }
+    let scoped = cloud || args.profile.is_some();
+    if scoped {
+        anyhow::ensure!(
+            !args.continue_session,
+            "Use resume with an explicit thread ID for Cloud or a named Codex profile"
+        );
+        // Never replay a task or select the default cwd's thread after disconnect.
+        args.robust = false;
+    }
+    if cloud {
+        args.auto_yes = false;
+        anyhow::ensure!(!args.skip_permissions, "codex-cloud does not support --yes");
+        anyhow::ensure!(
+            cli_config.binary.as_deref() == Some("codex") && cli_config.default_args == ["--cloud"],
+            "codex-cloud requires the built-in codex --cloud launch"
+        );
+    }
     if let Err(error) = usage_monitor::prepare(cwd, &args.cli) {
         tracing::warn!("Workspace usage monitor setup failed: {error}");
     }
@@ -543,6 +573,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             plan,
             cwd: cwd.to_string(),
             binary: cli_config.binary.clone(),
+            profile: args.profile.clone(),
             extra_env: cli_config.env.clone(),
             permissions: Some(perms),
             no_tty: args.no_tty,
@@ -559,7 +590,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     // pid_store::wrap_spawn_prompt. Skipped for shell CLIs ("typed"): their prompt
     // is a command typed into an interactive shell, and `<ay-msg …>` tags would be
     // executed as a command rather than read as provenance.
-    if cli_config.prompt_arg != "typed" {
+    if !cloud && cli_config.prompt_arg != "typed" {
         if let Some(prompt) = args.prompt.take() {
             args.prompt = Some(crate::pid_store::wrap_spawn_prompt(&prompt));
         }
@@ -601,6 +632,9 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     // No-op for a top-level agent (no inherited AGENT_YES_PID). See init_msg.rs
     // — the format is byte-identical to ts/initMsg.ts.
     let delivered_prompt: Option<String> = args.prompt.as_ref().map(|raw| {
+        if cloud {
+            return raw.clone();
+        }
         let spawner = std::env::var("AGENT_YES_PID")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
@@ -698,6 +732,14 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         place_first_arg_prompt(&args.cli, &args.cli_args, &mut cmd_args, prompt);
     }
 
+    // Subcommands accept their own --cloud option. Never leave it at the
+    // interactive top level when launching a non-interactive task.
+    if cloud {
+        if let Some(pos) = agent_yes::cli_control::codex_subcommand_index(&args.cli_args) {
+            cmd_args.remove(0);
+            cmd_args.insert(pos + 1, "--cloud".into());
+        }
+    }
     // For an in-place `ay restart --foreground`: the launch argv as it was
     // (`fresh` replays it), and the same argv WITHOUT the prompt, which a resume
     // builds on so a resumed session isn't handed its first task a second time.
@@ -731,7 +773,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     }
 
     // Clean up stale PID records on startup
-    let pid_store = PidStore::new();
+    let pid_store = PidStore::new().with_profile(args.profile.clone());
     // Directory-based recovery also finds files whose registry rows were pruned.
     log_files::compact_orphan_logs(cwd);
     pid_store.prune_old_logs();
@@ -781,7 +823,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     let mut iter_initial_input = initial_input.clone();
     let mut keyboard = None;
     let mut resuming: Option<codex_restart::Restart> = None;
-    let codex_scope = if cli::is_codex_family(&args.cli) {
+    let codex_scope = if !cloud && cli::is_codex_family(&args.cli) {
         codex_restart::home(&cli_config, cwd)
             .and_then(|home| Some((home.clone(), home.canonicalize().ok()?)))
     } else {
@@ -843,6 +885,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
                 &args.cli,
                 &effective_codex_args(&cli_config.default_args, &args.raw_cli_args),
             );
+        agent_ctx.codex_session_isolated = scoped;
         agent_ctx.codex_scope = codex_scope.clone();
         agent_ctx.resumed = resuming.take();
         if let Some(p) = launch_prompt {
@@ -1427,8 +1470,9 @@ fn place_first_arg_prompt(
     if !prompt_belongs_after_subcommand(cli, cli_args) {
         // A prompt that Codex would read as a flag or subcommand must not lead the argv: it
         // goes last, behind `--`, so it stays literal prompt text.
-        if cli.starts_with("codex")
-            && (prompt.starts_with('-') || CODEX_SUBCOMMAND_WORDS.contains(&prompt))
+        if cli == "codex-cloud"
+            || cli.starts_with("codex")
+                && (prompt.starts_with('-') || CODEX_SUBCOMMAND_WORDS.contains(&prompt))
         {
             if !has_separator {
                 cmd_args.push("--".to_string());

@@ -8,6 +8,17 @@ import { invokedCliName } from "./invokedCli.ts";
 import { ownEnv, ownValue } from "./ownEnv.ts";
 import { findRustBinary } from "./rustBinary.ts";
 
+const userHome = () => ownValue(process.platform === "win32" ? "USERPROFILE" : "HOME");
+
+export function requireCodexCloud() {
+  const home = userHome();
+  const dir = ownValue("AGENT_YES_HOME") ?? (home && path.join(home, ".agent-yes"));
+  if (!dir || !path.isAbsolute(dir))
+    throw new Error("the module store needs an absolute home directory");
+  if (lstatSync(path.join(dir, "modules", "codex-cloud.disabled"), { throwIfNoEntry: false }))
+    throw new Error("codex-cloud is disabled. Restore it with ay mod add codex-cloud");
+}
+
 export function hasRegistration(
   name: string,
   home = ownValue("HOME"),
@@ -32,6 +43,8 @@ export async function moduleArgs(argv: string[]): Promise<string[] | undefined> 
   const name = argv[2];
   if (!name || invokedCliName(argv)) return;
   if (name === "mod") return argv.slice(3);
+  // Rust resolves the bundled command, local override or persistent opt-out.
+  if (name === "codex-cloud") return ["run", name, ...argv.slice(3)];
   if (!hasRegistration(name)) return;
   const { isSubcommand } = await import("./subcommands.ts");
   if (isSubcommand(name, true)) return;
@@ -73,12 +86,17 @@ function workerEnv({ env, launcher }: { env: ReturnType<typeof ownEnv>; launcher
 
 export async function runModuleCommand(args: string[], replaceCli = false): Promise<number> {
   try {
-    if (process.platform !== "darwin" && process.platform !== "linux") {
+    if (
+      process.platform !== "darwin" &&
+      process.platform !== "linux" &&
+      args[1] !== "codex-cloud" &&
+      args[0] !== "ls"
+    ) {
       throw new Error("native commands require macOS or a dynamically linked Linux runner");
     }
     // ownEnv makes relative settings absolute for other callers. Never let
     // that turn the invoking repository into a module store.
-    const root = ownValue("AGENT_YES_HOME") ?? ownValue("HOME");
+    const root = ownValue("AGENT_YES_HOME") ?? userHome();
     if (!root || !path.isAbsolute(root))
       throw new Error("the module store needs an absolute home directory");
     const binary = findRustBinary(false, { lookOnly: true });

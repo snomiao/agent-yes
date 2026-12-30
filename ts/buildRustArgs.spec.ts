@@ -27,6 +27,17 @@ function argv(...userArgs: string[]): string[] {
 }
 
 describe("buildRustArgs", () => {
+  it("keeps a profile named after a CLI with the profile option", () => {
+    const args = argv("--profile", "codex", "codex-cloud", "--", "check");
+    expect(buildRustArgs(args, undefined, [...SUPPORTED_CLIS, "codex-cloud"])).toEqual([
+      "--profile",
+      "codex",
+      "codex-cloud",
+      "--",
+      "check",
+    ]);
+  });
+
   // ─── Core: CLI name passed via --cli= flag ─────────────────────────
   // The CLI name is passed via --cli= flag at the start, so it doesn't
   // get mixed with trailing positional args (which are prompt text).

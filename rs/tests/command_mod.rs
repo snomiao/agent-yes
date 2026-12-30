@@ -156,7 +156,17 @@ impl Lab<'_> {
 
     fn check(&self, v1: &str, v2: &str, missing: &str) {
         self.check_weblm(v1);
+        assert_eq!(
+            self.call(&["mod", "ls"], 0).stdout,
+            b"codex-cloud  bundled\n"
+        );
+        self.call(&["codex-cloud", "--help"], 0);
+        self.call(&["mod", "rm", "codex-cloud"], 0);
         assert!(self.call(&["mod", "ls"], 0).stdout.is_empty());
+        self.call(&["codex-cloud", "ls"], 1);
+        self.call(&["mod", "run", "codex-cloud", "--help"], 1);
+        self.call(&["mod", "add", "codex-cloud"], 0);
+        self.call(&["codex-cloud", "--help"], 0);
         for name in [
             "ls",
             "setup",
@@ -234,7 +244,10 @@ impl Lab<'_> {
         self.call(&["mod", "rm", "sample"], 0);
         fs::remove_file(config).unwrap();
         self.call(&["mod", "run", "sample"], 1);
-        assert!(self.call(&["mod", "ls"], 0).stdout.is_empty());
+        assert_eq!(
+            self.call(&["mod", "ls"], 0).stdout,
+            b"codex-cloud  bundled\n"
+        );
     }
 }
 
@@ -270,6 +283,44 @@ fn both_native_roles_and_optional_js() {
             missing.to_str().unwrap(),
         );
     }
+}
+
+#[test]
+fn cloud_from_a_platform_runner_keeps_its_own_manager() {
+    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let program = home.join("bin/agent-yes-native");
+    fs::create_dir(home.join("bin")).unwrap();
+    fs::hard_link(BIN, &program)
+        .or_else(|_| fs::copy(BIN, &program).map(|_| ()))
+        .unwrap();
+    fs::write(home.join("package.json"), "{}").unwrap();
+    fs::create_dir(home.join("dist")).unwrap();
+    let entry = home.join("dist/agent-yes.js");
+    // Stand in for the package entry, including the binding it gives a worker.
+    fs::write(
+        &entry,
+        r#"#!/bin/sh
+case "$1" in
+  codex-cloud) export AGENT_YES_JS_CLI="$0"
+    exec "$HOME/bin/agent-yes-native" --cli=ay-mod-v1 -- run "$@" ;;
+  auth) echo "$@" ;;
+  *) exit 41 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = Lab { home, program }
+        .cmd(&["codex-cloud", "profiles", "--help"])
+        .arg0("ay")
+        .env("AGENT_YES_PACKAGE_ROOT", home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"auth profiles codex --help\n");
 }
 
 #[test]

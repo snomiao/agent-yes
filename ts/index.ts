@@ -316,6 +316,8 @@ export function promptBelongsAfterSubcommand(cli: string, cliArgs: readonly stri
  */
 export function withFirstArgPrompt(cli: string, cliArgs: string[], prompt: string): string[] {
   const hasSeparator = cliArgs.includes("--");
+  if (cli === "codex-cloud" && !promptBelongsAfterSubcommand(cli, cliArgs))
+    return hasSeparator ? [...cliArgs, prompt] : [...cliArgs, "--", prompt];
   if (!promptBelongsAfterSubcommand(cli, cliArgs)) {
     // A prompt that Codex would read as a flag or subcommand must not lead the argv: it goes
     // last, behind `--`, so it stays literal prompt text.
@@ -336,6 +338,7 @@ export function withFirstArgPrompt(cli: string, cliArgs: string[], prompt: strin
 
 export default async function agentYes({
   cli,
+  profile,
   cliArgs = [],
   skipPermissions = false,
   prompt,
@@ -355,6 +358,7 @@ export default async function agentYes({
   idleAction,
   swarmHint = true,
 }: {
+  profile?: string;
   cli: keyof typeof CLIS_CONFIG;
   cliArgs?: string[];
   skipPermissions?: boolean; // if true (`-y`/--yes), append the per-CLI yesArgs ("yolo" flag)
@@ -379,6 +383,36 @@ export default async function agentYes({
   const conf =
     CLIS_CONFIG[cli] ||
     DIE(`Unsupported cli tool: ${cli}, current process.argv: ${process.argv.join(" ")}`);
+
+  const cloud = cli === "codex-cloud";
+  if (
+    (cloud || cli === "codex") &&
+    cliArgs.some((a) => a === "--account" || a.startsWith("--account="))
+  )
+    throw new Error("Unknown --account. Use --profile before the Codex CLI name");
+  const selected =
+    profile !== undefined || cloud || cli === "codex"
+      ? await (
+          await import("./codexProfiles.ts")
+        ).selectCodexProfile(cli, profile, conf.binary, env ?? process.env, conf.env)
+      : undefined;
+  if (cloud || selected) {
+    if (resume)
+      throw new Error("Use resume with an explicit thread ID for Cloud or a named Codex profile");
+    robust = false;
+  }
+  if (cloud) {
+    if (skipPermissions) throw new Error("codex-cloud does not support --yes");
+    if (
+      conf.binary !== "codex" ||
+      conf.defaultArgs?.length !== 1 ||
+      conf.defaultArgs[0] !== "--cloud"
+    )
+      throw new Error("codex-cloud requires the built-in codex --cloud launch");
+    autoYes = false;
+    useSkills = false;
+    swarmHint = false;
+  }
 
   // Acquire lock before starting agent (if in git repo or same cwd and lock is not disabled)
   const workingDir = cwd ?? process.cwd();
@@ -479,7 +513,13 @@ export default async function agentYes({
 
   // Apply CLI specific configurations (moved to CLI_CONFIGURES)
   const cliConf = (CLIS_CONFIG as Record<string, AgentCliConfig>)[cli] || {};
-  cliArgs = cliConf.defaultArgs ? [...cliConf.defaultArgs, ...cliArgs] : cliArgs;
+  const cloudSub = cloud ? codexSubcommandIndex(cliArgs) : undefined;
+  if (cloudSub !== undefined) {
+    cliArgs = [...cliArgs];
+    cliArgs.splice(cloudSub + 1, 0, "--cloud");
+  } else {
+    cliArgs = cliConf.defaultArgs ? [...cliConf.defaultArgs, ...cliArgs] : cliArgs;
+  }
 
   // `-y`/--yes appends the per-CLI "yolo" args. Each CLI declares its own:
   // claude → --dangerously-skip-permissions; codex →
@@ -513,7 +553,7 @@ export default async function agentYes({
   // reply route `ay send` puts on every later message, plus the reporting duty.
   // No-ops for a top-level (human-launched) agent and for an interactive session
   // with no prompt. See ts/initMsg.ts (mirrored in rs/src/init_msg.rs).
-  if (prompt && inheritedParentPid) {
+  if (!cloud && prompt && inheritedParentPid) {
     try {
       const { resolveSpawner } = await import("./parentLink.ts");
       const spawner = await resolveSpawner(inheritedParentPid);
@@ -746,6 +786,7 @@ export default async function agentYes({
       ptyEnv[key] = value;
     }
   }
+  if (selected) ptyEnv.CODEX_HOME = selected.home;
   // The agent runs in a PTY (a real terminal), so advertise terminal
   // capabilities. A console/daemon-spawned agent inherits an env with no TERM/
   // COLORTERM: neither the daemon (no controlling terminal) nor the recovered
@@ -765,7 +806,7 @@ export default async function agentYes({
 
   const restartKeys = new RestartKeys();
   const localRestart =
-    isCodexFamily(cli) && process.stdin.isTTY
+    !cloud && isCodexFamily(cli) && process.stdin.isTTY
       ? new CodexRestart(
           path.resolve(
             workingDir,
@@ -819,7 +860,10 @@ export default async function agentYes({
   let hooks: IdleHooks | undefined;
   let maintaining = false;
   const register = async (options: Parameters<typeof pidStore.registerProcess>[0]) => {
-    const registration = await pidStore.registerProcess(options);
+    const registration = await pidStore.registerProcess({
+      ...options,
+      codexProfile: selected?.alias,
+    });
     if (registration.agentId && idleClients.has(cli) && process.platform !== "win32")
       hooks = new IdleHooks(registration.agentId, cli);
   };
@@ -1412,7 +1456,13 @@ export default async function agentYes({
       }
 
       // session ID capture for codex
-      if (isCodexFamily(cli) && !localRestart?.pending && !localRestart?.resuming) {
+      if (
+        !cloud &&
+        !selected &&
+        isCodexFamily(cli) &&
+        !localRestart?.pending &&
+        !localRestart?.resuming
+      ) {
         const sessionId = extractSessionId(line);
         if (sessionId) {
           logger.debug(`heartbeat|session|captured session ID: ${sessionId}`);
@@ -2077,7 +2127,7 @@ export default async function agentYes({
       })(),
     )
 
-    // Read from IPC stream if available (FIFO on Linux, Named Pipes on Windows)
+    // Read from IPC stream if available (FIFO on Linux and macOS, Named Pipes on Windows)
     .by(async (s) => {
       if (!useStdinAppend) return s;
       const fifoPath = pidStore.getFifoPath(shell.pid);
@@ -2277,7 +2327,13 @@ export default async function agentYes({
             }
 
             // session ID capture for codex
-            if (isCodexFamily(cli) && !localRestart?.pending && !localRestart?.resuming) {
+            if (
+              !cloud &&
+              !selected &&
+              isCodexFamily(cli) &&
+              !localRestart?.pending &&
+              !localRestart?.resuming
+            ) {
               const sessionId = extractSessionId(line);
               if (sessionId) {
                 logger.debug(`session|captured session ID: ${sessionId}`);

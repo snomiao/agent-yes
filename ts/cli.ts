@@ -7,7 +7,6 @@ import "./cwdGuard.ts";
 // Second: it tells the user's variables from those of a .env file here, which
 // it can only do before anything changes process.env. See ts/ownEnv.ts.
 import "./ownEnv.ts";
-import { argv } from "process";
 import { spawn } from "child_process";
 import { resolve } from "node:path";
 import { parseCliArgs } from "./parseCliArgs.ts";
@@ -17,7 +16,7 @@ import { checkAndAutoUpdate, displayVersion, versionString } from "./versionChec
 import { agentRuntime, getRustBinary, runnerOrNothing } from "./rustBinary.ts";
 import { buildRustArgs } from "./buildRustArgs.ts";
 import { launchRuntime } from "./launchRuntime.ts";
-import { moduleArgs, runModuleCommand } from "./commandModules.ts";
+import { moduleArgs, requireCodexCloud, runModuleCommand } from "./commandModules.ts";
 
 // What `--version` says runs: this TypeScript CLI, and what would run the
 // agent this very command line starts (the Rust binaries' own `--version`,
@@ -193,7 +192,27 @@ await checkAndAutoUpdate();
 logger.info(versionString());
 
 // Parse CLI arguments (no choices validation — SUPPORTED_CLIS loaded lazily below)
-const config = parseCliArgs(process.argv);
+const config = (() => {
+  try {
+    const parsed = parseCliArgs(process.argv);
+    if (parsed.cli === "codex-cloud") requireCodexCloud();
+    return parsed;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Invalid launcher flags");
+    process.exit(1);
+  }
+})();
+if (
+  config.profile !== undefined &&
+  (typeof config.profile !== "string" || !config.profile.trim())
+) {
+  console.error("Use a single nonempty --profile selector");
+  process.exit(1);
+}
+if (config.profile !== undefined && !["codex", "codex-cloud"].includes(config.cli)) {
+  console.error("--profile requires codex or codex-cloud");
+  process.exit(1);
+}
 const { loadCascadingConfig } = await import("./configLoader.ts");
 const { planClaudeStream } = await import("./stream/launch.ts");
 const streamCliConfig = (await loadCascadingConfig()).clis?.[config.cli];
@@ -336,7 +355,7 @@ if (config.useRust) {
 
     if (config.verbose) {
       console.log(`[rust] Using binary: ${rustBinary}`);
-      console.log(`[rust] Args: ${rustArgs.join(" ")}`);
+      console.log("[rust] Argument count:", rustArgs.length);
     }
 
     // Detach stream sessions cleanly via `detachStream` (which prints the
@@ -616,8 +635,7 @@ if (!config.cli) {
 
 if (config.verbose) {
   process.env.VERBOSE = "true"; // enable verbose logging in yesLog.ts
-  console.log(config);
-  console.log(argv);
+  console.log("Launching", config.cli, "with verbose logging");
 }
 
 const { default: cliYes } = await import("./index.ts");

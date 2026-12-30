@@ -209,7 +209,8 @@ fn from_npmrc(name: &str, value: &str, env: impl Fn(&str) -> Option<String>) -> 
 /// Start `cmd` with the user's own environment: without what a `.env` file or a
 /// project's .npmrc set. What runs on after this process is started `in_home`
 /// as well.
-pub fn own_env(cmd: &mut Command) -> &mut Command {
+pub fn own_env<C: std::borrow::BorrowMut<Command>>(mut command: C) -> C {
+    let cmd = command.borrow_mut();
     for name in foreign_here() {
         cmd.env_remove(name);
     }
@@ -224,7 +225,7 @@ pub fn own_env(cmd: &mut Command) -> &mut Command {
     if let Some(path) = own_var("PATH") {
         cmd.env("PATH", own_path(&path));
     }
-    cmd
+    command
 }
 
 /// Start `cmd` with that environment in the user's home directory, so that it

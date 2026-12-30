@@ -36,7 +36,7 @@ it.skipIf(!supported || process.versions.bun || !built || !existsSync(entry))(
         expect(result.status, result.error?.message ?? result.stderr).toBe(code);
         return result.stdout;
       };
-      expect(run(["mod", "ls"])).toBe("");
+      expect(run(["mod", "ls"]).trim()).toBe("codex-cloud  bundled");
       run(["mod", "run", "weblm", "--help"], 1);
       expect(run(["mod", "add", "weblm"]).trim()).toBe("add weblm");
       expect(run(["weblm", "--help"])).toContain("claude tail SESSION_ID");
@@ -56,7 +56,7 @@ it.skipIf(!supported || process.versions.bun || !built || !existsSync(entry))(
         error: "rech_unavailable",
       });
       run(["mod", "rm", "weblm"]);
-      expect(run(["mod", "ls"])).toBe("");
+      expect(run(["mod", "ls"]).trim()).toBe("codex-cloud  bundled");
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

@@ -618,6 +618,7 @@ fn status_json(r: &PidRecord) -> Value {
     json!({
         "pid": r.pid,
         "agent_id": r.agent_id,
+        "codex_profile": r.codex_profile,
         "cli": r.cli,
         "cwd": r.cwd,
         "workdir": r.cwd,
@@ -2961,6 +2962,7 @@ mod tests {
             agent_id: None,
             title: None,
             permissions: None,
+            codex_profile: None,
             quota_wait: None,
         };
         let meta = with_meta(&rec);
@@ -3011,6 +3013,7 @@ mod tests {
             agent_id: None,
             title: None,
             permissions: None,
+            codex_profile: None,
             quota_wait: None,
         };
         let meta = with_meta(&rec);

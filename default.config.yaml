@@ -490,6 +490,22 @@ clis:
       - --search
     noEOL: true
 
+  # A local Codex terminal connected to a Cloud workspace. Leave approval
+  # dialogs to the operator and never append local search or permission flags.
+  codex-cloud:
+    binary: codex
+    promptArg: first-arg
+    defaultArgs: ["--cloud"]
+    bracketedPaste: true
+    ready: ["⏎ send", "› ", '\? for shortcuts']
+    working: ["esc to interrupt"]
+    needsInput:
+      - pattern: '[›>] ?\d+\.'
+        flags: m
+    enter: []
+    fatal: ["Error: The cursor position could not be read within"]
+    noEOL: true
+
   # codex-ds — the `codex` binary pointed at DeepSeek V4 Pro over OpenRouter
   # instead of the built-in OpenAI models. Everything the provider needs rides
   # in `defaultArgs` as `-c` overrides, so this works against a stock codex

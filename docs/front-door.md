@@ -89,7 +89,7 @@ phase-1 specification this page was taken from; what of it is code lives in
   (`AY:ts/agentYesHome.ts:18-20`, `AY:ts/globalPidIndex.ts:101-107`,
   `AY:ts/workspaceConfig.ts:64-66`).
 - **cwd**: `std::env::current_dir()`.
-- **CLI name**: one of the 20 names of table T3.
+- **CLI name**: one of the 21 names of table T3.
 - **today's path**: bun starts `dist/agent-yes.js` (`AY:package.json:34`), `ts/cli.ts` runs, and
   for an agent start it replaces itself with the runner by `execve` (`AY:ts/cli.ts:322-325`).
 
@@ -350,8 +350,8 @@ The front door uses these two constants and holds no copy. They stay in their li
 (`pub const NAME: &[&str] = &[ … ];`) because two tests read the file as text
 (`AY:ts/subcommandMirror.spec.ts:32-63`, `AY:ts/subcommands.spec.ts:249-276`).
 
-**T3, CLI names (20)**: `supported_clis::SUPPORTED_CLIS`, `AY:rs/src/supported_clis.rs:23-44`:
-`claude glm pi agy codex codex-ds codex-ds-direct copilot cursor grok qwen auggie amp opencode dsh
+**T3, CLI names (21)**: `supported_clis::SUPPORTED_CLIS`, `AY:rs/src/supported_clis.rs:23-44`:
+`claude glm pi agy codex codex-cloud codex-ds codex-ds-direct copilot cursor grok qwen auggie amp opencode dsh
 dsh-tui dsh-legacy bash cmd powershell`. They equal the `clis:` keys of `default.config.yaml`,
 which is what `SUPPORTED_CLIS` is in the JavaScript when no config file adds a name
 (`AY:ts/SUPPORTED_CLIS.ts:1-3`, `AY:ts/index.ts:178-182`); rule S10 hands back when a config file
@@ -390,10 +390,10 @@ to the first line end and `ms("")` throws (`AY:ts/parseCliArgs.ts:385-389`). Eac
 appear once: a second `--timeout` makes yargs build an array and the JavaScript throws on
 `.replace` (`AY:ts/parseCliArgs.ts:385-388`).
 
-**T6, agent-yes-known flag names (44)**:
+**T6, agent-yes-known flag names (45)**:
 `stream robust r attach foreground detach logfile prompt p verbose useskills swarmhint timeout t
 idletimeout exitonidle e idle i idleaction ia queue install continue c appendprompt stdpush ipc
-fifo auto yes y tray rust swarm experimentalswarm swarmtopic swarmlisten swarmbootstrap cli help
+fifo profile auto yes y tray rust swarm experimentalswarm swarmtopic swarmlisten swarmbootstrap cli help
 version v worktree`.
 They are the option names and aliases the JavaScript defines (`AY:ts/parseCliArgs.ts:40-209`),
 each with its hyphens removed and in lower case. A token is *known* when it starts with `--`, is
@@ -426,11 +426,13 @@ restartWithoutContinueArg updateAvailable autoRetry needsInput scrolledUp resume
 
 The manager first checks for [local command modules](command-modules.md).
 Orphans still exit as in 2.4 and the npm kill switch still hands back.
-`rs/src/command_mod.rs` accepts `mod` or an exact registered shortcut before
+`rs/src/command_mod.rs` accepts `mod`, `codex-cloud` or an exact registered shortcut before
 converting the argument tail to strings, preserving raw Unix arguments.
 `ts/commandModules.ts` makes the corresponding decision before the version and
-worktree scans. Both leave bound aliases, existing commands and CLI names
-alone. The pure decision fixtures model an empty catalog, including `mod run`
+worktree scans. The bundled `codex-cloud` shortcut checks the opt-out even with
+an empty catalog. The explicit `--cli=codex-cloud` transport observes the same
+setting. Bound aliases stay with their CLI. The pure decision fixtures model
+the underlying transport after shortcut resolution, including `mod run`
 with a literal `--version`. The process tests in `rs/tests/command_mod.rs`
 cover registered shortcuts, re-exec and changing the catalog during a call.
 
@@ -517,7 +519,7 @@ line, so `ay --version` stays native in a project directory.
 | Id | Step | On failure |
 | --- | --- | --- |
 | P1 | While the argument at `i` is a form of T5: check it and take one or two arguments. It fails when a separate value is missing or starts with `-`, or when the value, separate or after `=`, breaks the rule of `robust` or `auto` | HandBack `grammar-pre` |
-| P2 | A separate value that is a CLI name fails (the JavaScript would take the *value* for the CLI: `AY:ts/buildRustArgs.ts:36-43`) | HandBack `grammar-pre-value-cli` |
+| P2 | A separate value that is a CLI name goes to JavaScript for parsing (the launcher preserves the positional CLI boundary for `--profile` in `AY:ts/buildRustArgs.ts:36-43`) | HandBack `grammar-pre-value-cli` |
 | P3 | A timeout value with a line end fails | HandBack `grammar-timeout-value` |
 | P4 | An option id seen before fails | HandBack `grammar-duplicate` |
 | P5 | The argument at `i` after the PRE forms must exist and be a CLI name (T3). This hands back flags-only starts, `ay -- prompt`, an unknown first word (the JavaScript prints `ay: unknown subcommand or CLI '<word>'.` and exits 1: `AY:ts/cli.ts:71-81`), unknown flags before the CLI name, `-h` beside other arguments | HandBack `grammar-no-cli` |
@@ -576,12 +578,13 @@ pub fn build_rust_args(args: &[String], cli_from_script: Option<&str>, supported
     let raw: Vec<String> = args.iter().filter(|a| *a != "--rust" && !a.starts_with("--rust=")).cloned().collect();
     // :22-23
     if raw.iter().any(|a| a == "--swarm" || a.starts_with("--swarm=")) { return raw; }
-    // :26-27
     if raw.iter().any(|a| a.starts_with("--cli=") || a == "--cli") { return raw; }
-    // :30-31
     let end = raw.iter().position(|a| a == "--").unwrap_or(raw.len());
-    // :36-43  the FIRST token before `--` that is a CLI name, at any position
     if let Some(i) = raw[..end].iter().position(|a| supported.contains(&a.as_str())) {
+        // Keep ay's login selector before the CLI and native configuration after it.
+        if raw[..i].iter().any(|a| a == "--profile" || a.starts_with("--profile=")) {
+            return raw;
+        }
         let mut out = vec![format!("--cli={}", raw[i])];
         out.extend(raw.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, a)| a.clone()));
         return out;
@@ -1236,10 +1239,12 @@ own.
   darwin cell is "always": a native start on macOS writes the line itself, as
   on Linux; a file or `/dev/null` as stdout is still handed back
   (`banner-stdout`).
-- **The entry check**: 307 native decisions and 30 version lines of
-  `decisions.jsonl`, run through the built `dist/agent-yes.js` under bun with a
-  stand-in runner: every native decision's vector is the one the runner got,
-  nothing printed but the banner line; every version line starts as decided.
+- **The entry check** runs sampled native decisions and 30 version lines from
+  the fixture through the built JavaScript entry with a stand-in runner. It
+  checks the first runner invocation and any banner or version output. For
+  the bundled Codex Cloud command it covers all first-word cases, checking
+  the module worker protocol and the exact tail passed to the worker.
+  The module integration check verifies the subsequent Codex launch.
 
 ## In Rust (pull request B)
 

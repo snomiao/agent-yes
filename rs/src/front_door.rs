@@ -38,6 +38,7 @@ pub const PACKAGE_NAME: &str = "agent-yes";
 /// T6: the agent-yes option names and aliases the JavaScript defines
 /// (ts/parseCliArgs.ts), each with its hyphens removed and in lower case.
 pub const KNOWN_FLAG_NAMES: &[&str] = &[
+    "profile",
     "robust",
     "r",
     "attach",
@@ -1098,11 +1099,17 @@ pub fn build_rust_args(
         return raw;
     }
     let end = raw.iter().position(|a| a == "--").unwrap_or(raw.len());
-    // the FIRST token before `--` that is a CLI name, at any position
     if let Some(i) = raw[..end]
         .iter()
         .position(|a| supported.contains(&a.as_str()))
     {
+        // Keep ay's login selector before the CLI and native configuration after it.
+        if raw[..i]
+            .iter()
+            .any(|a| a == "--profile" || a.starts_with("--profile="))
+        {
+            return raw;
+        }
         let mut out = vec![format!("--cli={}", raw[i])];
         out.extend(
             raw.iter()
@@ -2425,6 +2432,10 @@ not json
     fn build_rust_args_examples() {
         let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let b = |v: &[&str]| build_rust_args(&s(v), None, SUPPORTED_CLIS);
+        assert_eq!(
+            b(&["--profile", "codex", "codex-cloud"]),
+            s(&["--profile", "codex", "codex-cloud"])
+        );
         assert_eq!(b(&["claude"]), s(&["--cli=claude"]));
         assert_eq!(
             b(&["claude", "--", "fix", "the", "bug"]),

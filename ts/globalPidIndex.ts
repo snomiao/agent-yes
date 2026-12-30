@@ -36,6 +36,7 @@ export interface QuotaWaitRecord {
 export interface GlobalPidRecord {
   mode?: "pty" | "stream";
   pid: number;
+  codex_profile?: string;
   cli: string;
   prompt: string | null;
   cwd: string;

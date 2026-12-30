@@ -401,6 +401,7 @@ mod tests {
             agent_id: agent_id.map(str::to_string),
             title: Some("demo task".to_string()),
             permissions: None,
+            codex_profile: None,
             quota_wait: None,
         }
     }

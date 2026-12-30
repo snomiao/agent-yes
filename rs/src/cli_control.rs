@@ -81,7 +81,7 @@ pub fn dispatch(argv: &[String]) -> Option<CliOutcome> {
 /// `ts/subcommands.ts`). CLIs absent here fall back to double Ctrl+C.
 pub fn graceful_exit_command(cli: &str) -> Option<&'static str> {
     match cli {
-        "claude" | "codex" => Some("/exit"),
+        "claude" | "codex" | "codex-cloud" => Some("/exit"),
         "bash" | "cmd" | "powershell" => Some("exit"),
         _ => None,
     }
@@ -2230,6 +2230,7 @@ const STREAM_BOOLEAN_FLAGS: &[&str] = &[
 /// Codex's boolean flags: a bare word after one is the prompt (or a subcommand
 /// argument), never its value. Mirrors `CODEX_BOOLEAN_FLAGS` in `ts/subcommands.ts`.
 pub const CODEX_BOOLEAN_FLAGS: &[&str] = &[
+    "--cloud",
     "--json",
     "--experimental-json",
     "--full-auto",
@@ -3058,6 +3059,10 @@ fn run_restart(args: &[String]) -> CliOutcome {
         }
     };
     let record = enriched.record;
+    if record.cli == "codex-cloud" || record.codex_profile.is_some() {
+        eprintln!("Use the same Codex account and resume with the explicit thread ID. No session was stopped.");
+        return CliOutcome::Exit(1);
+    }
     // The JavaScript has to say how an agent of `ay box` is started again.
     let runner = record.wrapper_pid.unwrap_or(record.pid);
     if crate::git_look::is_boxed(runner, Path::new(&record.cwd)) {
@@ -5245,6 +5250,7 @@ mod tests {
             agent_id: Some("id-1".to_string()),
             title: None,
             permissions: None,
+            codex_profile: None,
             quota_wait: None,
         };
         let live_env = HashMap::from([

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { closeSync, constants, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, mkdtempSync, openSync, rmSync, statSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -137,27 +137,31 @@ describe.skipIf(process.platform === "win32")("polling a non-blocking FIFO", () 
   });
 });
 
-describe.skipIf(process.platform !== "linux")("the Linux FIFO behind `ay send`", () => {
-  it("delivers what an external writer sends, and survives that writer closing", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "ay-fifo-"));
-    dirs.push(dir);
-    const p = path.join(dir, "agent.stdin");
-    const fifo = await createFifoStream("test", p);
-    expect(fifo).not.toBeNull();
-    try {
-      const got = collect(fifo!.stream);
-      await sleep(80);
-      const w1 = openSync(p, constants.O_WRONLY | constants.O_NONBLOCK);
-      writeSync(w1, "first\n");
-      closeSync(w1); // the dummy write end keeps the reader from seeing EOF
-      await sleep(80);
-      const w2 = openSync(p, constants.O_WRONLY | constants.O_NONBLOCK);
-      writeSync(w2, "second\n");
-      closeSync(w2);
-      await sleep(120);
-      expect(got.text).toBe("first\nsecond\n");
-    } finally {
-      await fifo![Symbol.asyncDispose]();
-    }
-  });
-});
+describe.skipIf(!["linux", "darwin"].includes(process.platform))(
+  "the Unix FIFO behind `ay send`",
+  () => {
+    it("delivers what an external writer sends, and survives that writer closing", async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "ay-fifo-"));
+      dirs.push(dir);
+      const p = path.join(dir, "agent.stdin");
+      const fifo = await createFifoStream("test", p);
+      expect(fifo).not.toBeNull();
+      try {
+        expect(statSync(p).mode & 0o777).toBe(0o600);
+        const got = collect(fifo!.stream);
+        await sleep(80);
+        const w1 = openSync(p, constants.O_WRONLY | constants.O_NONBLOCK);
+        writeSync(w1, "first\n");
+        closeSync(w1); // the dummy write end keeps the reader from seeing EOF
+        await sleep(80);
+        const w2 = openSync(p, constants.O_WRONLY | constants.O_NONBLOCK);
+        writeSync(w2, "second\n");
+        closeSync(w2);
+        await sleep(120);
+        expect(got.text).toBe("first\nsecond\n");
+      } finally {
+        await fifo![Symbol.asyncDispose]();
+      }
+    });
+  },
+);

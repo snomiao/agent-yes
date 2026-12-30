@@ -640,8 +640,20 @@ export async function entryCheck(log: (s: string) => void): Promise<string[]> {
     const chosen = new Map<string, FixtureLine>();
     for (const c of sample(natives, 300)) chosen.set(c.id, c);
     for (const c of natives.filter((c) => c.id.startsWith("E-"))) chosen.set(c.id, c);
+    // The fixture describes the PTY transport after module resolution.
+    // This stand-in records the very first runner invocation. A first-word
+    // module owns the entire tail, including literal version and CLI flags.
+    // Exercise every such case, even ones outside the transport sample.
+    for (const c of lines) {
+      if (c.args[0] === "codex-cloud")
+        chosen.set(c.id, {
+          ...c,
+          outcome: "native",
+          runnerArgs: ["--cli=ay-mod-v1", "--", "run", ...c.args],
+        });
+    }
     const answers = sample(
-      lines.filter((c) => c.outcome === "answer"),
+      lines.filter((c) => c.outcome === "answer" && !chosen.has(c.id)),
       30,
     );
     log(`entry check: ${chosen.size} native cases, ${answers.length} version lines`);
