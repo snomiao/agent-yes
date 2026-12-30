@@ -97,6 +97,12 @@ jobs:
       - run: bun run build
       - run: bun run test
 
+      # For get_tag below: a run that waited for another one (the group above) can
+      # start on the release commit of that one.
+      - name: The commit before the release
+        id: before
+        run: echo "sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
+
       # semantic-release: bump version, update package.json + Cargo.toml,
       # create GitHub release + tag. npm publish is disabled (npmPublish: false).
       # After this, we explicitly dispatch rust-build.yml below.
@@ -123,14 +129,20 @@ jobs:
       # ran for it, and npm publish pushed package.json's version as latest:
       # harmless while that version was already on npm, but it published
       # 1.302.0 over 1.302.1 after 1.302.0's own release had timed out.
+      # Nor is a release that HEAD had before, unless this is a further attempt to
+      # finish it: a second build of its tag put its archives in the place of the
+      # first one's while that was being published (1.338.1).
       # `sha` is the release commit that semantic-release made and tagged: the
       # commit the native run below is made from, which publish-packed.sh
       # compares with the run's.
       - name: Get new release tag
         id: get_tag
+        env:
+          BEFORE: ${{ steps.before.outputs.sha }}
         run: |
           WANT="v$(node -p "require('./package.json').version")"
           if git tag --points-at HEAD | grep -qxF "$WANT"; then TAG="$WANT"; else TAG=""; fi
+          if [ "$(git rev-parse HEAD)" = "$BEFORE" ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then TAG=""; fi
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           echo "sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
           echo "New release tag: ${TAG:-none (no release this run)}"
