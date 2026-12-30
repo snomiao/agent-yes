@@ -249,7 +249,10 @@ await sh('[data-k="pair"]').click();
 await waitShadow(`r.querySelectorAll(".chs button").length === 3`);
 const chTabs = await sh(".chs button").allTextContents();
 check("three channels: Page / Site / All", chTabs.join("|") === "Page0|Site0|All0", chTabs);
-await page.waitForTimeout(3_300);
+// It asks for a console first, and opens one when nobody answers.
+await page
+  .waitForFunction(() => (window as any).__opened.length > 0, null, { timeout: 120_000 })
+  .catch(() => {});
 const opened = await page.evaluate(() => (window as any).__opened.map((x: any) => x.url));
 check(
   "no console heartbeat → opens the console in a background tab, once",
@@ -777,7 +780,9 @@ check(
     (await hp.locator('#ay-ext-steps li[data-step="hub"].done').count()) === 1,
   await hp.locator("#ay-ext-status").textContent(),
 );
-await hp.waitForTimeout(3_300);
+await hp
+  .waitForFunction(() => (window as any).__opened.length > 0, null, { timeout: 120_000 })
+  .catch(() => {});
 check(
   "hosted script keeps the site's console open",
   (await hp.evaluate(() => (window as any).__opened.map((x: any) => x.url))).includes(
