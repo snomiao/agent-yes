@@ -215,3 +215,25 @@ it("requires a name for API keys and rejects conflicting login sources", async (
   await expect(call("save", "--home", dir)).rejects.toThrow();
   expect(await call("save", "local")).toContain("local");
 });
+
+it("forwards device auth only for isolated Codex login", async () => {
+  vi.stubEnv("CODEX_HOME", dir);
+  for (const args of [
+    ["save"],
+    ["add", "work"],
+    ["login", "--api-key"],
+    ["login", "--current"],
+    ["login", "--home", dir],
+  ]) {
+    await expect(call(...args, "--device-auth")).rejects.toThrow();
+  }
+  expect(spawn).not.toHaveBeenCalled();
+  for (const args of [["--device-auth"], ["work", "--device-auth"]]) {
+    spawn.mockClear();
+    await call("login", ...args);
+    expect(spawn.mock.calls[0]![1]).toEqual(["login", "--device-auth"]);
+    expect(spawn.mock.calls[0]![2].env.CODEX_HOME).not.toBe(dir);
+    expect(await call("list")).not.toContain("@");
+    await call("remove", "dev@");
+  }
+});

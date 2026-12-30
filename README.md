@@ -448,7 +448,7 @@ ay auth profiles codex switch --reset
 ay auth profiles codex remove research
 ```
 
-Use `ay auth profiles codex login [ALIAS]` to sign in to a new home. The verified email is the default name. Adding a named profile without a login source creates a dedicated directory under `~/.codex-profiles/`. List and show hide email addresses unless you request `--show-email`. Usage reports available quota windows from Codex. Switch changes the default for future `ay codex` and `ay codex-cloud` launches. Reset restores the inherited login. Removing a registration preserves its login files and clears the default if necessary. The local registry lives at `~/.config/agent-yes/codex-profiles.json`. Keep it private.
+Use `ay auth profiles codex login [ALIAS]` to sign in to a new home. For device code login, run `ay auth profiles codex login --device-auth` or `ay auth profiles codex login work --device-auth`. The verified email is the default name. Adding a named profile without a login source creates a dedicated directory under `~/.codex-profiles/`. List and show hide email addresses unless you request `--show-email`. Usage reports available quota windows from Codex. Switch changes the default for future `ay codex` and `ay codex-cloud` launches. Reset restores the inherited login. Removing a registration preserves its login files and clears the default if necessary. The local registry lives at `~/.config/agent-yes/codex-profiles.json`. Keep it private.
 
 ```bash
 ay --profile=work codex --profile=review

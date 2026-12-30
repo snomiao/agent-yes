@@ -30,7 +30,7 @@ const registryFile = () => path.join(homedir(), ".config", "agent-yes", "codex-p
 const validEmail = (s: string) => /^[^\s@]+@[^\s@]+$/.test(s);
 const validAlias = (s: string) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(s);
 const help = [
-  "ay auth profiles codex login [ALIAS]  Sign in to a new home. Defaults to the login email.",
+  "ay auth profiles codex login [ALIAS] [--device-auth]  Sign in to a new home. Defaults to the login email.",
   "ay auth profiles codex save [ALIAS]  Save the current login. Defaults to its email.",
   "ay auth profiles codex add [--current]  Same as save. API keys require an alias.",
   "ay auth profiles codex add ALIAS [--current | --home ABSOLUTE_DIR | --api-key | --from QUERY] [--email LABEL]",
@@ -203,6 +203,7 @@ async function add(
     current?: boolean;
     home?: string;
     "api-key"?: boolean;
+    "device-auth"?: boolean;
     from?: string;
     email?: string;
   },
@@ -228,7 +229,10 @@ async function add(
   if (!base) {
     await mkdir(target, { recursive: true, mode: 0o700 });
     const code = await new Promise<number | null>((resolve, reject) => {
-      spawn(programInPath("codex"), key ? ["login", "--with-api-key"] : ["login"], {
+      const args = ["login"];
+      if (key) args.push("--with-api-key");
+      if (options["device-auth"]) args.push("--device-auth");
+      spawn(programInPath("codex"), args, {
         cwd: target,
         env: { ...ownEnv(), ...withoutOverrides, CODEX_HOME: target },
         stdio: key ? ["inherit", "ignore", "ignore"] : "inherit",
@@ -258,6 +262,7 @@ export async function cmdCodexProfiles(
     options: {
       home: { type: "string" },
       "api-key": { type: "boolean" },
+      "device-auth": { type: "boolean" },
       email: { type: "string" },
       from: { type: "string" },
       current: { type: "boolean" },
@@ -302,6 +307,7 @@ export async function cmdCodexProfiles(
         v["api-key"] ||
         v.email !== undefined ||
         v.from !== undefined)) ||
+    (v["device-auth"] && verb !== "login") ||
     (op !== "switch" && v.reset)
   )
     throw new Error(help);
