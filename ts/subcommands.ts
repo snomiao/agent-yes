@@ -9521,7 +9521,7 @@ async function cmdWakeEntry(rest: string[]): Promise<number> {
       }),
     start: async (dir, args) => {
       const { waitForRegistration } = await import("./forkNested.ts");
-      return startDetached([...selfCommand(), ...args], dir, selfEnv(), (pid) =>
+      return startDetached([...selfCommand(), ...args], dir, (pid) =>
         waitForRegistration(pid, 60_000, () => !isPidAlive(pid)),
       );
     },

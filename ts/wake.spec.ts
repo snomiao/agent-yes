@@ -174,7 +174,7 @@ describe("cmdWake", () => {
 
 describe("startDetached", () => {
   const run = (code: string, up = false) =>
-    startDetached([process.execPath, "-e", code], dir, process.env, async () => up);
+    startDetached([process.execPath, "-e", code], dir, async () => up);
   const slow = `console.error("Agent pid 1111 spawned but never became addressable"); process.exit(1)`;
 
   it("passes the exit code on, and outwaits an agent that registers late", async () => {

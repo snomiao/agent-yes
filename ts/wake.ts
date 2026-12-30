@@ -9,6 +9,7 @@ import path from "node:path";
 import { lock } from "proper-lockfile";
 import { agentYesHome } from "./agentYesHome.ts";
 import type { GlobalPidRecord } from "./globalPidIndex.ts";
+import { selfEnv } from "./ownEnv.ts";
 
 export const WAKE_USAGE = `Usage: ay wake <dir> <cli> [cli args…] [--] <prompt|->
 
@@ -150,12 +151,11 @@ export const SLOW_START = /Agent pid (\d+) spawned but never became addressable/
 export async function startDetached(
   command: string[],
   dir: string,
-  env: NodeJS.ProcessEnv,
   registered: (pid: number) => Promise<boolean>,
 ): Promise<number> {
   const child = spawn(command[0]!, command.slice(1), {
     cwd: dir,
-    env,
+    env: selfEnv(),
     stdio: ["ignore", "inherit", "pipe"],
   });
   let err = "";
