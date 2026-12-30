@@ -58,6 +58,8 @@ The command `ay` is the native binary of agent-yes, installed with the package's
 
 On macOS and dynamically linked Linux builds, `ay mod add NAME FILE` registers a trusted local library as `ay NAME`. Native code runs with your permissions. See [local command modules](docs/command-modules.md) for the ABI, supported builds, updates and rollback.
 
+The experimental [WebLM reader](docs/command-modules.md#experimental-weblm-reader) is opt-in. Run `ay mod add weblm` to install it, then use `ay weblm claude ls --json` or `ay weblm claude tail SESSION_ID --json` with an explicit local browser profile. Remove it with `ay mod rm weblm`.
+
 - `AGENT_YES_NO_NATIVE` set to any value, also an empty one, hands every `ay` to the JavaScript, the version line included.
 - `RUSTIFY_HANDBACK_TRACE=1` makes `ay` say on stderr why a command line was handed back (`agent-yes: hand-back: <reason>`).
 

@@ -1614,7 +1614,8 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
   const setupLine = managerCommands
     ? `  ay --worktree=<name> <cli> -- <prompt>  launch in an isolated git worktree\n` +
       `  ay worktree rm <name>               remove a clean, merged, idle worktree\n` +
-      `  ay mod help                         register, update or run trusted local native commands\n` +
+      `  ay mod help                         register, update or run trusted local commands\n` +
+      `  ay mod add weblm                    opt in to the experimental Claude Cloud reader\n` +
       `  ay setup                            guided setup: pick a workspace, share to agent-yes.com\n` +
       `  ay box <cli> [args…]                run claude/codex with full permission in an isolated container\n` +
       `  ay box setup|config|doctor|gc       configure and verify the box (ay box help)\n`
