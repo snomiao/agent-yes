@@ -16,6 +16,7 @@ export const CODEX_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "--last",
   "--all",
   "--no-alt-screen",
+  "--no-daemon",
   // `codex exec review`: review the working tree's uncommitted changes.
   "--uncommitted",
 ]);
@@ -38,4 +39,50 @@ export function codexSubcommandIndex(args: readonly string[]): number | undefine
     if (next !== undefined && !next.startsWith("-")) i++;
   }
   return undefined;
+}
+
+// Mirrors codex_local_tui in rs/src/main.rs. A single bare subcommand
+// can also arrive as the parsed prompt.
+const excluded = new Set([
+  "exec",
+  "e",
+  "app-server",
+  "exec-server",
+  "remote-control",
+  "login",
+  "logout",
+  "help",
+  "review",
+  "mcp",
+  "plugin",
+  "app",
+  "completion",
+  "update",
+  "doctor",
+  "sandbox",
+  "debug",
+  "queue",
+  "archive",
+  "delete",
+  "unarchive",
+  "migrate-rollouts",
+  "migrate-nfs-db",
+  "features",
+  "apply",
+  "agents",
+  "--remote",
+  "--remote-auth-token-env",
+  "--cloud",
+  "--no-daemon",
+  "--help",
+  "-h",
+  "--version",
+  "-V",
+]);
+export function localCodexTui(args: readonly string[], prompt?: string): boolean {
+  for (const arg of args) {
+    if (arg === "--") break;
+    if (excluded.has(arg.split("=", 1)[0]!)) return false;
+  }
+  return !prompt || !excluded.has(prompt);
 }

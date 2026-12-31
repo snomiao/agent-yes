@@ -431,6 +431,8 @@ ay codex-cloud attach RELAY_ID
 
 Use `ay mod rm codex-cloud` to disable future launches for this user, including after upgrades. Running relays stay open. Use `ay mod add codex-cloud` to restore the bundled command offline. [Local builds and overrides](docs/command-modules.md#bundled-codex-cloud) are optional.
 
+On macOS and Linux, when the selected Codex home has an app-server control socket, ay starts local interactive Codex with `--no-daemon`. This keeps tools under the wrapper so `ay whoami` and `ay send` can identify the sender from its process ancestry. Each terminal may use more memory. Use `AY_CODEX_SHARED_DAEMON=1 ay codex` to keep the shared server or if your Codex version lacks this flag. Tools launched by a shared server can appear as `UNVERIFIED-SENDER`. Running terminals keep their current behavior.
+
 Use `ay -c codex` to resume. After the CLI name, Codex owns `-c` and expects a configuration value, as in `ay codex -c model=example`.
 
 Run `ay auth profiles codex save`, `ay auth profiles codex add` or `ay auth profiles codex add --current` to register the current Codex home under its verified email. Use `list --show-email` to see the name. The console and default listings use a generated alias. You can also use `save work` to choose a short alias. API keys require an explicit alias. Saving keeps a reference to the signed-in home, so use a separate home for each independent login.

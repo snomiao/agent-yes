@@ -491,6 +491,68 @@ async fn run_adopted_agent(args: CliArgs) -> Result<i32> {
     }
 }
 
+#[cfg(unix)]
+fn codex_socket(home: &std::path::Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    home.join("app-server-control/app-server-control.sock")
+        .metadata()
+        .is_ok_and(|m| m.file_type().is_socket())
+}
+
+#[cfg(not(unix))]
+fn codex_socket(_: &std::path::Path) -> bool {
+    false
+}
+
+// Keep in sync with localCodexTui in ts/codexFlags.ts. A single bare
+// subcommand can also arrive as the parsed prompt.
+fn codex_local_tui(args: &[String], prompt: Option<&str>) -> bool {
+    let excluded = |arg: &str| {
+        matches!(
+            arg,
+            "exec"
+                | "e"
+                | "app-server"
+                | "exec-server"
+                | "remote-control"
+                | "login"
+                | "logout"
+                | "help"
+                | "review"
+                | "mcp"
+                | "plugin"
+                | "app"
+                | "completion"
+                | "update"
+                | "doctor"
+                | "sandbox"
+                | "debug"
+                | "queue"
+                | "archive"
+                | "delete"
+                | "unarchive"
+                | "migrate-rollouts"
+                | "migrate-nfs-db"
+                | "features"
+                | "apply"
+                | "agents"
+                | "--remote"
+                | "--remote-auth-token-env"
+                | "--cloud"
+                | "--no-daemon"
+                | "--help"
+                | "-h"
+                | "--version"
+                | "-V"
+        )
+    };
+    !args
+        .iter()
+        .take_while(|s| *s != "--")
+        .any(|s| excluded(s.split('=').next().unwrap_or_default()))
+        && !prompt.is_some_and(excluded)
+}
+
 async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     use crate::config::get_runtime_cli_config;
     use crate::context::AgentContext;
@@ -640,6 +702,20 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     cmd_args.extend(cli_config.default_args.iter().cloned());
     cmd_args.extend(args.cli_args.iter().cloned());
 
+    // A shared Codex daemon starts tools outside the wrapper's process tree.
+    // Keep the wrapper as an ancestor so sender verification works even when
+    // the shell strips AGENT_YES_PID. Apply before capturing restart arguments.
+    if args.cli == "codex"
+        && cli_config.binary.as_deref().unwrap_or("codex") == "codex"
+        && std::env::var("AY_CODEX_SHARED_DAEMON").as_deref() != Ok("1")
+        && codex_local_tui(&cmd_args, args.prompt.as_deref())
+        && codex_restart::home(&cli_config, cwd).is_some_and(|home| codex_socket(&home))
+    {
+        cmd_args.insert(0, "--no-daemon".into());
+    }
+
+    let mut resume_base = cmd_args.clone();
+
     // Wrap a SUB-agent's initial prompt in `<ay-init-msg …>` — the same
     // attribution + reply route `ay send` puts on every later message, plus an
     // explicit duty to report back when finished or stuck. Only the DELIVERED
@@ -760,9 +836,6 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     // (`fresh` replays it), and the same argv WITHOUT the prompt, which a resume
     // builds on so a resumed session isn't handed its first task a second time.
     let initial_cmd_args = cmd_args.clone();
-    let mut resume_base: Vec<String> = Vec::new();
-    resume_base.extend(cli_config.default_args.iter().cloned());
-    resume_base.extend(args.cli_args.iter().cloned());
     if args.skip_permissions {
         resume_base.extend(cli_config.yes_args.iter().cloned());
     }
@@ -1824,5 +1897,46 @@ mod noninteractive_codex_tests {
             "codex",
             &effective_codex_args(&v(&[]), &v(&["task"]))
         ));
+    }
+}
+
+#[cfg(test)]
+mod codex_sender_tests {
+    use super::*;
+
+    #[test]
+    fn only_local_interactive_codex_uses_the_wrapper_process_tree() {
+        for arg in [
+            "exec",
+            "app-server",
+            "--remote",
+            "--remote=unix://",
+            "--cloud",
+            "--no-daemon",
+            "--help",
+        ] {
+            assert!(!codex_local_tui(&["--search".into(), arg.into()], None));
+        }
+        assert!(!codex_local_tui(&[], Some("login")));
+        assert!(codex_local_tui(&["resume".into(), "--last".into()], None));
+        assert!(codex_local_tui(
+            &["--".into(), "exec".into()],
+            Some("review a change")
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_control_socket_enables_automatic_isolation() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let control = dir.path().join("app-server-control");
+        std::fs::create_dir(&control).unwrap();
+        let endpoint = control.join("app-server-control.sock");
+        assert!(!codex_socket(dir.path()));
+        std::fs::write(&endpoint, "").unwrap();
+        assert!(!codex_socket(dir.path()));
+        std::fs::remove_file(&endpoint).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(endpoint).unwrap();
+        assert!(codex_socket(dir.path()));
     }
 }
