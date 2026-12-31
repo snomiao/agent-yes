@@ -121,3 +121,205 @@ fn what_failed_is_written_only_when_that_changes_it() {
         assert_eq!(at > long_ago + Duration::from_secs(1), is_written);
     }
 }
+
+/// Saves a remote with cached records at `fetched_at`.
+fn knows_records(agent: &Agent, fetched_at: u64, records: serde_json::Value) {
+    let state = agent.path("home/.agent-yes");
+    std::fs::create_dir_all(state.join("remotes")).unwrap();
+    let saved = "remotes:\n  a/b:\n    url: http://127.0.0.1:1\n    token: made-up\n";
+    std::fs::write(state.join("remotes.yaml"), saved).unwrap();
+    let answer = serde_json::json!({
+        "version": 1,
+        "fetchedAt": fetched_at,
+        "records": records,
+    });
+    std::fs::write(state.join("remotes/a%2Fb.cache.json"), answer.to_string()).unwrap();
+}
+
+/// `ay ls --cwd <dir>` stays local and applies `--cwd` even when remotes are
+/// configured, without showing remote headers or spawning `ls-refresh`.
+#[test]
+fn cwd_scope_stays_local_and_filters_when_remotes_are_configured() {
+    let agent = Agent::showing("Done.\r\n");
+    let alpha_pid = agent.pid();
+    let mut beta_child = Command::new("sleep").arg("600").spawn().unwrap();
+    let beta_pid = beta_child.id();
+
+    let registry = agent.path("home/.agent-yes/pids.jsonl");
+    let mut existing = std::fs::read_to_string(&registry).unwrap();
+    let beta_record = serde_json::json!({
+        "pid": beta_pid,
+        "cli": "codex",
+        "cwd": "/repo/beta",
+        "status": "active",
+        "started_at": 1_700_000_000_001_u64,
+        "agent_id": "fedcba987654",
+    });
+    existing.push_str(&format!("{beta_record}\n"));
+    std::fs::write(&registry, existing).unwrap();
+
+    // A stale remote with records both inside and outside `/repo/alpha`.
+    let script = "#!/bin/sh\necho \"$*\" >> ../asked\n";
+    std::fs::write(
+        agent.path("agent-yes/dist/agent-yes.js"),
+        script.replace("../", &format!("{}/", agent.path("").display())),
+    )
+    .unwrap();
+    knows_records(
+        &agent,
+        now() - 90 * 60_000,
+        serde_json::json!([
+            {
+                "pid": 2222,
+                "cli": "claude",
+                "cwd": "/repo/alpha",
+                "status": "idle",
+                "started_at": 1_700_000_000_000_u64
+            },
+            {
+                "pid": 3333,
+                "cli": "codex",
+                "cwd": "/repo/gamma",
+                "status": "idle",
+                "started_at": 1_700_000_000_000_u64
+            }
+        ]),
+    );
+
+    let scoped = agent
+        .run(Stdio::piped(), &["ls", "--cwd", "/repo/alpha"])
+        .end();
+    assert_eq!(scoped.code, Some(0));
+    assert!(
+        scoped.lines[0].starts_with("PID"),
+        "expected local table header, got {:?}",
+        scoped.lines
+    );
+    let body = scoped.lines.join("\n");
+    assert!(body.contains(&alpha_pid.to_string()), "{body}");
+    assert!(!body.contains(&beta_pid.to_string()), "{body}");
+    assert!(!body.contains("2222"), "{body}");
+    assert!(!body.contains("3333"), "{body}");
+    assert!(!body.contains("a/b"), "{body}");
+    assert!(
+        !scoped.stderr.contains("--waitFor=all"),
+        "{}",
+        scoped.stderr
+    );
+    assert!(
+        !agent.path("asked").exists(),
+        "plain `ay ls --cwd` must not kick background ls-refresh"
+    );
+
+    let missing = agent
+        .run(Stdio::piped(), &["ls", "--cwd", "/repo/missing"])
+        .end();
+    assert_eq!(missing.code, Some(0));
+    assert!(missing.lines.is_empty(), "{:?}", missing.lines);
+    assert!(
+        missing.stderr.contains("no running agents"),
+        "{}",
+        missing.stderr
+    );
+
+    let _ = beta_child.kill();
+    let _ = beta_child.wait();
+}
+
+/// `ay ls --all-remotes --cwd <dir>` (and with `--json`) filters BOTH local
+/// and cached remote rows by `--cwd` (matching `cwd` or `workdir`).
+#[test]
+fn all_remotes_with_cwd_filters_both_local_and_remote_rows() {
+    let agent = Agent::showing("Done.\r\n");
+    let alpha_pid = agent.pid();
+    let mut beta_child = Command::new("sleep").arg("600").spawn().unwrap();
+    let beta_pid = beta_child.id();
+
+    let registry = agent.path("home/.agent-yes/pids.jsonl");
+    let mut existing = std::fs::read_to_string(&registry).unwrap();
+    let beta_record = serde_json::json!({
+        "pid": beta_pid,
+        "cli": "codex",
+        "cwd": "/repo/beta",
+        "status": "active",
+        "started_at": 1_700_000_000_001_u64,
+        "agent_id": "fedcba987654",
+    });
+    existing.push_str(&format!("{beta_record}\n"));
+    std::fs::write(&registry, existing).unwrap();
+
+    knows_records(
+        &agent,
+        now(),
+        serde_json::json!([
+            {
+                "pid": 2222,
+                "cli": "claude",
+                "cwd": "/repo/alpha/sub",
+                "status": "idle",
+                "started_at": 1_700_000_000_000_u64
+            },
+            {
+                "pid": 3333,
+                "cli": "codex",
+                "cwd": "/repo/gamma",
+                "status": "idle",
+                "started_at": 1_700_000_000_000_u64
+            },
+            {
+                "pid": 4444,
+                "cli": "opencode",
+                "cwd": "/repo/delta",
+                "workdir": "/repo/alpha/worktree",
+                "workdir_source": "observed",
+                "status": "idle",
+                "started_at": 1_700_000_000_000_u64
+            }
+        ]),
+    );
+
+    let table = agent
+        .run(
+            Stdio::piped(),
+            &["ls", "--all-remotes", "--cwd", "/repo/alpha"],
+        )
+        .end();
+    assert_eq!(table.code, Some(0));
+    assert!(
+        table.lines[0].starts_with("a/b  cached "),
+        "{:?}",
+        table.lines
+    );
+    let body = table.lines.join("\n");
+    assert!(body.contains(&format!("local  {alpha_pid}")), "{body}");
+    assert!(!body.contains(&beta_pid.to_string()), "{body}");
+    assert!(body.contains("a/b    2222"), "{body}");
+    assert!(body.contains("a/b    4444"), "{body}");
+    assert!(!body.contains("3333"), "{body}");
+
+    let json = agent
+        .run(
+            Stdio::piped(),
+            &["ls", "--json", "--all-remotes", "--cwd", "/repo/alpha"],
+        )
+        .end();
+    assert_eq!(json.code, Some(0));
+    let parsed: serde_json::Value = serde_json::from_str(&json.lines.join("\n")).unwrap();
+    let local_pids: Vec<u64> = parsed["local"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["pid"].as_u64().unwrap())
+        .collect();
+    assert_eq!(local_pids, vec![u64::from(alpha_pid)]);
+    let remote_pids: Vec<u64> = parsed["remotes"]["a/b"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["pid"].as_u64().unwrap())
+        .collect();
+    assert_eq!(remote_pids, vec![2222, 4444]);
+
+    let _ = beta_child.kill();
+    let _ = beta_child.wait();
+}

@@ -618,6 +618,8 @@ for (const [name, where, ...args] of [
   ["a remote, idle for an hour", knowing({ far }), "--idle-over", "1h"],
   ["a remote, idle for longer than anyone", knowing({ far }), "--idle-over", "30d"],
   ["a remote, and this directory only", knowing({ far }, perDirectory), "."],
+  ["a remote, under a directory", knowing({ far }), "--cwd", "/srv/demo/a"],
+  ["all remotes, under a directory", knowing({ far }), "--all-remotes", "--cwd", "/srv/far/app"],
   ["a remote, the latest only", knowing({ far }), "--latest", "--idle-over", "1h"],
   ["a remote and no agent", knowing({ far: { at: "{{ms:-9000}}" } }, {})],
   ["all remotes, of which there is none", fleet, "--all-remotes"],
@@ -626,6 +628,7 @@ for (const [name, where, ...args] of [
 add("ls: a remote, as wide as the terminal", ["ls"], { ...knowing({ far }), tty: "stdout" });
 for (const [name, where, ...args] of [
   ["all remotes", knowing({ far, near: { asked: true } })],
+  ["all remotes, under a directory", knowing({ far }), "--cwd", "/srv/far/other"],
   ["all remotes, idle for an hour", knowing({ far }), "--idle-over", "1h"],
   ["all remotes, of which there is none", fleet],
 ])
