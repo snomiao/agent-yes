@@ -428,6 +428,10 @@ pub struct ShareConfig {
     /// (`api::load_or_create_token`), so the room host and the HTTP server
     /// never hold different tokens.
     pub api_token: String,
+    /// Token file backing `api_token`, when file-backed (None for inline
+    /// `--token` / `AY_SERVE_TOKEN`). Watched during room claim waits so a
+    /// rotated file exits promptly.
+    pub token_file: Option<PathBuf>,
 }
 
 /// Path of the advisory lock recording which pid is hosting a given room.
@@ -652,17 +656,35 @@ async fn claim_room_blocking_at(
 
 /// Daemon startup claim on the real lock path, with the production interval.
 /// While it waits, a rotated serve token ends the wait with an error (see
-/// TokenWatch).
-async fn claim_room_blocking(room: &str, api_token: &str) -> Result<()> {
-    let watch = TokenWatch::new(api_token, api::token_path());
-    let still_current = || watch.poll();
-    claim_room_blocking_at(
-        &room_lock_path(room),
-        room,
-        CLAIM_RETRY_INTERVAL,
-        &still_current,
-    )
-    .await
+/// TokenWatch) whenever `token_file` is file-backed.
+async fn claim_room_blocking(
+    room: &str,
+    api_token: &str,
+    token_file: Option<&std::path::Path>,
+) -> Result<()> {
+    match token_file {
+        Some(path) => {
+            let watch = TokenWatch::new(api_token, path.to_path_buf());
+            let still_current = || watch.poll();
+            claim_room_blocking_at(
+                &room_lock_path(room),
+                room,
+                CLAIM_RETRY_INTERVAL,
+                &still_current,
+            )
+            .await
+        }
+        None => {
+            let always_ok = || Ok(());
+            claim_room_blocking_at(
+                &room_lock_path(room),
+                room,
+                CLAIM_RETRY_INTERVAL,
+                &always_ok,
+            )
+            .await
+        }
+    }
 }
 
 const TOKEN_RESTART: &str =
@@ -1345,9 +1367,11 @@ pub async fn run_share(mut cfg: ShareConfig) -> Result<()> {
     // exiting here is what produced the relaunch storm. Waiting costs nothing:
     // the room is already being served correctly by the incumbent, and we take
     // over the moment it dies.
-    claim_room_blocking(&room.room, &cfg.api_token).await?;
+    claim_room_blocking(&room.room, &cfg.api_token, cfg.token_file.as_deref()).await?;
     let api_token = std::mem::take(&mut cfg.api_token);
-    ensure_token_unchanged(&api_token, &api::token_path()).await?;
+    if let Some(ref token_file) = cfg.token_file {
+        ensure_token_unchanged(&api_token, token_file).await?;
+    }
 
     let peers: Peers = Arc::new(Mutex::new(HashMap::new()));
     // Outlives connect_once so a peer keeps its serialized task across the
@@ -1464,6 +1488,111 @@ pub async fn run_share(mut cfg: ShareConfig) -> Result<()> {
                 // DNS otherwise fine means the process is out of descriptors.
                 let held = peers.lock().await.len();
                 eprintln!("[ayrs share] signaling error: {e:#} ({held} peers held)");
+                tokio::time::sleep(Duration::from_millis(2000)).await;
+            }
+        }
+    }
+}
+
+/// Resolve a room for a scoped (`Scope::Cwd`) WebRTC session: accept an
+/// explicit room URL or mint a fresh unpersisted room, never reading or
+/// writing master `.share-room-ayrs`.
+fn resolve_scoped_room(url: Option<&str>, sighost: &str) -> Result<(RoomUrl, String)> {
+    let room = match url {
+        Some(u) if !u.is_empty() => parse_share_url(u)?,
+        _ => mint_room(sighost),
+    };
+    let (secret, v2) = e2e::parse_secret(&room.token)?;
+    if !v2 {
+        bail!("refusing to host an unencrypted room");
+    }
+    Ok((room, secret))
+}
+
+/// Host a standalone scoped WebRTC room (`ay serve --webrtc --scope-cwd ...`).
+/// Never touches master `.share-room-ayrs`, room claim locks, or `.serve-token`.
+pub async fn run_scoped_share(
+    mut url: Option<String>,
+    sighost: String,
+    join: bool,
+    scope: Arc<Scope>,
+) -> Result<()> {
+    if join && url.is_none() {
+        url = room_url_from_env(|k| std::env::var(k).ok())?;
+    }
+    if join && url.is_none() {
+        bail!(
+            "--join needs the room's link: --webrtc <link> --join, or set AY_ROOM_URL \
+             (`ay serve join-secret --new` mints one)"
+        );
+    }
+    let (room, secret) = resolve_scoped_room(url.as_deref(), &sighost)?;
+    let member = if join {
+        Some(super::room_member::for_room(
+            &room.room,
+            &room.host,
+            true,
+            room.join.as_deref(),
+        )?)
+    } else {
+        None
+    };
+
+    let link = format_share_link(&room.room, &secret, &room.host);
+    eprintln!("[ayrs share] scoped room {} via {}", room.room, room.host);
+    println!(
+        "{}",
+        super::secret_line(
+            &link,
+            &link_not_logged(&room.room),
+            super::stdout_is_terminal()
+        )
+    );
+    if let Some(ref me) = member {
+        eprintln!(
+            "[ayrs share] hosting scoped member h-{} ({}){}",
+            me.host_id,
+            me.name,
+            if me.host_token.is_some() {
+                ", with a join secret"
+            } else {
+                ""
+            }
+        );
+    }
+    if let Some(line) = super::ice_net::init().await? {
+        eprintln!("[ayrs share] {line}");
+    }
+
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let peers: Peers = Arc::new(Mutex::new(HashMap::new()));
+    let mailboxes: Mailboxes = Arc::new(Mutex::new(HashMap::new()));
+    loop {
+        match connect_once(
+            &room,
+            &secret,
+            "",
+            member.as_ref(),
+            peers.clone(),
+            mailboxes.clone(),
+            scope.clone(),
+            cancel_rx.clone(),
+        )
+        .await
+        {
+            Ok(SessionEnd::Refresh) => continue,
+            Ok(SessionEnd::Cancelled) => return Ok(()),
+            Ok(SessionEnd::Rejected) => {
+                bail!(
+                    "scoped room {} rejected by signaling server (1008)",
+                    room.room
+                );
+            }
+            Ok(SessionEnd::Dropped) => {
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+            }
+            Err(e) => {
+                eprintln!("[ayrs share] scoped signaling error: {e:#}");
                 tokio::time::sleep(Duration::from_millis(2000)).await;
             }
         }
@@ -3037,5 +3166,47 @@ mod signaling_tests {
             outcome.is_err(),
             "a stalled handshake must surface as an error"
         );
+    }
+
+    #[test]
+    fn scoped_room_resolution_never_reads_or_writes_master_room_file() {
+        let _env_guard = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("AGENT_YES_HOME");
+        std::env::set_var("AGENT_YES_HOME", dir.path());
+
+        let master = dir.path().join(".share-room-ayrs");
+        assert!(!master.exists());
+
+        // Mint fresh unpersisted room when no URL is given.
+        let (minted, secret) = resolve_scoped_room(None, "sig.example.com").unwrap();
+        assert_eq!(minted.host, "sig.example.com");
+        assert_eq!(secret.len(), 64);
+        assert!(
+            !master.exists(),
+            "scoped room must not persist .share-room-ayrs"
+        );
+
+        // Even when a master room file exists, scoped mode ignores it and mints fresh.
+        let master_url = format!("webrtc://rmaster:e1.{}@sig.example.com", "aa".repeat(32));
+        std::fs::write(&master, &master_url).unwrap();
+        let (minted2, _) = resolve_scoped_room(None, "sig.example.com").unwrap();
+        assert_ne!(minted2.room, "rmaster");
+        assert_eq!(std::fs::read_to_string(&master).unwrap(), master_url);
+
+        // Explicit room URL is accepted verbatim without touching master file.
+        let explicit_url = format!("webrtc://rscoped:e1.{}@sig.example.com", "bb".repeat(32));
+        let (explicit, exp_secret) =
+            resolve_scoped_room(Some(&explicit_url), "sig.example.com").unwrap();
+        assert_eq!(explicit.room, "rscoped");
+        assert_eq!(exp_secret, "bb".repeat(32));
+        assert_eq!(std::fs::read_to_string(&master).unwrap(), master_url);
+
+        match prev {
+            Some(v) => std::env::set_var("AGENT_YES_HOME", v),
+            None => std::env::remove_var("AGENT_YES_HOME"),
+        }
     }
 }
