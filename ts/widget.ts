@@ -224,7 +224,26 @@ function parseTtlSec(s: string): number {
 
 const KNOWN_CAPS = new Set(["tail", "size", "send", "resize", "read", "screenshot"]);
 
+function mintHelp(): number {
+  process.stdout.write(
+    `ay mint — mint a scoped, short-TTL capability token (safe to embed in a page)\n\n` +
+      `Usage:\n` +
+      `  ay mint <pid|viewer|url|*> --caps <caps> [--ttl 15m] [--json]\n\n` +
+      `Options:\n` +
+      `  --caps <list>   comma-separated capabilities (required):\n` +
+      `                  tail, size, send, resize, read, screenshot\n` +
+      `  --ttl <dur>     token lifetime, e.g. 900, 30s, 15m, 2h (default: 15m)\n` +
+      `  --json          print {token, sub, pid, exp, caps} as JSON\n` +
+      `  -h, --help      show this help\n\n` +
+      `Examples:\n` +
+      `  ay mint 1111 --caps tail,size --ttl 30m\n` +
+      `  ay mint '*' --caps read --ttl 15m --json\n`,
+  );
+  return 0;
+}
+
 export async function cmdMint(args: string[]): Promise<number> {
+  if (args.includes("-h") || args.includes("--help")) return mintHelp();
   const { flags, positional } = parseFlags(args, {
     caps: "value",
     ttl: "value",

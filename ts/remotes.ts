@@ -312,7 +312,138 @@ function displayToken(token: string, showSecrets: boolean): string {
 // ay remote subcommand
 // ---------------------------------------------------------------------------
 
-export async function cmdRemote(rest: string[]): Promise<number> {
+/** Hard upper bound for stdin / file secret inputs (64 KiB). */
+const MAX_SECRET_INPUT_BYTES = 64 * 1024;
+
+function normalizeScheme(s: string): string {
+  return s.replace(/^[a-z][a-z0-9+.-]*(?=:\/\/)/i, (m) => m.toLowerCase());
+}
+
+/**
+ * Mask a user-supplied remote spec for safe error reporting:
+ * - http(s):// and webrtc:// URLs go through maskRemoteUrl
+ * - scheme-less `token@host:port` masks the leading token before `@`
+ * - arbitrary non-URL strings return null so callers never echo raw secrets
+ */
+export function maskRemoteInput(input: string): string | null {
+  if (/^(?:https?|webrtc):\/\//i.test(input)) return maskRemoteUrl(input);
+  if (/^[^:@/\s]+@[^/\s]+/.test(input)) return input.replace(/^[^:@/\s]+@/, `${MASK}@`);
+  return null;
+}
+
+async function readTextStream(
+  stream: NodeJS.ReadableStream,
+  label: string,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  if (stream === process.stdin && (process.stdin as { isTTY?: boolean }).isTTY) {
+    return {
+      ok: false,
+      error: `${label}: stdin is a terminal — pipe input (e.g. printf '%s' "$TOK" | ay remote add ...) or use --token-file <path>`,
+    };
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of stream) {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf-8") : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_SECRET_INPUT_BYTES) {
+      return { ok: false, error: `${label} exceeds ${MAX_SECRET_INPUT_BYTES} bytes` };
+    }
+    chunks.push(buf);
+  }
+  return { ok: true, text: Buffer.concat(chunks).toString("utf-8") };
+}
+
+async function readBoundedFile(
+  filePath: string,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(filePath, "r");
+    const buf = Buffer.allocUnsafe(MAX_SECRET_INPUT_BYTES + 1);
+    let total = 0;
+    while (total < buf.length) {
+      const { bytesRead } = await handle.read(buf, total, buf.length - total, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+    }
+    if (total > MAX_SECRET_INPUT_BYTES) {
+      return {
+        ok: false,
+        error: `token file '${filePath}' exceeds ${MAX_SECRET_INPUT_BYTES} bytes`,
+      };
+    }
+    return { ok: true, text: buf.subarray(0, total).toString("utf-8") };
+  } catch (e) {
+    return {
+      ok: false,
+      error: `cannot read token file '${filePath}': ${(e as Error).message}`,
+    };
+  } finally {
+    await handle?.close();
+  }
+}
+
+function normalizeHttpBaseUrl(rawUrl: string): { url: string } | { error: string } {
+  const normalized = normalizeScheme(rawUrl);
+  if (isWebrtcSpec(normalized)) {
+    return {
+      error:
+        "--token-stdin and --token-file are for HTTP(S) base URLs; use --url-stdin for a WebRTC share link",
+    };
+  }
+  if (!/^https?:\/\//i.test(normalized)) {
+    const safe = maskRemoteInput(rawUrl);
+    return {
+      error: safe
+        ? `invalid HTTP(S) URL '${safe}' — expected https://host.example.test/ay`
+        : "invalid HTTP(S) URL — expected https://host.example.test/ay",
+    };
+  }
+  let u: URL;
+  try {
+    u = new URL(normalized);
+  } catch {
+    return {
+      error: "invalid HTTP(S) URL — expected https://host.example.test/ay",
+    };
+  }
+  if (parseShareUrl(normalized) !== null || u.username !== "" || u.password !== "") {
+    return {
+      error: `URL '${maskRemoteUrl(normalized)}' already contains a token — omit it from the URL when using --token-stdin or --token-file`,
+    };
+  }
+  if (u.hash && u.hash !== "#") {
+    return {
+      error: `base URL '${u.origin}${u.pathname}' must not include a '#...' fragment when using --token-stdin or --token-file`,
+    };
+  }
+  u.username = "";
+  u.password = "";
+  u.hash = "";
+  u.search = "";
+  u.pathname = u.pathname.replace(/\/index\.html$/, "/").replace(/\/+$/, "");
+  return { url: u.toString().replace(/\/+$/, "") };
+}
+
+const REMOTE_ADD_HELP =
+  `Usage: ay remote add <alias> <url> [--token-stdin | --token-file <path>]\n` +
+  `       ay remote add <alias> --url-stdin\n\n` +
+  `Save a remote server alias into ~/.agent-yes/remotes.yaml (mode 0600).\n\n` +
+  `Options:\n` +
+  `  --token-stdin          read the HTTP(S) bearer token from stdin (keeps it out of argv/ps)\n` +
+  `  --token-file <path>    read the HTTP(S) bearer token from a file\n` +
+  `  --url-stdin            read the full share URL or WebRTC link from stdin\n` +
+  `  -h, --help             show this help\n\n` +
+  `Examples:\n` +
+  `  printf '%s' "$TOK" | ay remote add work https://host.example.test/ay --token-stdin\n` +
+  `  ay remote add work https://host.example.test/ay --token-file /path/to/token\n` +
+  `  printf '%s' "$URL" | ay remote add rtc --url-stdin\n`;
+
+export async function cmdRemote(
+  rest: string[],
+  deps?: { stdin?: NodeJS.ReadableStream },
+): Promise<number> {
   const sub = rest[0];
 
   if (sub === "-h" || sub === "--help") {
@@ -320,13 +451,16 @@ export async function cmdRemote(rest: string[]): Promise<number> {
       `Usage: ay remote <subcommand>\n\n` +
         `Manage saved remote server aliases.\n\n` +
         `Subcommands:\n` +
-        `  ay remote ls [--show-secrets]                          list configured remotes\n` +
-        `                                                         (tokens are masked unless --show-secrets)\n` +
-        `  ay remote add <alias> http://<token>@<host>:<port>    add an http remote\n` +
-        `  ay remote add <alias> webrtc://<room>:<token>@<host>  add a WebRTC share remote\n` +
-        `  ay remote add <alias> https://agent-yes.com/w/#<room>:<token>   (share link form)\n` +
-        `  ay remote add <alias> https://<host>/ay/#k=<token>     (an \`ay share\` URL)\n` +
-        `  ay remote rm <alias>                                   remove a remote\n\n` +
+        `  ay remote ls [--show-secrets]                                      list configured remotes\n` +
+        `                                                                     (tokens are masked unless --show-secrets)\n` +
+        `  ay remote add <alias> https://<host>/ay --token-stdin              read HTTP token from stdin (recommended)\n` +
+        `  ay remote add <alias> https://<host>/ay --token-file <path>        read HTTP token from a file\n` +
+        `  ay remote add <alias> --url-stdin                                  read share URL or WebRTC link from stdin\n` +
+        `  ay remote add <alias> http://<token>@<host>:<port>                 add an http remote\n` +
+        `  ay remote add <alias> webrtc://<room>:<token>@<host>               add a WebRTC share remote\n` +
+        `  ay remote add <alias> https://agent-yes.com/w/#<room>:<token>      (share link form)\n` +
+        `  ay remote add <alias> https://<host>/ay/#k=<token>                 (an \`ay share\` URL)\n` +
+        `  ay remote rm <alias>                                               remove a remote\n\n` +
         `Once added, use the alias anywhere a keyword is accepted:\n` +
         `  ay ls   <alias>\n` +
         `  ay tail <alias>:<keyword>\n` +
@@ -350,8 +484,8 @@ export async function cmdRemote(rest: string[]): Promise<number> {
       process.stdout.write("no remotes configured\n");
       process.stderr.write(
         "\n" +
-          "  ay remote add <alias> http://<token>@<host>:<port>   # add a remote\n" +
-          "  ay serve                                           # start server (prints token)\n",
+          "  ay remote add <alias> https://<host>/ay --token-stdin   # add a remote\n" +
+          "  ay serve                                                # start server (prints token)\n",
       );
       return 0;
     }
@@ -368,27 +502,146 @@ export async function cmdRemote(rest: string[]): Promise<number> {
   }
 
   if (sub === "add") {
-    const [, alias, rawUrl] = rest;
-    if (!alias || !rawUrl) {
-      process.stderr.write("usage: ay remote add <alias> http://<token>@<host>:<port>\n");
+    const addArgs = rest.slice(1);
+    if (addArgs.includes("-h") || addArgs.includes("--help")) {
+      process.stdout.write(REMOTE_ADD_HELP);
+      return 0;
+    }
+    let tokenStdin = false;
+    let tokenFile: string | undefined;
+    let urlStdin = false;
+    const positional: string[] = [];
+    for (let i = 0; i < addArgs.length; i++) {
+      const a = addArgs[i]!;
+      if (a === "--token-stdin") {
+        tokenStdin = true;
+      } else if (a === "--url-stdin") {
+        urlStdin = true;
+      } else if (a === "--token-file" || a.startsWith("--token-file=")) {
+        if (tokenFile !== undefined) {
+          process.stderr.write("ay remote add: --token-file given more than once\n");
+          return 1;
+        }
+        const val = a === "--token-file" ? addArgs[++i] : a.slice("--token-file=".length);
+        if (val === "-") {
+          process.stderr.write(
+            "ay remote add: --token-file '-' is not supported — use --token-stdin instead\n",
+          );
+          return 1;
+        }
+        if (!val || (a === "--token-file" && val.startsWith("-"))) {
+          process.stderr.write("ay remote add: --token-file requires a file path\n");
+          return 1;
+        }
+        tokenFile = val;
+      } else if (a.startsWith("-")) {
+        process.stderr.write(`ay remote add: unknown flag '${a}'\n`);
+        return 1;
+      } else {
+        positional.push(a);
+      }
+    }
+    if (tokenStdin && tokenFile !== undefined) {
+      process.stderr.write("ay remote add: cannot combine --token-stdin and --token-file\n");
+      return 1;
+    }
+    if (urlStdin && (tokenStdin || tokenFile !== undefined)) {
       process.stderr.write(
-        "  example: ay remote add work-mac http://mytoken123@192.168.1.5:7432\n",
+        "ay remote add: cannot combine --url-stdin with --token-stdin or --token-file\n",
       );
       return 1;
     }
-    // WebRTC share links carry their own secret — store verbatim (token in the link).
-    if (isWebrtcSpec(rawUrl)) {
-      await writeRemoteAlias(alias, { url: rawUrl, token: "" });
-      process.stdout.write(`remote '${alias}' added → ${maskRemoteUrl(rawUrl)} (webrtc)\n`);
+
+    const alias = positional[0];
+    let rawUrl: string | undefined = positional[1];
+    if (urlStdin) {
+      if (!alias || positional.length > 1) {
+        process.stderr.write(
+          "usage: ay remote add <alias> --url-stdin\n" +
+            "  (--url-stdin reads the share URL or WebRTC link from stdin; omit <url>)\n",
+        );
+        return 1;
+      }
+      const readRes = await readTextStream(deps?.stdin ?? process.stdin, "URL from stdin");
+      if (!readRes.ok) {
+        process.stderr.write(`ay remote add: ${readRes.error}\n`);
+        return 1;
+      }
+      const stdinUrl = readRes.text.trim();
+      if (!stdinUrl) {
+        process.stderr.write(
+          "ay remote add: stdin was empty — expected a share URL or WebRTC link\n",
+        );
+        return 1;
+      }
+      if (/[\r\n]/.test(stdinUrl)) {
+        process.stderr.write("ay remote add: URL from stdin must be a single line\n");
+        return 1;
+      }
+      rawUrl = stdinUrl;
+    } else if (!alias || !rawUrl || positional.length > 2) {
+      process.stderr.write(
+        "usage: ay remote add <alias> <url> [--token-stdin | --token-file <path>]\n" +
+          "  example: printf '%s' \"$TOK\" | ay remote add work https://host.example.test/ay --token-stdin\n",
+      );
+      return 1;
+    }
+
+    if (tokenStdin || tokenFile !== undefined) {
+      const base = normalizeHttpBaseUrl(rawUrl);
+      if ("error" in base) {
+        process.stderr.write(`ay remote add: ${base.error}\n`);
+        return 1;
+      }
+      const readRes = tokenStdin
+        ? await readTextStream(deps?.stdin ?? process.stdin, "token from stdin")
+        : await readBoundedFile(tokenFile!);
+      if (!readRes.ok) {
+        process.stderr.write(`ay remote add: ${readRes.error}\n`);
+        return 1;
+      }
+      const token = readRes.text.trim();
+      if (!token) {
+        process.stderr.write(
+          tokenStdin
+            ? "ay remote add: token from stdin is empty\n"
+            : `ay remote add: token file '${tokenFile}' is empty\n`,
+        );
+        return 1;
+      }
+      if (/[\r\n]/.test(token)) {
+        process.stderr.write("ay remote add: token must not contain newlines\n");
+        return 1;
+      }
+      await writeRemoteAlias(alias, { url: base.url, token });
+      process.stdout.write(`remote '${alias}' added → ${base.url}\n`);
       process.stderr.write(`\n  ay ls ${alias}            # list agents on ${alias}\n`);
       return 0;
     }
-    const parsed = parseShareUrl(rawUrl);
+
+    const normalizedUrl = normalizeScheme(rawUrl);
+    // WebRTC share links carry their own secret — store verbatim (scheme normalized).
+    if (isWebrtcSpec(normalizedUrl)) {
+      await writeRemoteAlias(alias, { url: normalizedUrl, token: "" });
+      process.stdout.write(`remote '${alias}' added → ${maskRemoteUrl(normalizedUrl)} (webrtc)\n`);
+      process.stderr.write(`\n  ay ls ${alias}            # list agents on ${alias}\n`);
+      return 0;
+    }
+    const parsed = parseShareUrl(normalizedUrl);
     if (!parsed) {
-      process.stderr.write(
-        `ay remote add: no token in '${rawUrl}' — expected http://<token>@<host>:<port>\n` +
-          `  or a share URL like https://<host>/ay/#k=<token> (from \`ay share\`)\n`,
-      );
+      if (urlStdin) {
+        process.stderr.write(
+          "ay remote add: invalid URL from stdin — expected a share URL like https://host.example.test/ay/#k=<token> or a WebRTC link\n",
+        );
+      } else {
+        const safe = maskRemoteInput(rawUrl);
+        process.stderr.write(
+          (safe
+            ? `ay remote add: no token in '${safe}' — pass --token-stdin or --token-file <path>\n`
+            : "ay remote add: invalid URL — pass https://host.example.test/ay with --token-stdin or --token-file <path>\n") +
+            "  or a share URL like https://host.example.test/ay/#k=<token> (from `ay share`)\n",
+        );
+      }
       return 1;
     }
     const { url, token } = parsed;
