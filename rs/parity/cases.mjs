@@ -28,7 +28,12 @@ const GONE = [4194501, 4194502]; // above any pid_max
 const MANY = 24; // stand-ins r1 to r24
 
 const cases = [];
-const add = (name, args, more = {}) => cases.push({ name, args, ...more });
+const add = (name, args, more = {}) => {
+  // run.mjs finds a case by its name in what the runner prints.
+  if (name.includes("  ") || cases.some((one) => one.name === name))
+    throw new Error(`a name for one case, with single spaces: ${name}`);
+  cases.push({ name, args, ...more });
+};
 
 // ── the made-up world ────────────────────────────────────────────────────────
 
@@ -525,6 +530,150 @@ add("ls --local: a remote with a number for a name", ["ls", "--local"], {
       "remotes:\n  123:\n    url: http://127.0.0.1:1\n    token: made-up\n",
   },
   handback: "names are text to JavaScript",
+});
+
+// What other machines said of their agents (`/api/ls`), some hours ago.
+const theirs = [
+  {
+    pid: 501,
+    cli: "claude",
+    prompt: "their work, told at such length that it does not fit into the column, with 日本語 😀",
+    cwd: "/srv/far/app",
+    workdir: "/srv/far/app",
+    workdir_source: "spawn",
+    status: "needs_input",
+    question: "Proceed?",
+    started_at: "{{ms:-90000}}",
+    last_active_at: "{{ms:-13000}}",
+    last_stdin_at: null,
+    observed_at: "{{ms:-11766}}",
+    wrapper_pid: 500,
+    parent_pid: null,
+    tasks: { done: 2, total: 5 },
+    badges: ["goal-active", "shells:4 shells", "from-a-later-version:1"],
+    git: { branch: "topic", dirty: true, changed: 3, pins: 1, subDirty: 1, ahead: 2, behind: 4 },
+  },
+  // Its child, of an older version, in a room with several machines.
+  { pid: 502, cli: "codex", cwd: "<HOME>/x", status: "idle", parent_pid: 500, member: "laptop" },
+  {
+    pid: 503,
+    cli: "opencode",
+    prompt: null,
+    cwd: "/srv/far/app",
+    workdir: "/srv/far/other",
+    workdir_source: "observed",
+    status: "stopped",
+    started_at: "{{ms:-90000}}",
+    last_stdin_at: "{{ms:-20000}}",
+    tasks: null,
+    badges: [],
+    git: { branch: null, dirty: false, changed: 0, pins: 0, subDirty: 0, ahead: 0, behind: 0 },
+  },
+];
+/**
+ * A machine with these remotes: `at`, when each last answered with `records`,
+ * `failing` since when, `left` for how long nobody is to ask it again.
+ */
+function knowing(remotes, base = fleet) {
+  const files = { ...base.files };
+  const saved = Object.entries(remotes).map(
+    ([alias, { token = "made-up" }]) =>
+      `  ${JSON.stringify(alias)}:\n    url: http://127.0.0.1:1\n    token: ${token}\n`,
+  );
+  files[`${STATE}/remotes.yaml`] = `remotes:\n${saved.join("")}`;
+  const health = { gone: { streak: 1, lastFailedAt: 1 }, "not right": { streak: "many" } };
+  for (const [alias, { at = null, records = [], failing, raw, asked }] of Object.entries(remotes)) {
+    const error = failing && { message: "refused", since: failing, lastTriedAt: failing };
+    const file = `${STATE}/remotes/${encodeURIComponent(alias)}`;
+    if (raw !== "")
+      files[`${file}.cache.json`] =
+        raw ?? line({ version: 1, alias, fetchedAt: at, records, error: error ?? null });
+    // Whoever is told to ask it leaves that to the one with this pid.
+    if (asked) files[`${file}.refresh.lock`] = "{{pid:c}}";
+    else health[alias] = { streak: 9, lastFailedAt: "{{ms:-10}}" };
+  }
+  files[`${STATE}/remote-health.json`] = line(health);
+  return { ...base, files, after: ["cat <HOME>/.agent-yes/remote-health.json"] };
+}
+const far = { at: "{{ms:-9000}}", records: theirs, failing: "{{ms:-5000}}" };
+const fleetAge = [...age, ['"ageMs": (?:9|10)\\d{6}(?!\\d)', '"ageMs": <N>']];
+for (const [name, where, ...args] of [
+  ["what a remote said last", knowing({ far })],
+  ["remotes that are asked again", knowing({ far: { ...far, failing: null, asked: true } })],
+  [
+    "remotes that never answered",
+    knowing({ "a b/é": { raw: "" }, far: { failing: "{{ms:-5000}}" } }),
+  ],
+  ["remotes whose last answer cannot be read", knowing({ far: { raw: "{" }, near: { raw: "[]" } })],
+  ["a remote's answer of another version", knowing({ far: { raw: '{"version":2,"records":[]}' } })],
+  ["a remote, by keyword", knowing({ far }), "codex"],
+  ["a remote, with exited agents", knowing({ far }), "--all"],
+  ["a remote, idle for an hour", knowing({ far }), "--idle-over", "1h"],
+  ["a remote, idle for longer than anyone", knowing({ far }), "--idle-over", "30d"],
+  ["a remote, and this directory only", knowing({ far }, perDirectory), "."],
+  ["a remote, the latest only", knowing({ far }), "--latest", "--idle-over", "1h"],
+  ["a remote and no agent", knowing({ far: { at: "{{ms:-9000}}" } }, {})],
+  ["all remotes, of which there is none", fleet, "--all-remotes"],
+])
+  add(`ls: ${name}`, ["ls", ...args], where);
+add("ls: a remote, as wide as the terminal", ["ls"], { ...knowing({ far }), tty: "stdout" });
+for (const [name, where, ...args] of [
+  ["all remotes", knowing({ far, near: { asked: true } })],
+  ["all remotes, idle for an hour", knowing({ far }), "--idle-over", "1h"],
+  ["all remotes, of which there is none", fleet],
+])
+  add(`ls --json: ${name}`, ["ls", "--json", "--all-remotes", ...args], {
+    ...where,
+    normalize: fleetAge,
+  });
+add("ls --json: a remote, not asked for", ["ls", "--json"], {
+  ...knowing({ far }),
+  normalize: age,
+});
+// An agent that works with one of several Codex logins, here and there.
+const loggedIn = world({
+  agents: [agent("a", { cli: "codex", codex_profile: "work" }), agent("b", { cli: "codex" })],
+  logs: { "a.raw.log": DONE, "b.raw.log": DONE },
+});
+const theyToo = [...theirs, { ...theirs[1], pid: 504, codex_profile: "home" }];
+const withThem = knowing({ far: { ...far, records: theyToo } }, loggedIn);
+add("ls: a Codex login", ["ls"], loggedIn);
+add("ls: a Codex login, by its name", ["ls", "work"], loggedIn);
+add("ls: a Codex login, here and on a remote", ["ls"], withThem);
+add("ls --json: a Codex login", ["ls", "--json"], { ...loggedIn, normalize: age });
+add("ls --json: a Codex login, here and on a remote", ["ls", "--json", "--all-remotes"], {
+  ...withThem,
+  normalize: fleetAge,
+});
+const inTwoRepos = knowing({ far }, twoRepos);
+add("ls: a remote, and repositories here", ["ls"], {
+  ...inTwoRepos,
+  setup: [...git, "git init -q -b second other", "touch other/1 other/2", ...twoRepos.setup],
+});
+// Asked a moment ago, which only a setup can say.
+const NOW =
+  "node -e \"const f = process.argv[1], fs = require('fs'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('0.125', Date.now()))\"";
+const fresh = knowing({ far: { at: 0.125, records: theirs, asked: true } });
+add("ls: what a remote said a moment ago", ["ls"], {
+  ...fresh,
+  setup: [...fresh.setup, `${NOW} <HOME>/.agent-yes/remotes/far.cache.json`],
+  normalize: [["cached \\d+s ago\\n", "cached <S> ago\n"]],
+});
+const farFuture = { ...theirs[2], last_active_at: 1e15 };
+add("ls --json: a remote's agent in the year 33658", ["ls", "--json", "--all-remotes"], {
+  ...knowing({ far: { at: "{{ms:-9000}}", records: [farFuture] } }),
+  normalize: fleetAge,
+  handback: "only JavaScript writes such a date",
+});
+for (const token of ["007", "0b1101", "!private made-up"])
+  add(`ls: a remote with the token ${token}`, ["ls"], {
+    ...knowing({ far: { ...far, token } }),
+    normalize: [["\\(node:\\d+\\)", "(node:<PID>)"]],
+    handback: "the languages differ in what is text",
+  });
+add("ls: a remote's agent without a status", ["ls"], {
+  ...knowing({ far: { at: "{{ms:-9000}}", records: [{ pid: 1, cli: "claude", cwd: "/x" }] } }),
+  handback: "JavaScript says undefined",
 });
 
 // ── ps ───────────────────────────────────────────────────────────────────────
@@ -1081,6 +1230,11 @@ watches(
   [later(4, `printf '\\r\\nmore\\r\\n' >> <HOME>/logs/b.raw.log`)],
 );
 watches("nobody yet", ["codex", "--watch"], [later(4, registers(atHome("c", { cli: "codex" })))]);
+watches(
+  "a Codex login",
+  ["--watch"],
+  [later(4, registers(atHome("c", { cli: "codex", codex_profile: "work" })))],
+);
 // Only the sampled working directory is in scope. Once the agent leaves, the
 // next log write must report it gone, even though the registry did not change.
 const moved = line({ workdir: "<CWD>", at: 2345, agent_id: agent("a").agent_id });

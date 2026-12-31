@@ -118,9 +118,15 @@ impl Agent {
 
     /// `ay <args>`
     pub fn run(&self, stdout: Stdio, args: &[&str]) -> Running {
-        let mut command_line = Command::new(self.path("ay"));
+        let ay = self.path("ay");
+        self.start_as(stdout, &[&[ay.to_str().unwrap()], args].concat())
+    }
+
+    /// Any command, in the surroundings of an `ay`.
+    pub fn start_as(&self, stdout: Stdio, command: &[&str]) -> Running {
+        let mut command_line = Command::new(command[0]);
         command_line
-            .args(args)
+            .args(&command[1..])
             .current_dir(self.path("cwd"))
             .env_clear()
             .env("PATH", "/usr/bin:/bin")

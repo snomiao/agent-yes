@@ -36,6 +36,10 @@ impl JsObj {
         self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(k, _)| k.as_str())
+    }
+
     /// Assign a property: an existing key keeps its place.
     pub fn set(&mut self, key: &str, value: impl Into<Js>) {
         let value = value.into();

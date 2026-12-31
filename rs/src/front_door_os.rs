@@ -1147,6 +1147,66 @@ pub fn hand_back(command: &Command, reason: Reason) -> ! {
     js_fallback::run(entry)
 }
 
+/// Starts this command again with other arguments, to go on by itself: in a
+/// session of its own, without this terminal or anything else that is open here,
+/// such as the lock of a script. False when it does not start.
+pub fn start_in_background(args: &[String]) -> bool {
+    use std::process::{Command, Stdio};
+    let Some(name) = std::env::args_os().next() else {
+        return false;
+    };
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&name));
+    let mut again = Command::new(exe);
+    agent_yes::own_env::self_env(&mut again).args(args);
+    again.stdin(Stdio::null()).stdout(Stdio::null());
+    again.stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        again.arg0(&name);
+        let open: Vec<i32> = match std::fs::read_dir("/dev/fd") {
+            Ok(open) => open
+                .flatten()
+                .filter_map(|fd| fd.file_name().to_str()?.parse().ok())
+                .collect(),
+            Err(_) => (3..256).collect(),
+        };
+        // SAFETY: the new process makes only async-signal-safe calls, and none of them
+        // allocates.
+        unsafe {
+            again.pre_exec(move || {
+                for fd in open.iter().filter(|fd| **fd > 2) {
+                    libc::fcntl(*fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
+                match libc::setsid() {
+                    -1 => Err(std::io::Error::last_os_error()),
+                    _ => Ok(()),
+                }
+            })
+        };
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        // A new process gets every handle that can be inherited, whatever its own
+        // three are. Whoever reads this command's output would wait for both.
+        for handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: it marks a handle of this process, and fails where there is none.
+            unsafe { SetHandleInformation(GetStdHandle(handle), HANDLE_FLAG_INHERIT, 0) };
+        }
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        // A console without a window. The JavaScript this starts would open a
+        // window of its own if there were none.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        again.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    again.spawn().is_ok()
+}
+
 fn is_executable_file(p: &Path) -> bool {
     let Ok(m) = std::fs::metadata(p) else {
         return false;

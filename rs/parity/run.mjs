@@ -162,35 +162,49 @@ try {
       path.join(stub, "dist", "agent-yes.js"),
       'console.log("reached the JavaScript");\n',
     );
-    const reached = run(
-      cases,
-      "--ts",
-      `bun "${path.join(stub, "dist", "agent-yes.js")}"`,
-      "--rs",
-      rs.replace(root, stub),
-    );
-    const verdicts = [...reached.stdout.matchAll(/^ {2}(same|DIFFER) +(.*?)(?: {2}\(.*)?$/gm)];
-    const back = new Set(
-      verdicts.filter(([, verdict]) => verdict === "same").map(([, , name]) => name),
-    );
-    const chosen = extra.length
-      ? spec.cases.filter((c) => verdicts.some(([, , n]) => n === c.name))
-      : spec.cases;
-    const wrong = chosen.filter((c) => back.has(c.name) !== !!c.handback).map((c) => c.name);
-    if (wrong.length || verdicts.length !== chosen.length) {
+    const js = `bun "${path.join(stub, "dist", "agent-yes.js")}"`;
+    const verdicts = new Map();
+    const reach = (file) => {
+      const { stdout, stderr } = run(file, "--ts", js, "--rs", rs.replace(root, stub));
+      const end = /^(?:all|[0-9]+ of) ([0-9]+) case\(s\) (?:behave the same|differ)$/m;
+      const said = stdout.replace(end, "").split(/^ {2}(?=(?:same|DIFFER|BROKEN) )/m);
+      for (const text of said.slice(1)) {
+        const [, verdict, name, why] = text.match(/^(\w+) +(.*?)(?: {2}\(.*)?$([^]*)/m);
+        verdicts.set(name, verdict === "BROKEN" ? why.trim() : verdict);
+      }
+      if (Number(stdout.match(end)?.[1]) === said.length - 1) return;
+      failed = true;
+      console.log(`The runner did not come to its end:\n${stdout}${stderr}`);
+    };
+    reach(cases);
+    const broken = () =>
+      Array.from(verdicts).filter(([, verdict]) => !["same", "DIFFER"].includes(verdict));
+    // On a busy machine, as above.
+    if (broken().length && broken().length <= 5) {
+      const names = new Map(broken());
+      console.log(`Run once more, for they did not come to their end:`);
+      for (const [name, why] of names) console.log(`  ${name}: ${why}`);
+      const again = spec.cases.filter(({ name }) => names.has(name));
+      reach(write("reach-again.json", again));
+    }
+    const answers = { same: "handed back", DIFFER: "answered" };
+    const chosen = spec.cases.filter(({ name }) => !extra.length || verdicts.has(name));
+    const wrong = chosen
+      .map(({ name, handback }) => [name, verdicts.get(name), handback ? "same" : "DIFFER"])
+      .filter(([, verdict, due]) => verdict !== due);
+    if (wrong.length || !chosen.length) {
       failed = true;
       console.log(
         "The binary answers other cases itself than rs/parity/cases.mjs says (`handback`):",
       );
+      for (const [name, verdict = "was not run"] of wrong)
+        console.log(`  ${name}: ${answers[verdict] ?? verdict}`);
+    } else {
+      const back = chosen.filter(({ handback }) => handback).length;
       console.log(
-        wrong
-          .map((name) => `  ${name}: ${back.has(name) ? "handed back" : "answered"}`)
-          .join("\n") || reached.stdout + reached.stderr,
+        `${chosen.length - back} case(s) answered by the binary, ${back} handed back, as the cases say`,
       );
-    } else
-      console.log(
-        `${chosen.length - back.size} case(s) answered by the binary, ${back.size} handed back, as the cases say`,
-      );
+    }
 
     // A --filter is about the cases above.
     if (!extra.length) {
@@ -233,4 +247,5 @@ try {
   for (const child of Object.values(standIns)) child.kill("SIGKILL");
   fs.rmSync(work, { recursive: true, force: true });
 }
-process.exit(failed ? 1 : 0);
+// Not `process.exit`: what a pipe has not taken yet would be lost.
+process.exitCode = failed ? 1 : 0;

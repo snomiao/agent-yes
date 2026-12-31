@@ -420,7 +420,6 @@ export function isNativeSubcommand(args: string[]): boolean {
     return !rest.some(
       (a) =>
         a === "--hosts" ||
-        a === "--all-remotes" ||
         a === "--all-hosts" ||
         a === "--waitFor" ||
         a === "--wait-for" ||
