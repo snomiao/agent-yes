@@ -1,3 +1,4 @@
+import { createServer } from "node:net";
 import { spawn, spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -83,6 +84,7 @@ async function run(opts: {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     AGENT_YES_HOME: path.join(dir, "home"),
+    CODEX_HOME: path.join(dir, "codex-home"),
     PROBE_LOG: probe,
     PATH: `${bin}:${process.env.PATH}`,
     ...opts.env,
@@ -156,6 +158,33 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ESC_END = "\x1b[201~";
 
 describe.skipIf(process.platform === "win32")("piped stdin under the TypeScript runtime", () => {
+  it("keeps the prompt first when isolating a local Codex terminal", async () => {
+    const home = await mkdtemp("/tmp/ay-codex-");
+    const server = createServer();
+    try {
+      const dir = path.join(home, "app-server-control");
+      await mkdir(dir);
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(path.join(dir, "app-server-control.sock"), resolve);
+      });
+      const r = await run({
+        args: ["codex", "explain", "all"],
+        env: { CODEX_HOME: home, AY_CODEX_SHARED_DAEMON: "0" },
+        stdio0: "ignore",
+        stopWhen: (log) => log.includes("ARGV"),
+      });
+      try {
+        expect(r.argv).toEqual(["explain all", "--no-daemon", "--search"]);
+      } finally {
+        await cleanup(r);
+      }
+    } finally {
+      server.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  }, 40000);
+
   it("a finite pipe: the prompt words and the piped text arrive together in argv", async () => {
     const r = await run({
       args: ["codex", "explain", "all", "those", "msgs"],
@@ -510,6 +539,7 @@ setTimeout(() => process.exit(2), Number(process.env.EXIT_AFTER_MS ?? 20000));
       const env = {
         ...process.env,
         AGENT_YES_HOME: path.join(dir, "home"),
+        CODEX_HOME: path.join(dir, "codex-home"),
         PROBE_LOG: path.join(dir, "probe.log"),
         EXIT_AFTER_MS: "3000",
         PATH: `${bin}:${process.env.PATH}`,
@@ -616,6 +646,7 @@ async function runInPty(
   const processEnv: NodeJS.ProcessEnv = {
     ...process.env,
     AGENT_YES_HOME: path.join(dir, "home"),
+    CODEX_HOME: path.join(dir, "codex-home"),
     PROBE_LOG: probe,
     PATH: `${bin}:${process.env.PATH}`,
     ...env,

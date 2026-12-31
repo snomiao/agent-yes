@@ -711,34 +711,6 @@ export default async function agentYes({
       );
   }
 
-  let registryCliArgs = [...cliArgs];
-  // If possible pass prompt via cli args, its usually faster than stdin
-  if (prompt && cliConf.promptArg) {
-    const registryPrompt = pipeComposed ? originalPrompt : prompt;
-    if (cliConf.promptArg === "first-arg") {
-      // Codex subcommands (`exec`, `resume`) take the prompt AFTER them: `codex exec … <prompt>`,
-      // never `codex <prompt> exec …`.
-      cliArgs = withFirstArgPrompt(cli, cliArgs, prompt);
-      if (registryPrompt)
-        registryCliArgs = withFirstArgPrompt(cli, registryCliArgs, registryPrompt);
-      prompt = undefined; // clear prompt to avoid sending later
-    } else if (cliConf.promptArg === "last-arg") {
-      cliArgs = [...cliArgs, prompt];
-      if (registryPrompt) registryCliArgs = [...registryCliArgs, registryPrompt];
-      prompt = undefined; // clear prompt to avoid sending later
-    } else if (cliConf.promptArg.startsWith("--")) {
-      cliArgs = [cliConf.promptArg, prompt, ...cliArgs];
-      if (registryPrompt) registryCliArgs = [cliConf.promptArg, registryPrompt, ...registryCliArgs];
-      prompt = undefined; // clear prompt to avoid sending later
-    } else if (cliConf.promptArg === "typed") {
-      // Shell mode (bash/cmd/powershell): don't pass an argv (that would
-      // run-and-exit). Leave `prompt` set so it's typed into the interactive
-      // session at onStart, keeping the shell alive afterwards.
-    } else {
-      logger.warn(`Unknown promptArg format: ${cliConf.promptArg}`);
-    }
-  }
-
   // Opportunistic sweep: reap any process group leaked by an agent whose wrapper
   // died without cleanup, before we start a new one. See ts/reaper.ts.
   reaper.sweep().catch(() => {});
@@ -808,6 +780,35 @@ export default async function agentYes({
       restartBase.unshift("--no-daemon");
     }
   }
+
+  let registryCliArgs = [...cliArgs];
+  // If possible pass prompt via cli args, its usually faster than stdin
+  if (prompt && cliConf.promptArg) {
+    const registryPrompt = pipeComposed ? originalPrompt : prompt;
+    if (cliConf.promptArg === "first-arg") {
+      // Codex subcommands (`exec`, `resume`) take the prompt AFTER them: `codex exec … <prompt>`,
+      // never `codex <prompt> exec …`.
+      cliArgs = withFirstArgPrompt(cli, cliArgs, prompt);
+      if (registryPrompt)
+        registryCliArgs = withFirstArgPrompt(cli, registryCliArgs, registryPrompt);
+      prompt = undefined; // clear prompt to avoid sending later
+    } else if (cliConf.promptArg === "last-arg") {
+      cliArgs = [...cliArgs, prompt];
+      if (registryPrompt) registryCliArgs = [...registryCliArgs, registryPrompt];
+      prompt = undefined; // clear prompt to avoid sending later
+    } else if (cliConf.promptArg.startsWith("--")) {
+      cliArgs = [cliConf.promptArg, prompt, ...cliArgs];
+      if (registryPrompt) registryCliArgs = [cliConf.promptArg, registryPrompt, ...registryCliArgs];
+      prompt = undefined; // clear prompt to avoid sending later
+    } else if (cliConf.promptArg === "typed") {
+      // Shell mode (bash/cmd/powershell): don't pass an argv (that would
+      // run-and-exit). Leave `prompt` set so it's typed into the interactive
+      // session at onStart, keeping the shell alive afterwards.
+    } else {
+      logger.warn(`Unknown promptArg format: ${cliConf.promptArg}`);
+    }
+  }
+
   // The agent runs in a PTY (a real terminal), so advertise terminal
   // capabilities. A console/daemon-spawned agent inherits an env with no TERM/
   // COLORTERM: neither the daemon (no controlling terminal) nor the recovered
