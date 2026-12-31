@@ -431,10 +431,12 @@ ay codex-cloud attach RELAY_ID
 
 Use `ay mod rm codex-cloud` to disable future launches for this user, including after upgrades. Running relays stay open. Use `ay mod add codex-cloud` to restore the bundled command offline. [Local builds and overrides](docs/command-modules.md#bundled-codex-cloud) are optional.
 
-Choose a short alias that is safe to display in the console. Each profile refers to a Codex home. Codex manages credentials there. Register a current login, point at another signed-in home, or sign in to a new one.
+Use `ay -c codex` to resume. After the CLI name, Codex owns `-c` and expects a configuration value, as in `ay codex -c model=example`.
+
+Run `ay auth profiles codex save`, `ay auth profiles codex add` or `ay auth profiles codex add --current` to register the current Codex home under its verified email. Use `list --show-email` to see the name. The console and default listings use a generated alias. You can also use `save work` to choose a short alias. API keys require an explicit alias. Saving keeps a reference to the signed-in home, so use a separate home for each independent login.
 
 ```bash
-ay auth profiles codex add work --current
+ay auth profiles codex save work
 ay auth profiles codex add lab --home /path/to/signed-in-codex-home
 ay auth profiles codex add team
 ay auth profiles codex list
@@ -446,7 +448,7 @@ ay auth profiles codex switch --reset
 ay auth profiles codex remove research
 ```
 
-Add without a home creates a dedicated directory under `~/.codex-profiles/`. List and show hide email addresses unless you request `--show-email`. Usage reports available quota windows from Codex. Switch changes the default for future `ay codex` and `ay codex-cloud` launches. Reset restores the inherited login. Removing a registration preserves its login files and clears the default if necessary. The local registry lives at `~/.config/agent-yes/codex-profiles.json`. Keep it private.
+Use `ay auth profiles codex login [ALIAS]` to sign in to a new home. For device code login, run `ay auth profiles codex login --device-auth` or `ay auth profiles codex login work --device-auth`. The verified email is the default name. Adding a named profile without a login source creates a dedicated directory under `~/.codex-profiles/`. List and show hide email addresses unless you request `--show-email`. Usage reports available quota windows from Codex. Switch changes the default for future `ay codex` and `ay codex-cloud` launches. Reset restores the inherited login. Removing a registration preserves its login files and clears the default if necessary. The local registry lives at `~/.config/agent-yes/codex-profiles.json`. Keep it private.
 
 ```bash
 ay --profile=work codex --profile=review

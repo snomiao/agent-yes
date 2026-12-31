@@ -395,3 +395,14 @@ describe("fresh restart argv round-trips through buildRustArgs", () => {
     expect(rust).toEqual(["--cli=claude", "--prompt=codex", "--model", "opus"]);
   });
 });
+
+it("keeps Codex config overrides behind the positional boundary", () => {
+  for (const tail of [["-c"], ["-c", "model=example"], ["-c=model=example"]]) {
+    const args = ["-c", "codex", ...tail];
+    expect(buildRustArgs(argv(...args), undefined, SUPPORTED_CLIS)).toEqual(args);
+  }
+  expect(buildRustArgs(argv("-c", "codex"), undefined, SUPPORTED_CLIS)).toEqual([
+    "--cli=codex",
+    "-c",
+  ]);
+});

@@ -483,6 +483,25 @@ export function parseCliArgs(
   let yargsInstance = buildParser(argv, supportedClis);
   const boundary = profileBoundary(argv, yargsInstance);
   argv = boundary.argv;
+  // A positional Codex selector takes ownership of -c. Parse the wrapper
+  // prefix only, retaining the original tail for Codex and subcommand lookup.
+  const tokens = argv.slice(2);
+  const selector = cliName
+    ? undefined
+    : findFirstPositional(
+        tokens,
+        valueOptionNames(yargsInstance),
+        booleanOptionNames(yargsInstance),
+      );
+  const stop = tokens.indexOf("--");
+  const wrapperArgv =
+    selector !== undefined &&
+    /^codex(?:-|$)/.test(tokens[selector]!) &&
+    tokens
+      .slice(selector + 1, stop < 0 ? undefined : stop)
+      .some((a) => a === "-c" || a.startsWith("-c="))
+      ? argv.slice(0, selector + 3)
+      : argv;
   // A callback is what keeps yargs from printing and from exiting.
   const parseWith = (inst: typeof yargsInstance, args: string[]) =>
     quiet ? inst.parseSync(hideBin(args), {}, () => {}) : inst.parseSync(hideBin(args));
@@ -491,8 +510,8 @@ export function parseCliArgs(
   // always the quiet parser; the real (exit-capable) parse then runs on what is the
   // wrapper's own part of the line.
   let parsedArgv = quiet
-    ? parseWith(yargsInstance, argv)
-    : yargsInstance.parseSync(hideBin(argv), {}, () => {});
+    ? parseWith(yargsInstance, wrapperArgv)
+    : yargsInstance.parseSync(hideBin(wrapperArgv), {}, () => {});
 
   // Wrapper options live only BEFORE a Codex subcommand (`resume` / `exec` / `app-server`),
   // which may itself follow Codex's global options (`ay codex --model m exec …`): after it,
@@ -518,7 +537,7 @@ export function parseCliArgs(
       // No Codex subcommand boundary: the whole line is the wrapper's. Parse it for real
       // now, so `--help`, `--version` and rejected values behave as they always did.
       yargsInstance = buildParser(argv, supportedClis);
-      parsedArgv = parseWith(yargsInstance, argv);
+      parsedArgv = parseWith(yargsInstance, wrapperArgv);
     }
   }
 

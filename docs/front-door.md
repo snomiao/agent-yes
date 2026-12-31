@@ -585,6 +585,10 @@ pub fn build_rust_args(args: &[String], cli_from_script: Option<&str>, supported
         if raw[..i].iter().any(|a| a == "--profile" || a.starts_with("--profile=")) {
             return raw;
         }
+        if (raw[i] == "codex" || raw[i].starts_with("codex-"))
+            && raw[i+1..end].iter().any(|a| a == "-c" || a.starts_with("-c=")) {
+            return raw;
+        }
         let mut out = vec![format!("--cli={}", raw[i])];
         out.extend(raw.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, a)| a.clone()));
         return out;
