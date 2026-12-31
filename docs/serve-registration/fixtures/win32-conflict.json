@@ -1,0 +1,20 @@
+{
+  "platform": "win32",
+  "observations": [
+    {
+      "backend": "oxmgr",
+      "name": "agent-yes",
+      "state": "present"
+    },
+    {
+      "backend": "pm2",
+      "name": "agent-yes",
+      "state": "absent"
+    },
+    {
+      "backend": "task-scheduler",
+      "name": "com.snomiao.ayrs-serve",
+      "state": "present"
+    }
+  ]
+}
