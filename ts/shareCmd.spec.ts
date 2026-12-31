@@ -56,6 +56,7 @@ type State = {
   running: boolean;
   token: string;
   consoleUrl: string | null;
+  manager?: "oxmgr" | "pm2" | "native" | null;
 };
 const none: State = {
   args: null,
@@ -154,6 +155,19 @@ const AMBIENT = [
   "AY_WEBRTC_URL",
   "AGENT_YES_ICE_PUBLIC_IPS",
   "AGENT_YES_ICE_UDP_PORT",
+  "AGENT_YES_PID",
+  "AGENT_YES_AGENT_ID",
+  "CLAUDECODE",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CODEX_THREAD_ID",
+  "CODEX_SANDBOX",
+  "CODEX_CI",
+  "ANTIGRAVITY_AGENT",
+  "CURSOR_AGENT",
+  "GEMINI_CLI",
+  "OPENCODE",
+  "CI",
+  "TERM",
 ];
 let savedAmbient: Record<string, string | undefined> = {};
 
@@ -258,6 +272,60 @@ describe("ay share ls / status", () => {
       room: ROOM,
       url: `https://agent-yes.com/w/#${ROOM}:***`,
     });
+    expect(leaks(out + err)).toEqual([]);
+  });
+
+  it("masks every secret in an agent PTY shell even when stdout.isTTY is true", async () => {
+    setTTY(true);
+    process.env.AGENT_YES_PID = "1111";
+    daemon.inspectServeDaemon.mockResolvedValue(memberDaemon);
+    expect(await share("ls")).toBe(0);
+    expect(out).toContain("local:     on  http://127.0.0.1:7432/#k=***\n");
+    expect(out).toContain(`webrtc:    on  https://agent-yes.com/w/#${ROOM}:***`);
+    expect(out).toContain("secrets are masked — add --show to print them");
+    expect(leaks(out + err)).toEqual([]);
+
+    out = "";
+    err = "";
+    expect(await share("ls", "--json")).toBe(0);
+    expect(JSON.parse(out).masked).toBe(true);
+    expect(leaks(out + err)).toEqual([]);
+
+    out = "";
+    err = "";
+    expect(await share("ls", "--show")).toBe(0);
+    expect(out).toContain(`#k=${TOK}`);
+    expect(out).toContain(hostLink);
+  });
+
+  it("masks every secret when TERM=dumb on a PTY unless --show is passed", async () => {
+    setTTY(true);
+    process.env.TERM = "dumb";
+    daemon.inspectServeDaemon.mockResolvedValue(memberDaemon);
+    expect(await share("ls")).toBe(0);
+    expect(out).toContain("local:     on  http://127.0.0.1:7432/#k=***\n");
+    expect(out).toContain(`webrtc:    on  https://agent-yes.com/w/#${ROOM}:***`);
+    expect(leaks(out + err)).toEqual([]);
+  });
+
+  it("reports a running WebRTC-only native ayrs-serve service accurately", async () => {
+    await writeFile(path.join(home, ".share-room-ayrs"), roomUrl);
+    daemon.inspectServeDaemon.mockResolvedValue({
+      ...none,
+      args: ["--webrtc", "--sighost", "s.agent-yes.com"],
+      port: null,
+      httpUp: false,
+      running: true,
+      manager: "native",
+    });
+    expect(await share("ls")).toBe(0);
+    expect(out).toContain("daemon:    ay serve --webrtc --sighost s.agent-yes.com — running\n");
+    expect(out).toContain("http:      off\n");
+    expect(out).toContain("local:     off\n");
+    expect(out).toContain(
+      `webrtc:    on  https://agent-yes.com/w/#${ROOM}:***  (owner of room ${ROOM})\n`,
+    );
+    expect(out).not.toContain("7432");
     expect(leaks(out + err)).toEqual([]);
   });
 

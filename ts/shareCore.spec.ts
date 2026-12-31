@@ -5,6 +5,7 @@ import { hasJoinSecret, parseWebrtcLink } from "./webrtcLink.ts";
 import {
   type ShareFacts,
   MEMBERS_VIEWERS_NOTE,
+  isNonHumanTerminalEnv,
   keepRoomRuntime,
   otherTailscaleRoutes,
   showFlag,
@@ -446,7 +447,7 @@ describe("parseShareArgs", () => {
     expect(parseShareArgs(["--port=1"]).opts.port).toBe("1");
   });
 
-  it("reveals secrets on a terminal or with --show, masks them otherwise", () => {
+  it("reveals secrets on a human terminal or with --show, masks them otherwise", () => {
     expect(parseShareArgs(["ls"]).opts.reveal).toBe(false); // default: not a TTY
     expect(parseShareArgs(["ls"], false).opts.reveal).toBe(false);
     expect(parseShareArgs(["ls"], true).opts.reveal).toBe(true);
@@ -461,6 +462,33 @@ describe("parseShareArgs", () => {
     expect(revealSecrets(false, false)).toBe(false);
     expect(revealSecrets(true, false)).toBe(true);
     expect(revealSecrets(false, true)).toBe(true);
+    // Agent shells, CI runners, and dumb PTYs often report stdout.isTTY === true
+    // even though stdout is captured into transcripts/logs: keep masked without --show.
+    for (const env of [
+      { AGENT_YES_PID: "1111" },
+      { AGENT_YES_AGENT_ID: "a1b2c3d4" },
+      { CLAUDECODE: "1" },
+      { CLAUDE_CODE_ENTRYPOINT: "cli" },
+      { CODEX_THREAD_ID: "thread-synthetic" },
+      { CODEX_SANDBOX: "seatbelt" },
+      { CODEX_CI: "1" },
+      { ANTIGRAVITY_AGENT: "1" },
+      { CURSOR_AGENT: "1" },
+      { GEMINI_CLI: "1" },
+      { OPENCODE: "1" },
+      { CI: "true" },
+      { TERM: "dumb" },
+    ]) {
+      expect(isNonHumanTerminalEnv(env)).toBe(true);
+      expect(revealSecrets(false, true, env)).toBe(false);
+      expect(revealSecrets(true, true, env)).toBe(true);
+      expect(parseShareArgs(["ls"], true, env).opts.reveal).toBe(false);
+      expect(parseShareArgs(["ls", "--show"], true, env).opts.reveal).toBe(true);
+    }
+    expect(isNonHumanTerminalEnv()).toBe(false);
+    expect(isNonHumanTerminalEnv({ CI: "   " })).toBe(false);
+    expect(isNonHumanTerminalEnv({ TERM: "xterm-256color", CI: "false" })).toBe(false);
+    expect(revealSecrets(false, true, { TERM: "xterm-256color", CI: "false" })).toBe(true);
   });
 });
 
@@ -746,6 +774,43 @@ describe("buildShareReport", () => {
       note: "foreground `ayrs serve`, not the daemon",
     });
     expect(r.ok).toBe(true);
+  });
+
+  it("webrtc-only native rust daemon: running with real args, http off, no phantom port", () => {
+    const r = buildShareReport(
+      facts(
+        { runtime: "rust", webrtcLink: viewLink },
+        {
+          args: ["--webrtc", "--sighost", "s.agent-yes.com"],
+          port: null,
+          httpUp: false,
+          running: true,
+        },
+      ),
+      false,
+    );
+    expect(r.daemon).toEqual({
+      installed: true,
+      running: true,
+      args: ["--webrtc", "--sighost", "s.agent-yes.com"],
+      port: null,
+      http: "off",
+    });
+    expect(row(r, "local")).toEqual({ protocol: "local", state: "off", url: null });
+    expect(row(r, "webrtc")).toEqual({
+      protocol: "webrtc",
+      state: "on",
+      url: `https://agent-yes.com/w/#${ROOM}:***`,
+      role: "owner",
+      room: ROOM,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.masked).toBe(true);
+    const text = formatShareReport(r);
+    expect(text).toContain("daemon:    ay serve --webrtc --sighost s.agent-yes.com — running\n");
+    expect(text).toContain("http:      off\n");
+    expect(text).not.toContain("7432");
+    expect(leaks(text)).toEqual([]);
   });
 
   it("an unparseable link still lists, without a room id", () => {

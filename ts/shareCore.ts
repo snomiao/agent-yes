@@ -348,13 +348,45 @@ export function outTargetProblem(file: string, t: OutTarget, yes: boolean): stri
 }
 
 /**
+ * Whether `env` belongs to an agent shell, CI runner, or dumb PTY: these often
+ * allocate a PTY (`stdout.isTTY === true`) even though stdout is captured into
+ * a transcript or log rather than shown only on a human's terminal.
+ */
+export function isNonHumanTerminalEnv(env: Record<string, string | undefined> = {}): boolean {
+  if (
+    env.AGENT_YES_PID ||
+    env.AGENT_YES_AGENT_ID ||
+    env.CLAUDECODE ||
+    env.CLAUDE_CODE_ENTRYPOINT ||
+    env.CODEX_THREAD_ID ||
+    env.CODEX_SANDBOX ||
+    env.CODEX_CI ||
+    env.ANTIGRAVITY_AGENT ||
+    env.CURSOR_AGENT ||
+    env.GEMINI_CLI ||
+    env.OPENCODE
+  ) {
+    return true;
+  }
+  const ci = env.CI?.trim();
+  if (ci && !/^(0|false|no|off)$/i.test(ci)) return true;
+  if (env.TERM?.trim().toLowerCase() === "dumb") return true;
+  return false;
+}
+
+/**
  * Whether `ay share` prints links and tokens in full. A terminal is a person
  * looking: show them, as `ay share` always has. Anything else (a pipe, an
- * agent's shell, a CI log) keeps them masked unless --show asks — `--json`
- * included, since that is what scripts and logs capture.
+ * agent's shell — even with a PTY — a CI log, or TERM=dumb) keeps them masked
+ * unless --show asks — `--json` included, since that is what scripts and logs
+ * capture.
  */
-export function revealSecrets(show: boolean, stdoutIsTTY: boolean): boolean {
-  return show || stdoutIsTTY;
+export function revealSecrets(
+  show: boolean,
+  stdoutIsTTY: boolean,
+  env: Record<string, string | undefined> = {},
+): boolean {
+  return show || (stdoutIsTTY && !isNonHumanTerminalEnv(env));
 }
 
 /**
@@ -397,8 +429,9 @@ function flagScopeProblem(rest: string[], sub: ShareSub): string | null {
 export function parseShareArgs(
   rest: string[],
   stdoutIsTTY = false,
+  env: Record<string, string | undefined> = {},
 ): { sub: ShareSub; opts: ShareOptions } {
-  const parsed = parseShareArgsOnce(rest, stdoutIsTTY);
+  const parsed = parseShareArgsOnce(rest, stdoutIsTTY, env);
   const problem = flagScopeProblem(rest, parsed.sub);
   return problem ? { sub: { kind: "error", message: problem }, opts: parsed.opts } : parsed;
 }
@@ -406,13 +439,14 @@ export function parseShareArgs(
 function parseShareArgsOnce(
   rest: string[],
   stdoutIsTTY: boolean,
+  env: Record<string, string | undefined>,
 ): { sub: ShareSub; opts: ShareOptions } {
   const show = showFlag(rest);
   const opts: ShareOptions = {
     json: rest.includes("--json"),
     yes: rest.includes("-y") || rest.includes("--yes"),
     show,
-    reveal: revealSecrets(show, stdoutIsTTY),
+    reveal: revealSecrets(show, stdoutIsTTY, env),
     port: flagValue(rest, "--port"),
     mount: "/" + (flagValue(rest, "--path") ?? DEFAULT_TS_PATH).replace(/^\/+|\/+$/g, ""),
   };

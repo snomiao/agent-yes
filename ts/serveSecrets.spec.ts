@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -132,10 +132,27 @@ describe("install: --show and the receipt's rule", () => {
   });
 });
 
+const AGENT_AMBIENT = [
+  "AGENT_YES_PID",
+  "AGENT_YES_AGENT_ID",
+  "CLAUDECODE",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CODEX_THREAD_ID",
+  "CODEX_SANDBOX",
+  "CODEX_CI",
+  "ANTIGRAVITY_AGENT",
+  "CURSOR_AGENT",
+  "GEMINI_CLI",
+  "OPENCODE",
+  "CI",
+  "TERM",
+];
+
 describe("ay serve status", () => {
   let dir: string;
   let out = "";
   let savedHome: string | undefined;
+  let savedAmbient: Record<string, string | undefined> = {};
   let ttyDesc: PropertyDescriptor | undefined;
 
   const status = async (...args: string[]) => {
@@ -151,6 +168,8 @@ describe("ay serve status", () => {
     });
 
   beforeEach(async () => {
+    savedAmbient = Object.fromEntries(AGENT_AMBIENT.map((k) => [k, process.env[k]]));
+    for (const k of AGENT_AMBIENT) delete process.env[k];
     dir = await mkdtemp(path.join(tmpdir(), "ay-serve-secrets-"));
     home.value = dir;
     savedHome = process.env.AGENT_YES_HOME;
@@ -173,6 +192,9 @@ describe("ay serve status", () => {
     vi.unstubAllGlobals();
     if (ttyDesc) Object.defineProperty(process.stdout, "isTTY", ttyDesc);
     else delete (process.stdout as { isTTY?: boolean }).isTTY;
+    for (const k of AGENT_AMBIENT)
+      if (savedAmbient[k] === undefined) delete process.env[k];
+      else process.env[k] = savedAmbient[k];
     if (savedHome === undefined) delete process.env.AGENT_YES_HOME;
     else process.env.AGENT_YES_HOME = savedHome;
     await rm(dir, { recursive: true, force: true });
@@ -186,6 +208,17 @@ describe("ay serve status", () => {
     );
     expect(out).toContain(`share link:   https://agent-yes.com/w/#${ROOM}:***`);
     expect(out).toContain("secrets are masked — add --show to print them");
+  });
+
+  it("agent PTY shell: still masks secrets unless --show is passed", async () => {
+    setTTY(true);
+    process.env.AGENT_YES_PID = "1111";
+    expect(await status()).toBe(0);
+    expect(leaks(out)).toEqual([]);
+    expect(out).toContain("secrets are masked — add --show to print them");
+    expect(await status("--show")).toBe(0);
+    expect(out).toContain(`token:        ${TOK}`);
+    expect(out).toContain(`share link:   ${viewLink}`);
   });
 
   it("--show, or a terminal: in full, as before", async () => {
@@ -310,5 +343,60 @@ describe("ay serve status --json --show with a native service room", () => {
     const { cmdServe } = await import("./serve.ts");
     expect(await cmdServe(["status", "--json"])).toBe(0);
     expect(JSON.parse(writes.join("")).shareLink).toBeNull();
+  });
+
+  it("aligns `ay serve status` and `--json` with a running native WebRTC-only unit on disk", async () => {
+    if (process.platform === "darwin") {
+      const launchAgents = path.join(dir, "Library", "LaunchAgents");
+      await mkdir(launchAgents, { recursive: true });
+      await writeFile(
+        path.join(launchAgents, "com.snomiao.ayrs-serve.plist"),
+        `<plist><dict><key>ProgramArguments</key><array>
+          <string>/x/ay</string><string>serve</string>
+          <string>--webrtc</string><string>--sighost</string><string>s.agent-yes.com</string>
+        </array></dict></plist>`,
+      );
+    } else if (process.platform === "linux") {
+      const systemdDir = path.join(dir, ".config", "systemd", "user");
+      await mkdir(systemdDir, { recursive: true });
+      await writeFile(
+        path.join(systemdDir, "com.snomiao.ayrs-serve.service"),
+        `[Service]\nExecStart='/x/ay' 'serve' '--webrtc' '--sighost' 's.agent-yes.com'\n`,
+      );
+    } else {
+      await writeFile(
+        path.join(dir, "com.snomiao.ayrs-serve.cmd"),
+        `@echo off\r\n:run\r\n"C:\\bin\\ay.exe" "serve" "--webrtc" "--sighost" "s.agent-yes.com" >> log\r\n`,
+      );
+    }
+    await writeFile(
+      path.join(dir, ".share-room-ayrs"),
+      `webrtc://${ROOM}:e1.${VIEW}@s.agent-yes.com`,
+    );
+    fakeAyrs.path = path.join(dir, "fake-ayrs");
+    fakeAyrs.exec = (args) => (args.join(" ") === "serve status" ? "state = running\n" : "");
+    const { cmdServe } = await import("./serve.ts");
+    expect(await cmdServe(["status", "--json"])).toBe(0);
+    const j = JSON.parse(writes.join(""));
+    expect(j).toMatchObject({
+      manager: "native",
+      installed: true,
+      running: true,
+      mode: "webrtc",
+      port: null,
+      args: ["--webrtc", "--sighost", "s.agent-yes.com"],
+      shareLink: `https://agent-yes.com/w/#${ROOM}:***`,
+      shareLinkStale: false,
+    });
+    expect(leaks(writes.join(""))).toEqual([]);
+
+    writes = [];
+    expect(await cmdServe(["status"])).toBe(0);
+    const text = writes.join("");
+    expect(text).toContain("installed:    yes (via native)");
+    expect(text).toContain("running:      yes");
+    expect(text).toContain("mode:         webrtc");
+    expect(text).toContain("http api:     none (webrtc-only)");
+    expect(leaks(text)).toEqual([]);
   });
 });
