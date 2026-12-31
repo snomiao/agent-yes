@@ -10621,8 +10621,7 @@
       "name": "msgs: nothing",
       "args": [
         "msgs"
-      ],
-      "handback": "the port prints other times and another key order"
+      ]
     },
     {
       "name": "msgs: both ways",
@@ -10634,8 +10633,7 @@
         "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
         ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
         ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
-      },
-      "handback": "the port prints other times and another key order"
+      }
     },
     {
       "name": "msgs --json",
@@ -10648,8 +10646,7 @@
         "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
         ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
         ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
-      },
-      "handback": "the port prints other times and another key order"
+      }
     },
     {
       "name": "msgs --in",
@@ -10662,8 +10659,90 @@
         "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
         ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
         ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
-      },
-      "handback": "the port prints other times and another key order"
+      }
+    },
+    {
+      "name": "msgs --out",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "--out"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      }
+    },
+    {
+      "name": "msgs --in --out",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "--in",
+        "--out"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      }
+    },
+    {
+      "name": "msgs -n 1",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "-n",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      }
+    },
+    {
+      "name": "msgs -n1",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "-n1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      }
+    },
+    {
+      "name": "msgs -n 0",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "-n",
+        "0"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      }
+    },
+    {
+      "name": "msgs --in --out --json",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "--in",
+        "--out",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      }
     },
     {
       "name": "msgs: no such agent",
@@ -10680,8 +10759,431 @@
       },
       "setup": [
         "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "msgs: one of several",
+      "args": [
+        "msgs",
+        "claude"
       ],
-      "handback": "the port prints other times and another key order"
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      }
+    },
+    {
+      "name": "msgs --latest",
+      "args": [
+        "msgs",
+        "claude",
+        "--latest"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      }
+    },
+    {
+      "name": "msgs: the one of a directory",
+      "args": [
+        "msgs",
+        "claude",
+        "--cwd=b"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "b/.agent-yes/inbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      }
+    },
+    {
+      "name": "msgs: an agent that has ended",
+      "args": [
+        "msgs",
+        "4194501"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "msgs --all: an agent that has ended",
+      "args": [
+        "msgs",
+        "4194501",
+        "--all"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "msgs: of the agent that asks",
+      "args": [
+        "msgs"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      },
+      "env": {
+        "AGENT_YES_PID": "{{pid:a}}"
+      }
+    },
+    {
+      "name": "msgs: who sent them",
+      "args": [
+        "msgs",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"origin\":\"shell\"}\n{\"at\":1700000000001,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"origin\":\"wire\"}\n{\"at\":1700000000002,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"origin\":\"visitor\"}\n{\"at\":1700000000003,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"origin\":\"wrapper\"}\n{\"at\":1700000000004,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1700000000005,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"from_via\":\"env\"}\n{\"at\":1700000000006,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"from_via\":\"ancestry\"}\n{\"at\":1700000000007,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"from_via\":\"env-uncorroborated\"}\n{\"at\":1700000000008,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"from_via\":\"env-unverified\"}\n{\"at\":1700000000009,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"kind\":\"auto-retry\"}\n{\"at\":1700000000010,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"kind\":\"key\",\"origin\":\"shell\"}\n{\"at\":1700000000011,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"origin\":\"wire\",\"sender_observed\":{\"user\":\"alice\",\"host\":\"alpha\",\"cwd\":\"/repo/alpha\",\"pid\":1111}}\n{\"at\":1700000000012,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\"}\n{\"at\":1700000000013,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":{\"pid\":1111,\"cli\":\"a-cli-with-a-very-long-name\",\"cwd\":\"/repo/alpha\"}}\n",
+        ".agent-yes/outbox.jsonl": ""
+      },
+      "env": {
+        "TZ": "UTC"
+      }
+    },
+    {
+      "name": "msgs --json: who sent them",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"origin\":\"shell\"}\n{\"at\":1700000000001,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"origin\":\"wire\"}\n{\"at\":1700000000002,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"origin\":\"visitor\"}\n{\"at\":1700000000003,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"origin\":\"wrapper\"}\n{\"at\":1700000000004,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1700000000005,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"from_via\":\"env\"}\n{\"at\":1700000000006,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"from_via\":\"ancestry\"}\n{\"at\":1700000000007,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"from_via\":\"env-uncorroborated\"}\n{\"at\":1700000000008,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"from_via\":\"env-unverified\"}\n{\"at\":1700000000009,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"kind\":\"auto-retry\"}\n{\"at\":1700000000010,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"kind\":\"key\",\"origin\":\"shell\"}\n{\"at\":1700000000011,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"origin\":\"wire\",\"sender_observed\":{\"user\":\"alice\",\"host\":\"alpha\",\"cwd\":\"/repo/alpha\",\"pid\":1111}}\n{\"at\":1700000000012,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\"}\n{\"at\":1700000000013,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":{\"pid\":1111,\"cli\":\"a-cli-with-a-very-long-name\",\"cwd\":\"/repo/alpha\"}}\n",
+        ".agent-yes/outbox.jsonl": ""
+      }
+    },
+    {
+      "name": "msgs: what became of them",
+      "args": [
+        "msgs",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"submission\":\"queued\",\"confirmed\":false}\n{\"at\":1700000000001,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"submission\":\"submitted\",\"confirmed\":false,\"remote\":\"far\"}\n{\"at\":1700000000002,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"submission\":\"retired\",\"confirmed\":true,\"remote\":\"\"}\n{\"at\":1700000000003,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"confirmed\":null,\"kind\":\"select\",\"queuedAt\":1700000000000,\"code\":\"esc\"}\n",
+        ".agent-yes/outbox.jsonl": ""
+      },
+      "env": {
+        "TZ": "UTC"
+      }
+    },
+    {
+      "name": "msgs --json: what became of them",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"submission\":\"queued\",\"confirmed\":false}\n{\"at\":1700000000001,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"submission\":\"submitted\",\"confirmed\":false,\"remote\":\"far\"}\n{\"at\":1700000000002,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"submission\":\"retired\",\"confirmed\":true,\"remote\":\"\"}\n{\"at\":1700000000003,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null,\"confirmed\":null,\"kind\":\"select\",\"queuedAt\":1700000000000,\"code\":\"esc\"}\n",
+        ".agent-yes/outbox.jsonl": ""
+      }
+    },
+    {
+      "name": "msgs: what they say",
+      "args": [
+        "msgs",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\" \\n two  lines\\r\\n\\n and\\ta tab ﻿\",\"from\":null}\n{\"at\":1700000000001,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"\",\"from\":null}\n{\"at\":1700000000002,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"from\":null}\n{\"at\":1700000000003,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"from\":null}\n{\"at\":1700000000004,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx👍👍\",\"from\":null}\n{\"at\":1700000000005,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"\\u001b[31mred\\u001b[0m \\u0000 2Jit \",\"from\":null}\n{\"at\":1700000000006,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":{\"cli\":\"\\u001b]0;a title\\u0007\",\"pid\":1111},\"remote\":\"\\u001b[2Jfar\"}\n{\"at\":1700000000007,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"after all of these\",\"from\":null}\n",
+        ".agent-yes/outbox.jsonl": ""
+      },
+      "env": {
+        "TZ": "UTC"
+      }
+    },
+    {
+      "name": "msgs --json: what they say",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\" \\n two  lines\\r\\n\\n and\\ta tab ﻿\",\"from\":null}\n{\"at\":1700000000001,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"\",\"from\":null}\n{\"at\":1700000000002,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"from\":null}\n{\"at\":1700000000003,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"from\":null}\n{\"at\":1700000000004,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx👍👍\",\"from\":null}\n{\"at\":1700000000005,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"\\u001b[31mred\\u001b[0m \\u0000 2Jit \",\"from\":null}\n{\"at\":1700000000006,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":{\"cli\":\"\\u001b]0;a title\\u0007\",\"pid\":1111},\"remote\":\"\\u001b[2Jfar\"}\n{\"at\":1700000000007,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"after all of these\",\"from\":null}\n",
+        ".agent-yes/outbox.jsonl": ""
+      }
+    },
+    {
+      "name": "msgs: when they came",
+      "args": [
+        "msgs",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1699963200000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1700006400000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":0,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":-1,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1700000000000.9,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":9000000000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n",
+        ".agent-yes/outbox.jsonl": ""
+      },
+      "env": {
+        "TZ": "UTC"
+      }
+    },
+    {
+      "name": "msgs --json: when they came",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1699963200000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1700006400000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":0,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":-1,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1700000000000.9,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":9000000000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n",
+        ".agent-yes/outbox.jsonl": ""
+      }
+    },
+    {
+      "name": "msgs: whom they are for",
+      "args": [
+        "msgs",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":1111,\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"the same agent, started again\",\"from\":null}\n{\"at\":1700000000001,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"ffffffffffff\"},\"body\":\"another one\",\"from\":null}\n{\"at\":1700000000002,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\"},\"body\":\"one without an id\",\"from\":null}\n{\"at\":1700000000003,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"\"},\"body\":\"one with an empty id\",\"from\":null}\n{\"at\":1700000000004,\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"body\":\"another one\",\"from\":null}\n{\"at\":1700000000005,\"to\":null,\"body\":\"nobody\",\"from\":null}\n{\"at\":1700000000006,\"to\":\"a\",\"body\":\"nobody\",\"from\":null}\n",
+        ".agent-yes/outbox.jsonl": ""
+      },
+      "env": {
+        "TZ": "UTC"
+      }
+    },
+    {
+      "name": "msgs --json: whom they are for",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":1111,\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"the same agent, started again\",\"from\":null}\n{\"at\":1700000000001,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"ffffffffffff\"},\"body\":\"another one\",\"from\":null}\n{\"at\":1700000000002,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\"},\"body\":\"one without an id\",\"from\":null}\n{\"at\":1700000000003,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"\"},\"body\":\"one with an empty id\",\"from\":null}\n{\"at\":1700000000004,\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"body\":\"another one\",\"from\":null}\n{\"at\":1700000000005,\"to\":null,\"body\":\"nobody\",\"from\":null}\n{\"at\":1700000000006,\"to\":\"a\",\"body\":\"nobody\",\"from\":null}\n",
+        ".agent-yes/outbox.jsonl": ""
+      }
+    },
+    {
+      "name": "msgs: more than fifty",
+      "args": [
+        "msgs",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 0\"}\n{\"at\":1700000000001,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 1\"}\n{\"at\":1700000000002,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 2\"}\n{\"at\":1700000000003,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 3\"}\n{\"at\":1700000000004,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 4\"}\n{\"at\":1700000000005,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 5\"}\n{\"at\":1700000000006,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 6\"}\n{\"at\":1700000000007,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 7\"}\n{\"at\":1700000000008,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 8\"}\n{\"at\":1700000000009,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 9\"}\n{\"at\":1700000000010,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 10\"}\n{\"at\":1700000000011,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 11\"}\n{\"at\":1700000000012,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 12\"}\n{\"at\":1700000000013,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 13\"}\n{\"at\":1700000000014,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 14\"}\n{\"at\":1700000000015,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 15\"}\n{\"at\":1700000000016,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 16\"}\n{\"at\":1700000000017,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 17\"}\n{\"at\":1700000000018,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 18\"}\n{\"at\":1700000000019,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 19\"}\n{\"at\":1700000000020,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 20\"}\n{\"at\":1700000000021,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 21\"}\n{\"at\":1700000000022,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 22\"}\n{\"at\":1700000000023,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 23\"}\n{\"at\":1700000000024,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 24\"}\n{\"at\":1700000000025,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 25\"}\n{\"at\":1700000000026,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 26\"}\n{\"at\":1700000000027,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 27\"}\n{\"at\":1700000000028,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 28\"}\n{\"at\":1700000000029,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 29\"}\n{\"at\":1700000000030,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 30\"}\n{\"at\":1700000000031,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 31\"}\n{\"at\":1700000000032,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 32\"}\n{\"at\":1700000000033,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 33\"}\n{\"at\":1700000000034,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 34\"}\n{\"at\":1700000000035,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 35\"}\n{\"at\":1700000000036,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 36\"}\n{\"at\":1700000000037,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 37\"}\n{\"at\":1700000000038,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 38\"}\n{\"at\":1700000000039,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 39\"}\n{\"at\":1700000000040,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 40\"}\n{\"at\":1700000000041,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 41\"}\n{\"at\":1700000000042,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 42\"}\n{\"at\":1700000000043,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 43\"}\n{\"at\":1700000000044,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 44\"}\n{\"at\":1700000000045,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 45\"}\n{\"at\":1700000000046,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 46\"}\n{\"at\":1700000000047,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 47\"}\n{\"at\":1700000000048,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 48\"}\n{\"at\":1700000000049,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 49\"}\n{\"at\":1700000000050,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 50\"}\n{\"at\":1700000000051,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 51\"}\n{\"at\":1700000000052,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 52\"}\n",
+        ".agent-yes/outbox.jsonl": ""
+      },
+      "env": {
+        "TZ": "UTC"
+      }
+    },
+    {
+      "name": "msgs --json: more than fifty",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 0\"}\n{\"at\":1700000000001,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 1\"}\n{\"at\":1700000000002,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 2\"}\n{\"at\":1700000000003,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 3\"}\n{\"at\":1700000000004,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 4\"}\n{\"at\":1700000000005,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 5\"}\n{\"at\":1700000000006,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 6\"}\n{\"at\":1700000000007,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 7\"}\n{\"at\":1700000000008,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 8\"}\n{\"at\":1700000000009,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 9\"}\n{\"at\":1700000000010,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 10\"}\n{\"at\":1700000000011,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 11\"}\n{\"at\":1700000000012,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 12\"}\n{\"at\":1700000000013,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 13\"}\n{\"at\":1700000000014,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 14\"}\n{\"at\":1700000000015,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 15\"}\n{\"at\":1700000000016,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 16\"}\n{\"at\":1700000000017,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 17\"}\n{\"at\":1700000000018,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 18\"}\n{\"at\":1700000000019,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 19\"}\n{\"at\":1700000000020,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 20\"}\n{\"at\":1700000000021,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 21\"}\n{\"at\":1700000000022,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 22\"}\n{\"at\":1700000000023,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 23\"}\n{\"at\":1700000000024,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 24\"}\n{\"at\":1700000000025,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 25\"}\n{\"at\":1700000000026,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 26\"}\n{\"at\":1700000000027,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 27\"}\n{\"at\":1700000000028,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 28\"}\n{\"at\":1700000000029,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 29\"}\n{\"at\":1700000000030,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 30\"}\n{\"at\":1700000000031,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 31\"}\n{\"at\":1700000000032,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 32\"}\n{\"at\":1700000000033,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 33\"}\n{\"at\":1700000000034,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 34\"}\n{\"at\":1700000000035,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 35\"}\n{\"at\":1700000000036,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 36\"}\n{\"at\":1700000000037,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 37\"}\n{\"at\":1700000000038,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 38\"}\n{\"at\":1700000000039,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 39\"}\n{\"at\":1700000000040,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 40\"}\n{\"at\":1700000000041,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 41\"}\n{\"at\":1700000000042,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 42\"}\n{\"at\":1700000000043,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 43\"}\n{\"at\":1700000000044,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 44\"}\n{\"at\":1700000000045,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 45\"}\n{\"at\":1700000000046,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 46\"}\n{\"at\":1700000000047,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 47\"}\n{\"at\":1700000000048,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 48\"}\n{\"at\":1700000000049,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 49\"}\n{\"at\":1700000000050,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 50\"}\n{\"at\":1700000000051,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 51\"}\n{\"at\":1700000000052,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no. 52\"}\n",
+        ".agent-yes/outbox.jsonl": ""
+      }
+    },
+    {
+      "name": "msgs: sent and got at the same time",
+      "args": [
+        "msgs",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"got\",\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"}}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"body\":\"sent\"}\n"
+      },
+      "env": {
+        "TZ": "UTC"
+      }
+    },
+    {
+      "name": "msgs --json: sent and got at the same time",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"got\",\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"}}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"body\":\"sent\"}\n"
+      }
+    },
+    {
+      "name": "msgs: for an agent without an id",
+      "args": [
+        "msgs",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"for its pid\"}\n{\"at\":1700000000001,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\"},\"body\":\"without an id\"}\n",
+        ".agent-yes/outbox.jsonl": ""
+      },
+      "env": {
+        "TZ": "UTC"
+      }
+    },
+    {
+      "name": "msgs --json: for an agent without an id",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"for its pid\"}\n{\"at\":1700000000001,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\"},\"body\":\"without an id\"}\n",
+        ".agent-yes/outbox.jsonl": ""
+      }
+    },
+    {
+      "name": "msgs: in another time zone",
+      "args": [
+        "msgs",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1699963200000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1700006400000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":0,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":-1,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1700000000000.9,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":9000000000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n{\"at\":1,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"hi\",\"from\":null}\n",
+        ".agent-yes/outbox.jsonl": ""
+      },
+      "env": {
+        "TZ": "Asia/Tokyo"
+      }
+    },
+    {
+      "name": "msgs: of a person",
+      "args": [
+        "msgs"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1,\"from\":null,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"by a person\"}\n{\"at\":2,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"by an agent\"}\n{\"at\":3,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"by nobody knows whom\"}\n{\"at\":4,\"from\":null,\"body\":\"to nobody knows whom\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":5,\"from\":null,\"to\":null,\"body\":\"to nobody\"}\n"
+      }
+    },
+    {
+      "name": "msgs: a broken log",
+      "args": [
+        "msgs",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "﻿{\"at\":1,\"from\":null,\"to\":{\"pid\":\"{{pid:a}}\",\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"the first\"}\n{\"at\":2,\"from\":null,\"to\":\n[1]\n7\nnull\n\n{\"at\":\"3\",\"from\":null,\"to\":{\"pid\":\"{{pid:a}}\",\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"a time that is text\"}\n{\"from\":null,\"to\":{\"pid\":\"{{pid:a}}\",\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"no time\"}\n{\"at\":5,\"from\":null,\"body\":\"to nobody\"}\n  {\"at\":6,\"from\":null,\"to\":{\"pid\":\"{{pid:a}}\",\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"the last\"} \r",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      }
+    },
+    {
+      "name": "msgs: half a message",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "-n",
+        "1.5"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      },
+      "handback": "it knows what to do with it"
+    },
+    {
+      "name": "msgs: two numbers",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "-n",
+        "1",
+        "-n",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      },
+      "handback": "it knows what to do with it"
+    },
+    {
+      "name": "msgs: an unknown option",
+      "args": [
+        "msgs",
+        "{{pid:a}}",
+        "--no-such"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"from\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"please review\\nthe change\",\"wrapped\":true}\n",
+        ".agent-yes/outbox.jsonl": "{\"at\":1700000060000,\"from\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"origin\":\"shell\",\"to\":{\"pid\":{{pid:b}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"623030303030\"},\"kind\":\"key\",\"body\":\"enter\",\"confirmed\":false,\"wrapped\":false}\n"
+      },
+      "handback": "it knows what to do with it"
+    },
+    {
+      "name": "msgs: a message that is no text",
+      "args": [
+        "msgs",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":7,\"from\":null}\n",
+        ".agent-yes/outbox.jsonl": ""
+      },
+      "handback": "it knows what to do with it"
+    },
+    {
+      "name": "msgs: a log that only the JavaScript can read",
+      "args": [
+        "msgs",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        ".agent-yes/inbox.jsonl": "{\"at\":1700000000000,\"to\":{\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"agent_id\":\"613030303030\"},\"body\":\"\\ud800\",\"from\":null}\n",
+        ".agent-yes/outbox.jsonl": ""
+      },
+      "handback": "it knows what to do with it"
     },
     {
       "name": "key: no word",

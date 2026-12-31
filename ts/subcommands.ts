@@ -9688,7 +9688,10 @@ async function cmdMsgs(rest: string[]): Promise<number> {
 
   if (argv.json) {
     for (const { dir, rec } of shown) {
-      process.stdout.write(JSON.stringify({ dir, ...rec }) + "\n");
+      // What JSON leaves as it is of the control characters.
+      const escaped = (c: string) => `\\u00${c.charCodeAt(0).toString(16)}`;
+      const json = JSON.stringify({ dir, ...rec }).replace(/[\x7f-\x9f]/g, escaped);
+      process.stdout.write(`${json}\n`);
     }
     return 0;
   }
@@ -9709,8 +9712,10 @@ async function cmdMsgs(rest: string[]): Promise<number> {
     const flag =
       rec.submission === "queued" ? " (QUEUED)" : rec.confirmed === false ? " (unconfirmed)" : "";
     const tag = rec.kind ? `[${rec.kind}] ` : "";
-    const line = tag + truncate(rec.body.replace(/\s+/g, " "), 100);
-    process.stdout.write(`${when}  ${peer.padEnd(20)}${via}${flag}  ${line}\n`);
+    // What others wrote does not steer this terminal.
+    const plain = (text: string) => text.replace(/\p{Cc}/gu, "");
+    const line = tag + truncate(plain(rec.body.replace(/\s+/g, " ")), 100);
+    process.stdout.write(plain(`${when}  ${peer.padEnd(20)}${via}${flag}  ${line}`) + "\n");
   }
   return 0;
 }

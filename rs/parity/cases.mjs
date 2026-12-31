@@ -1587,8 +1587,145 @@ const mail = {
 add("msgs: nothing", ["msgs"]);
 add("msgs: both ways", ["msgs", "{{pid:a}}"], mail);
 add("msgs --json", ["msgs", "{{pid:a}}", "--json"], mail);
-add("msgs --in", ["msgs", "{{pid:a}}", "--in"], mail);
+for (const options of ["--in", "--out", "--in --out", "-n 1", "-n1", "-n 0", "--in --out --json"])
+  add(`msgs ${options}`, ["msgs", "{{pid:a}}", ...options.split(" ")], mail);
 add("msgs: no such agent", ["msgs", "zzzzzzzz"], fleet);
+add("msgs: one of several", ["msgs", "claude"], mail);
+add("msgs --latest", ["msgs", "claude", "--latest"], mail);
+add("msgs: the one of a directory", ["msgs", "claude", "--cwd=b"], {
+  files: {
+    [`${STATE}/pids.jsonl`]: lines(agent("a", { cwd: "<CWD>" }), agent("b", { cwd: "<CWD>/b" })),
+    "b/.agent-yes/inbox.jsonl": mail.files[".agent-yes/outbox.jsonl"],
+  },
+});
+add("msgs: an agent that has ended", ["msgs", String(GONE[0])], fleet);
+add("msgs --all: an agent that has ended", ["msgs", String(GONE[0]), "--all"], fleet);
+add("msgs: of the agent that asks", ["msgs"], { ...mail, env: { AGENT_YES_PID: "{{pid:a}}" } });
+
+/** Of agent `a`, which got these. */
+const got = (...messages) => ({
+  files: {
+    ...mail.files,
+    ".agent-yes/outbox.jsonl": "",
+    ".agent-yes/inbox.jsonl": lines(
+      ...messages.map((it, at) => ({ at: 1700000000000 + at, to: party("a"), body: "hi", ...it })),
+    ),
+  },
+});
+const { agent_id: _, ...unnamed } = party("a");
+const LETTERS = {
+  "who sent them": got(
+    ...["shell", "wire", "visitor", "wrapper", undefined].map((origin) => ({ from: null, origin })),
+    ...["env", "ancestry", "env-uncorroborated", "env-unverified"].map((from_via) => ({
+      from: party("b"),
+      from_via,
+    })),
+    { from: null, kind: "auto-retry" },
+    { from: null, kind: "key", origin: "shell" },
+    {
+      from: null,
+      origin: "wire",
+      sender_observed: { user: "alice", host: "alpha", cwd: "/repo/alpha", pid: 1111 },
+    },
+    {},
+    { from: { pid: 1111, cli: "a-cli-with-a-very-long-name", cwd: "/repo/alpha" } },
+  ),
+  "what became of them": got(
+    { from: null, submission: "queued", confirmed: false },
+    { from: null, submission: "submitted", confirmed: false, remote: "far" },
+    { from: null, submission: "retired", confirmed: true, remote: "" },
+    { from: null, confirmed: null, kind: "select", queuedAt: 1700000000000, code: "esc" },
+  ),
+  "what they say": got(
+    { from: null, body: " \n two  lines\r\n\n and\ta\u00a0tab \ufeff" },
+    { from: null, body: "" },
+    { from: null, body: "x".repeat(100) },
+    { from: null, body: "x".repeat(101) },
+    { from: null, body: "x".repeat(98) + "👍👍" },
+    { from: null, body: "\u001b[31mred\u001b[0m \u0000 \u009b2Jit \u007f" },
+    { from: { cli: "\u001b]0;a title\u0007", pid: 1111 }, remote: "\u001b[2Jfar" },
+    { from: null, body: "\u009b".repeat(99) + "after all of these" },
+  ),
+  "when they came": got(
+    ...[1700000000000, 1699963200000, 1700006400000, 0, -1, 1700000000000.9, 9e15, 1].map((at) => ({
+      at,
+      from: null,
+    })),
+  ),
+  "whom they are for": got(
+    { from: null, to: { ...party("a"), pid: 1111 }, body: "the same agent, started again" },
+    { from: null, to: { ...party("a"), agent_id: "ffffffffffff" }, body: "another one" },
+    { from: null, to: unnamed, body: "one without an id" },
+    { from: null, to: { ...unnamed, agent_id: "" }, body: "one with an empty id" },
+    { from: null, to: party("b"), body: "another one" },
+    { from: null, to: null, body: "nobody" },
+    { from: null, to: "a", body: "nobody" },
+  ),
+};
+LETTERS["more than fifty"] = got(...Array.from({ length: 53 }, (_, at) => ({ body: `no. ${at}` })));
+const atOnce = got({ from: party("b"), body: "got" });
+atOnce.files[".agent-yes/outbox.jsonl"] = lines({
+  at: 1700000000000,
+  from: party("a"),
+  to: party("b"),
+  body: "sent",
+});
+LETTERS["sent and got at the same time"] = atOnce;
+const nameless = got({ body: "for its pid" }, { to: unnamed, body: "without an id" });
+nameless.files[`${STATE}/pids.jsonl`] = lines(
+  agent("a", { cwd: "<CWD>", agent_id: undefined }),
+  agent("b", { cwd: "<CWD>" }),
+);
+LETTERS["for an agent without an id"] = nameless;
+for (const [name, letters] of Object.entries(LETTERS)) {
+  add(`msgs: ${name}`, ["msgs", "{{pid:a}}"], { ...letters, env: { TZ: "UTC" } });
+  add(`msgs --json: ${name}`, ["msgs", "{{pid:a}}", "--json"], letters);
+}
+add("msgs: in another time zone", ["msgs", "{{pid:a}}"], {
+  ...LETTERS["when they came"],
+  env: { TZ: "Asia/Tokyo" },
+});
+add("msgs: of a person", ["msgs"], {
+  files: {
+    ...fleet.files,
+    ".agent-yes/outbox.jsonl": lines(
+      { at: 1, from: null, to: party("a"), body: "by a person" },
+      { at: 2, from: party("b"), to: party("a"), body: "by an agent" },
+      { at: 3, to: party("a"), body: "by nobody knows whom" },
+      { at: 4, from: null, body: "to nobody knows whom" },
+    ),
+    ".agent-yes/inbox.jsonl": lines({ at: 5, from: null, to: null, body: "to nobody" }),
+  },
+});
+add("msgs: a broken log", ["msgs", "{{pid:a}}"], {
+  files: {
+    ...mail.files,
+    ".agent-yes/inbox.jsonl": [
+      "\ufeff" + JSON.stringify({ at: 1, from: null, to: party("a"), body: "the first" }),
+      '{"at":2,"from":null,"to":',
+      "[1]",
+      "7",
+      "null",
+      "",
+      JSON.stringify({ at: "3", from: null, to: party("a"), body: "a time that is text" }),
+      JSON.stringify({ from: null, to: party("a"), body: "no time" }),
+      JSON.stringify({ at: 5, from: null, body: "to nobody" }),
+      "  " + JSON.stringify({ at: 6, from: null, to: party("a"), body: "the last" }) + " \r",
+    ].join("\n"),
+  },
+});
+for (const [name, args, more] of [
+  ["half a message", ["-n", "1.5"]],
+  ["two numbers", ["-n", "1", "-n", "2"]],
+  ["an unknown option", ["--no-such"]],
+  ["a message that is no text", [], got({ from: null, body: 7 })],
+  ["a log that only the JavaScript can read", [], got({ from: null, body: "\ud800" })],
+])
+  add(`msgs: ${name}`, ["msgs", "{{pid:a}}", ...args], {
+    ...mail,
+    ...more,
+    handback: "it knows what to do with it",
+  });
 
 // ── the errors of the commands that act ──────────────────────────────────────
 
@@ -2245,7 +2382,6 @@ add("send --help", ["send", "--help"]);
 for (const one of cases) {
   const [command] = one.args;
   if (command === "submit" && one.args.length > 1) one.handback = "delivery is the JavaScript's";
-  if (command === "msgs") one.handback = "the port prints other times and another key order";
   if (command === "send") one.handback = "only a message to a live stream session is sent natively";
 }
 const spec = {

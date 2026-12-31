@@ -37,6 +37,7 @@ mod fleet;
 mod follow;
 mod hist;
 pub(crate) mod js;
+mod msgs;
 mod notify;
 mod rows;
 mod screen;
@@ -127,9 +128,7 @@ pub fn dispatch(argv: &[String]) -> Option<CliOutcome> {
         "notifyd" => Some(outcome(notify::notifyd(rest))),
         "todo" => Some(outcome(todo::todo(rest))),
         "select" => Some(outcome(select::select(rest))),
-        // `cli_control` prints other times and another key order than
-        // `ts/subcommands.ts` does, so only the help stays there.
-        "msgs" if !wants_help(rest) => Some(CliOutcome::HandBack),
+        "msgs" => Some(outcome(msgs::msgs(rest))),
         _ => None,
     }
 }
@@ -184,18 +183,6 @@ pub(crate) fn shorten_path(p: &str) -> String {
         }
     }
     p.to_string()
-}
-
-pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        return s.to_string();
-    }
-    if max_chars <= 1 {
-        return "…".to_string();
-    }
-    let mut out: String = s.chars().take(max_chars - 1).collect();
-    out.push('…');
-    out
 }
 
 fn humanize_age(ms: f64) -> String {
