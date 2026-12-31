@@ -437,7 +437,7 @@ Claude Code and Antigravity sign in through their own CLI. Use a separate alias 
 | --- | --- | --- |
 | Claude Code | `CLAUDE_CONFIG_DIR` | `~/.claude/projects` and `history.jsonl` |
 | Antigravity (Unix) | Child `HOME` and `--no-server` | Conversations, summaries, annotations, brain, media and prompt history under `~/.gemini/antigravity-cli` |
-| Codex | Registered `CODEX_HOME` | Local sessions, archives and thread writer locks |
+| Codex | Registered `CODEX_HOME` | Local sessions, archives, titles and writer locks |
 
 Antigravity tools inherit the profile home. Paths such as `~/.ssh` and `~/.gitconfig` resolve there too. The profile directories require symlink support. A conflicting history path stops setup. Concurrent edits to the same conversation are subject to each CLI's locking rules.
 
@@ -493,7 +493,7 @@ In the first example, `work` selects the ay login and `review` selects the Codex
 
 Local Codex profiles share the thread history in `~/.codex`. Run `ay --profile=work codex resume` to open the picker or `ay --profile=work codex resume THREAD_ID` to continue a local thread with that login. Continuing a thread can send its context to the selected account. Cloud threads remain account-specific.
 
-On the first local launch with each profile, ay links its `sessions`, `archived_sessions` and `thread-writer-locks` directories to the default home. Existing files are hard-linked into the shared directories. This requires the same filesystem and permission to create symlinks. The previous directories remain under `.ay-original-*` in the profile home. They can share file contents with the live history. Resolve any conflicting files before retrying. Credentials, settings and SQLite databases stay in the profile home.
+On the first local launch with each profile, ay links its `sessions`, `archived_sessions` and `thread-writer-locks` directories to the default home. Existing session files are hard-linked into the shared directories. The launcher merges newer titles into the shared session index and links the index and its lock. This requires the same filesystem and permission to create symlinks. The previous directories remain under `.ay-original-*` in the profile home. They can share file contents with the live history. Resolve any conflicting files before retrying. Credentials, settings and SQLite databases stay in the profile home.
 
 #### API keys for local Codex
 

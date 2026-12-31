@@ -63,6 +63,144 @@ fn merge(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+fn acquire(path: &Path) -> Result<File> {
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    // Concurrent launches can briefly share a lock across fork, before exec.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25))
+            }
+            Err(e) => return Err(e).context("Codex history migration is busy"),
+        }
+    }
+    Ok(lock)
+}
+#[cfg(unix)]
+use std::os::unix::fs::symlink as link_file;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as link_file;
+
+const INDEX: &str = "session_index.jsonl";
+const INDEX_LOCK: &str = "session_index.jsonl.lock";
+
+// The last row for an ID wins. Keep the complete original files for rollback,
+// and append only newer local titles so a stale profile cannot undo a rename.
+fn merge_titles(shared: &Path, local: &Path) -> Result<()> {
+    use std::io::Write;
+    #[derive(serde::Deserialize)]
+    struct Title {
+        id: String,
+        updated_at: String,
+    }
+    let current = fs::read_to_string(shared)?;
+    let incoming = fs::read_to_string(local)?;
+    let mut latest = std::collections::HashMap::new();
+    let mut additions = Vec::new();
+    for (is_local, lines) in [(false, &current), (true, &incoming)] {
+        for line in lines.lines().filter(|s| !s.trim().is_empty()) {
+            let title: Title = serde_json::from_str(line).context("Invalid Codex session index")?;
+            let updated = chrono::DateTime::parse_from_rfc3339(&title.updated_at)?;
+            if latest.get(&title.id).is_none_or(|time| *time < updated) {
+                latest.insert(title.id, updated);
+                if is_local {
+                    additions.push(line);
+                }
+            }
+        }
+    }
+    if !additions.is_empty() {
+        let mut tmp =
+            tempfile::NamedTempFile::new_in(shared.parent().context("Missing index parent")?)?;
+        tmp.write_all(current.as_bytes())?;
+        if !current.is_empty() && !current.ends_with('\n') {
+            writeln!(tmp)?;
+        }
+        for line in additions {
+            writeln!(tmp, "{line}")?;
+        }
+        tmp.as_file().sync_all()?;
+        tmp.persist(shared)?;
+    }
+    Ok(())
+}
+
+fn share_titles(profile: &Path, default: &Path) -> Result<()> {
+    let local = profile.join(INDEX);
+    let shared = default.join(INDEX);
+    let local_lock = profile.join(INDEX_LOCK);
+    let shared_lock = default.join(INDEX_LOCK);
+    for (from, to) in [(&shared, &local), (&shared_lock, &local_lock)] {
+        ensure!(
+            !from.is_symlink(),
+            "Unexpected Codex index link at {}",
+            from.display()
+        );
+        if to.is_symlink() {
+            ensure!(
+                fs::read_link(to)? == *from,
+                "Unexpected Codex index link at {}",
+                to.display()
+            );
+        }
+    }
+    if local.is_symlink() && local_lock.is_symlink() {
+        return Ok(());
+    }
+    let global = acquire(&shared_lock)?;
+    let private = if !local_lock.is_symlink() {
+        Some(acquire(&local_lock)?)
+    } else {
+        None
+    };
+    if !shared.try_exists()? {
+        tempfile::NamedTempFile::new_in(default)?.persist_noclobber(&shared)?;
+    }
+    if !local.is_symlink() && local.try_exists()? {
+        ensure!(
+            local.is_file() && shared.is_file(),
+            "Expected regular Codex title indexes"
+        );
+        merge_titles(&shared, &local)?;
+    }
+    for (name, from, to) in [
+        (INDEX_LOCK, shared_lock, local_lock),
+        (INDEX, shared, local),
+    ] {
+        if to.is_symlink() {
+            continue;
+        }
+        let backup = profile.join(format!(".ay-original-{name}"));
+        let existed = to.try_exists()?;
+        if existed {
+            ensure!(
+                !backup.try_exists()? && !backup.is_symlink(),
+                "Preserve {} before relinking {}",
+                backup.display(),
+                to.display()
+            );
+            fs::rename(&to, &backup)?;
+        }
+        if let Err(e) = link_file(&from, &to) {
+            if existed && !to.try_exists()? {
+                fs::rename(backup, to)?;
+            }
+            return Err(e.into());
+        }
+    }
+    if let Some(lock) = private {
+        lock.unlock()?;
+    }
+    global.unlock()?;
+    Ok(())
+}
+
 pub fn share(profile: &Path, default: &Path) -> Result<()> {
     fs::create_dir_all(default)?;
     let default = default.canonicalize()?;
@@ -75,22 +213,7 @@ pub fn share(profile: &Path, default: &Path) -> Result<()> {
             "A Codex home cannot be inside a shared history directory"
         );
     }
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(profile.join(".ay-history.lock"))?;
-    // Concurrent launches can briefly share a lock across fork, before exec.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    loop {
-        match lock.try_lock() {
-            Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(25))
-            }
-            Err(e) => return Err(e).context("Codex history migration is busy"),
-        }
-    }
+    let lock = acquire(&profile.join(".ay-history.lock"))?;
     for name in ["thread-writer-locks", "archived_sessions", "sessions"] {
         let local = profile.join(name);
         let shared = default.join(name);
@@ -126,6 +249,7 @@ pub fn share(profile: &Path, default: &Path) -> Result<()> {
             return Err(e).context("Cannot link local Codex history");
         }
     }
+    share_titles(profile, &default)?;
     lock.unlock()?;
     Ok(())
 }
@@ -187,6 +311,38 @@ mod tests {
         assert!(share(&a, &b).is_err());
         assert!(!a.join("sessions").is_symlink());
         assert!(!identical(&a.join("sessions/id"), &b.join("sessions/id"))?);
+        Ok(())
+    }
+    #[test]
+    fn titles_merge_by_time_and_survive_replacing_the_shared_index() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let default = tmp.path().join("default");
+        let local = tmp.path().join("local");
+        fs::create_dir(&default)?;
+        fs::create_dir(&local)?;
+        let row = |id: &str, hour: u8| {
+            format!("{{\"id\":\"{id}\",\"thread_name\":\"test{hour}\",\"updated_at\":\"2026-01-01T0{hour}:00:00Z\"}}\n")
+        };
+        fs::write(default.join(INDEX), row("one", 2))?;
+        let original = row("one", 1) + &row("two", 3);
+        fs::write(local.join(INDEX), &original)?;
+        share(&local, &default)?;
+        share(&local, &default)?;
+        assert_eq!(
+            fs::read_to_string(local.join(INDEX))?,
+            row("one", 2) + &row("two", 3)
+        );
+        assert_eq!(
+            fs::read_to_string(local.join(".ay-original-session_index.jsonl"))?,
+            original
+        );
+        assert_eq!(
+            local.join(INDEX_LOCK).canonicalize()?,
+            default.join(INDEX_LOCK).canonicalize()?
+        );
+        fs::write(default.join("new"), row("one", 4))?;
+        fs::rename(default.join("new"), default.join(INDEX))?;
+        assert_eq!(fs::read_to_string(local.join(INDEX))?, row("one", 4));
         Ok(())
     }
 }
