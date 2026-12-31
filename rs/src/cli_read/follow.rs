@@ -3,9 +3,10 @@
 //! ts/subcommands.ts, and ts/untilMatch.ts.)
 
 use super::js::{self, Js};
+use super::rows::{Rows, KEPT, PAUSE};
 use super::{
     fail, milliseconds, read_global_registry, record_read, terminal_size, write_out, write_stderr,
-    write_stdout, Args, EnrichedRecord, Native, ReadMode,
+    write_stdout, Args, EnrichedRecord, Native, ReadMode, WIDE,
 };
 use crate::pid_store::is_process_alive;
 use crate::terminal::{Terminal, SCROLLBACK};
@@ -22,14 +23,17 @@ const LOOK: Duration = Duration::from_millis(50);
 const ALIVE: Duration = Duration::from_millis(500);
 /// How often a follower says that it still reads (see `ay send`).
 const READING: Duration = Duration::from_secs(30);
-/// Rows that a followed terminal keeps above its screen, at most, and bytes to draw
-/// at a time, which cannot bring as many. (`FOLLOW_SCROLLBACK` and `FOLLOW_PIECE` in
-/// ts/subcommands.ts.)
-const KEPT: usize = 20_000;
-const PIECE: usize = 16 * 1024;
-/// Rows above the cursor in which the newest text is looked for.
-const LOOKBACK: usize = 200;
 const DEFAULT_ROWS: usize = 96;
+/// So much of what was read last is looked for in a log that was cut,
+const LAST: usize = 4 * 1024;
+/// and in so much of its end.
+const CUT: u64 = 4 * 1024 * 1024;
+/// Bytes of a log to read at once,
+const PIECE: u64 = 1024 * 1024;
+/// and to draw before the rows are looked at.
+const DRAWN: usize = 64 * 1024;
+/// How long a follower that ends may go on drawing what it finds.
+const END: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Outcome {
@@ -202,26 +206,70 @@ pub(super) fn printed_in_vain(text: &str) -> Option<i32> {
     Some(i32::from(!gone))
 }
 
-/// A log, and how far it was read.
+/// A log that is read as it grows. It stays open: an agent that ends takes its log
+/// away, and what it wrote last may not have been read.
 pub(super) struct Log<'a> {
     path: &'a str,
+    file: File,
+    /// Where to read on.
     at: u64,
+    /// The end of what was read.
+    last: Vec<u8>,
 }
 
 impl<'a> Log<'a> {
-    pub(super) fn new(path: &'a str, at: u64) -> Self {
-        Log { path, at }
+    pub(super) fn open(path: &'a str) -> std::io::Result<Self> {
+        Ok(Log {
+            path,
+            file: File::open(path)?,
+            at: 0,
+            last: Vec::new(),
+        })
     }
 
+    /// What there is, at most the last `most` bytes.
+    pub(super) fn so_far(&mut self, most: u64) -> std::io::Result<Vec<u8>> {
+        let size = self.file.metadata()?.len();
+        self.at = size.saturating_sub(most);
+        self.read(size - self.at)
+    }
+
+    /// What has come since, or the first of it. An error when that is all and the log
+    /// is gone.
     fn more(&mut self) -> std::io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        if fs::metadata(self.path)?.len() > self.at {
-            let mut file = File::open(self.path)?;
-            file.seek(SeekFrom::Start(self.at))?;
-            file.read_to_end(&mut bytes)?;
-            self.at += bytes.len() as u64;
+        let size = self.file.metadata()?.len();
+        if size < self.at {
+            self.at = self.place_in(size)?;
         }
+        if size == self.at {
+            fs::metadata(self.path)?;
+        }
+        self.read((size - self.at).min(PIECE))
+    }
+
+    fn read(&mut self, count: u64) -> std::io::Result<Vec<u8>> {
+        let bytes = self.read_at(self.at, count)?;
+        self.at += bytes.len() as u64;
+        self.last.extend(&bytes[bytes.len().saturating_sub(LAST)..]);
+        self.last.drain(..self.last.len().saturating_sub(LAST));
         Ok(bytes)
+    }
+
+    fn read_at(&mut self, at: u64, count: u64) -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.file.seek(SeekFrom::Start(at))?;
+        (&self.file).take(count).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// A log that has become too long keeps only its end, in the same file.
+    fn place_in(&mut self, size: u64) -> std::io::Result<u64> {
+        let from = size.saturating_sub(CUT);
+        let end = self.read_at(from, size - from)?;
+        let is_last = |part: &[u8]| part == self.last;
+        let place = end.windows(self.last.len().max(1)).rposition(is_last);
+        let place = place.map(|place| from + (place + self.last.len()) as u64);
+        Ok(place.unwrap_or(size))
     }
 }
 
@@ -250,8 +298,8 @@ impl Decoder {
 
 /// How what is new is shown.
 enum View {
-    /// Row by row, each once the cursor has left it: a spinner or a progress bar
-    /// that is drawn over and over is no news.
+    /// Row by row, each once it is complete: a spinner or a progress bar that is
+    /// drawn over and over is no news.
     Rows(Box<Rows>),
     /// Of a session that is text already. With the line that has begun.
     Transcript(Decoder, String),
@@ -259,75 +307,23 @@ enum View {
     Raw(Decoder),
 }
 
-struct Rows {
-    terminal: Terminal,
-    /// The first row that was not printed, on the normal screen and on the other.
-    next: [usize; 2],
-    /// The last text among the rows that were.
-    newest: Option<String>,
-}
-
-impl Rows {
-    /// Everything `terminal` has up to its cursor was printed, or is as old.
-    fn new(mut terminal: Terminal) -> Self {
-        // What was lost until now is not counted in the row of the cursor.
-        terminal.take_lost();
-        let cursor = terminal.cursor_row();
-        let next = terminal.cursor_rows();
-        let newest = (cursor.saturating_sub(LOOKBACK)..=cursor)
-            .rev()
-            .map(|row| terminal.row(row))
-            .find(|row| !row.is_empty());
-        Rows {
-            terminal,
-            next,
-            newest,
-        }
-    }
-
-    /// Draws what is new, and gives the rows that are complete now.
-    fn feed(&mut self, bytes: &[u8]) -> Vec<String> {
-        let mut new = Vec::new();
-        for piece in bytes.chunks(PIECE) {
-            self.terminal.feed(piece);
-            // With the next one, a row not taken yet could be lost. Else only what was
-            // read is looked at as a whole: a picture can go on in the next piece.
-            let cursor = self.terminal.cursor_rows()[0] + self.terminal.lost();
-            let new_ones = cursor.saturating_sub(self.next[0]);
-            if new_ones > KEPT - PIECE && !self.terminal.is_alternate() {
-                new.extend(self.take());
-            }
-        }
-        new.extend(self.take());
-        new
-    }
-
-    /// The rows the cursor has passed.
-    fn take(&mut self) -> Vec<String> {
-        // Those pushed out of a full history are not counted any more.
-        let [normal, alternate] = &mut self.next;
-        *normal = normal.saturating_sub(self.terminal.take_lost());
-        let cursor = self.terminal.cursor_row();
-        let next = if self.terminal.is_alternate() {
-            alternate
-        } else {
-            // The other screen is a new one each time.
-            *alternate = 0;
-            normal
-        };
-        let first = std::mem::replace(next, cursor);
-        (first..cursor).map(|row| self.terminal.row(row)).collect()
-    }
-}
-
 /// What is shown at first, and then more and more of it.
 struct Follower<'a> {
+    record: &'a EnrichedRecord,
     log: Log<'a>,
+    /// Rows and columns.
+    size: (usize, usize),
     view: View,
     until: Option<Until>,
+    began: Instant,
 }
 
 impl Follower<'_> {
+    /// In ms since it began.
+    fn now(&self) -> u64 {
+        self.began.elapsed().as_millis() as u64
+    }
+
     /// A row or a line that is complete.
     fn line(&mut self, line: &str) {
         if let Some(until) = &mut self.until {
@@ -345,23 +341,30 @@ impl Follower<'_> {
         let text = rows.iter().flat_map(|row| [row, "\n"]).collect::<String>();
         rows.iter().for_each(|row| self.line(row));
         self.show(&text);
-        let newest = rows.into_iter().rfind(|row| !row.is_empty());
-        if let (View::Rows(rows), Some(_)) = (&mut self.view, &newest) {
-            rows.newest = newest;
-        }
     }
 
-    /// Shows what is new. False: the log is not there any more.
-    fn go_on(&mut self) -> bool {
-        let Ok(bytes) = self.log.more() else {
-            return false;
-        };
-        if bytes.is_empty() {
-            return true;
+    /// Shows what is new, and gives how many bytes that was. `None`: there is nothing
+    /// new, and the log is not there any more.
+    fn go_on(&mut self) -> Option<usize> {
+        let bytes = self.log.more().ok()?;
+        let now = self.now();
+        // It is noted before anything is drawn for it.
+        let size = Some(self.record).filter(|_| !bytes.is_empty());
+        let size = size.and_then(terminal_size).unwrap_or(self.size);
+        if let (View::Rows(rows), true) = (&mut self.view, size != self.size) {
+            let new = rows.resize(size, now);
+            self.size = size;
+            self.rows(new);
         }
         match &mut self.view {
+            View::Rows(rows) if bytes.is_empty() => {
+                let new = rows.wait(now);
+                self.rows(new);
+            }
+            _ if bytes.is_empty() => {}
             View::Rows(rows) => {
-                let new = rows.feed(&bytes);
+                let pieces = bytes.chunks(DRAWN);
+                let new = pieces.flat_map(|piece| rows.feed(piece, now)).collect();
                 self.rows(new);
             }
             View::Transcript(decoder, begun) => {
@@ -383,17 +386,21 @@ impl Follower<'_> {
                 }
             }
         }
-        true
+        Some(bytes.len())
+    }
+
+    fn is_decided(&self) -> bool {
+        let until = self.until.as_ref();
+        until.is_some_and(|until| until.decided.is_some())
     }
 
     /// The line that was not complete when it ended.
     fn last_line(&mut self) {
+        let now = self.now();
         match &mut self.view {
             View::Rows(rows) => {
-                let row = rows.terminal.row(rows.terminal.cursor_row());
-                if !row.is_empty() {
-                    self.rows(vec![row]);
-                }
+                let new = rows.finish(now);
+                self.rows(new);
             }
             View::Transcript(_, begun) => {
                 let line = std::mem::take(begun);
@@ -406,13 +413,11 @@ impl Follower<'_> {
     }
 
     /// An agent that ends leaves its log at another path, as text. What it wrote
-    /// last can be only there: what comes after the last row seen complete. False
-    /// if that is not to be found.
-    fn end_of_final_log(&mut self, pid: u32) -> bool {
-        let View::Rows(rows) = &self.view else {
-            return false;
-        };
-        let Some(newest) = rows.newest.clone() else {
+    /// last can be only there. False if nothing in it is known.
+    fn end_of_final_log(&mut self) -> bool {
+        let pid = self.record.record.pid;
+        let now = self.now();
+        let View::Rows(rows) = &mut self.view else {
             return false;
         };
         let registry = read_global_registry().unwrap_or_default();
@@ -431,16 +436,10 @@ impl Follower<'_> {
         let Ok(text) = fs::read(path) else {
             return false;
         };
-        let text = String::from_utf8_lossy(&text);
-        let lines: Vec<&str> = text.split('\n').map(js::trim_end).collect();
-        let Some(at) = lines.iter().rposition(|line| *line == newest) else {
-            return false;
-        };
-        // All of them first: it can be that nobody reads any more what is shown.
-        let new = &lines[at + 1..];
-        new.iter().for_each(|line| self.line(line));
-        self.show(&new.iter().flat_map(|line| [line, "\n"]).collect::<String>());
-        true
+        let new = rows.finish_with(&String::from_utf8_lossy(&text), now);
+        let is_known = new.is_some();
+        self.rows(new.unwrap_or_default());
+        is_known
     }
 }
 
@@ -498,7 +497,7 @@ pub(super) fn end_on_signals(code: i32, before: impl FnOnce() + Send + 'static) 
 }
 
 /// Prints the end of a log (its start for `head`, all of it for `cat`), and then
-/// what comes. `so_far` is what was read of it.
+/// what comes. `so_far` is what `log` had.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn follow(
     record: &EnrichedRecord,
@@ -517,6 +516,7 @@ pub(super) fn follow(
         _ => n.unwrap_or(DEFAULT_ROWS),
     };
 
+    let size = terminal_size(record).unwrap_or(WIDE);
     let plain = argv.has("--plain") || until.is_some() || !std::io::stdout().is_terminal();
     let (lines, view, says): (Vec<String>, View, &str);
     if record.is_stream() {
@@ -531,7 +531,7 @@ pub(super) fn follow(
         view = View::Transcript(Decoder::default(), String::new());
         says = "following transcript... (Ctrl-C / SIGTERM to stop)\n";
     } else {
-        let (rows, cols) = terminal_size(record);
+        let (rows, cols) = size;
         let draw = |scrollback| {
             let mut terminal = Terminal::new(rows, cols, scrollback);
             terminal.feed(&so_far);
@@ -546,8 +546,9 @@ pub(super) fn follow(
         (view, says) = if plain {
             // Not the same one with less history: a cursor that was saved in it is
             // counted from the first row there is.
-            let rows = View::Rows(Box::new(Rows::new(draw(KEPT))));
-            (rows, "following... (plain; Ctrl-C / SIGTERM to stop)\n")
+            let rows = Rows::new(draw(KEPT), &record.record.cli, &so_far);
+            let says = "following... (plain; Ctrl-C / SIGTERM to stop)\n";
+            (View::Rows(Box::new(rows)), says)
         } else {
             (
                 View::Raw(Decoder::default()),
@@ -556,7 +557,15 @@ pub(super) fn follow(
         };
     }
     drop(so_far);
-    let mut follower = Follower { log, view, until };
+    let began = Instant::now();
+    let mut follower = Follower {
+        record,
+        log,
+        size,
+        view,
+        until,
+        began,
+    };
     let waits = follower.until.is_some();
 
     end_on_signals(if waits { 2 } else { 0 }, || {});
@@ -581,40 +590,55 @@ pub(super) fn follow(
     }
     write_stderr(&banner);
 
-    let began = Instant::now();
+    let began = follower.began;
     let (mut looked, mut told, mut dead) = (began, began, false);
-    let (ended, is_there) = loop {
-        // Before the last look at the log: that sees all there was till then.
-        let mut ended = None;
-        if waits && looked.elapsed() >= ALIVE {
+    let mut is_fresh = false;
+    let mut ended = None;
+    // What the agent printed last is what matters when it is gone: that is drawn to
+    // the end, or until the user's timeout. Otherwise a log that grows faster than it
+    // is drawn must not keep the user waiting.
+    let mut deadline = None;
+    let (is_there, is_cut) = loop {
+        // Before the next look at the log: that sees all there was till then.
+        if ended.is_none() && waits && looked.elapsed() >= ALIVE {
             looked = Instant::now();
             let was_dead = std::mem::replace(&mut dead, !is_process_alive(pid));
             ended = (dead && was_dead).then_some(Outcome::Exited);
         }
-        if wait_ms.is_some_and(|ms| began.elapsed().as_secs_f64() * 1000.0 >= ms) {
-            ended = Some(Outcome::TimedOut);
+        let is_late = wait_ms.is_some_and(|ms| began.elapsed().as_secs_f64() * 1000.0 >= ms);
+        if is_late || was_stopped() {
+            ended = Some(match was_stopped() {
+                true => Outcome::Stopped,
+                false => Outcome::TimedOut,
+            });
+            deadline.get_or_insert_with(|| Instant::now() + END);
         }
-        if was_stopped() {
-            ended = Some(Outcome::Stopped);
-        }
-        let is_there = follower.go_on();
-        let until = follower.until.as_ref();
-        if until.is_some_and(|until| until.decided.is_some()) {
-            break (Outcome::Match, true);
-        }
-        if let Some(ended) = ended {
-            break (ended, is_there);
+        let new = follower.go_on();
+        let is_all = new.is_none_or(|bytes| bytes == 0);
+        let is_over = deadline.is_some_and(|deadline| Instant::now() >= deadline);
+        if follower.is_decided() || (ended.is_some() && (is_all || is_over)) {
+            break (new.is_some(), !is_all && is_over);
         }
         if told.elapsed() >= READING {
             told = Instant::now();
             record_read(reader, pid);
         }
-        std::thread::sleep(LOOK);
+        if is_all {
+            // A picture can be complete because nothing more comes.
+            let is_fresh = std::mem::take(&mut is_fresh);
+            let soon = Duration::from_millis(PAUSE + 1);
+            std::thread::sleep(if is_fresh { soon } else { LOOK });
+        } else {
+            is_fresh = true;
+        }
     };
-    // The final log has the last line too, and complete.
-    if !(waits && !is_there && follower.end_of_final_log(pid)) {
+    // The final log has the last line too, and complete. Of a picture that was drawn
+    // by half no line is.
+    let is_shown = waits && !is_there && follower.end_of_final_log();
+    if !is_shown && !is_cut {
         follower.last_line();
     }
+    let ended = ended.unwrap_or(Outcome::Match);
     Ok(follower.until.take().map_or(0, |until| until.report(ended)))
 }
 
@@ -626,73 +650,37 @@ fn last(mut lines: Vec<String>, most: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn rows(of: &str) -> Rows {
-        let mut terminal = Terminal::new(10, 40, KEPT);
-        terminal.feed(of.as_bytes());
-        Rows::new(terminal)
-    }
+    use std::io::Write;
 
     #[test]
-    fn a_row_is_new_once_it_is_complete_however_many_there_are() {
-        let mut rows = rows("an old one\r\n");
-        assert_eq!(rows.newest.as_deref(), Some("an old one"));
-        let text: String = (0..130_000).map(|i| format!("row {i}\r\n")).collect();
-        let (first, rest) = text.split_at(300);
-        let mut new = rows.feed(first.as_bytes());
-        new.extend(rows.feed(rest.as_bytes()));
-        assert_eq!(new.len(), 130_000);
-        let want = |(i, row): (usize, &String)| *row == format!("row {i}");
-        assert!(new.iter().enumerate().all(want));
-        // The history is full by now, and stays so.
-        assert_eq!(rows.feed(b"working 1\rworking 2"), [""; 0]);
-        assert_eq!(rows.feed(b"\r\x1b[Kdone\r\n\r\n"), ["done", ""]);
-        // Each byte can be a row.
-        assert_eq!(rows.feed(&[b'\n'; 60_000]).len(), 60_000);
-    }
+    fn a_log_is_read_on_when_it_was_cut_or_taken_away() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("1111.raw.log");
+        let path = path.to_str().unwrap();
+        let write = |text: &str| {
+            let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+        };
+        fs::write(path, "zero one two ").unwrap();
+        let mut log = Log::open(path).unwrap();
+        assert_eq!(log.so_far(4).unwrap(), b"two ");
+        assert_eq!(log.more().unwrap(), b"");
+        write("three ");
+        assert_eq!(log.more().unwrap(), b"three ");
 
-    #[test]
-    fn what_is_drawn_again_in_place_is_not_new_in_a_long_log() {
-        let mut rows = rows(&"an old one\r\n".repeat(26_000));
-        let row = |i| format!("{}row {i}\x1b[K\r\n", "\x1b[0m".repeat(700));
-        let picture: String = (0..8).map(row).collect();
-        assert_eq!(rows.feed(picture.as_bytes()).len(), 8);
-        let again = format!("\x1b[8A{picture}");
-        assert!(again.len() > PIECE);
-        assert_eq!(rows.feed(again.as_bytes()), [""; 0]);
-    }
+        // In the same file, as the runtimes do it. They keep more than is compared.
+        fs::write(path, "two three four ").unwrap();
+        assert_eq!(log.more().unwrap(), b"four ");
+        // Of what it does not know, nobody can say what is new.
+        fs::write(path, "all new").unwrap();
+        assert_eq!(log.more().unwrap(), b"");
 
-    #[test]
-    fn a_log_can_be_too_long_from_the_start() {
-        let mut rows = rows(&"an old one\r\n".repeat(70_000));
-        assert_eq!(rows.feed(b"a new one\r\n"), ["a new one"]);
-        assert_eq!(rows.feed(b"another\r\n"), ["another"]);
-    }
-
-    #[test]
-    fn rows_from_before_a_full_screen_are_not_new_after_it() {
-        let mut rows = rows("one\r\ntwo\r\n");
-        assert_eq!(rows.feed(b"\x1b[?1049h\x1b[Hmenu\r\n"), ["menu"]);
-        assert_eq!(rows.feed(b"\x1b[?1049lthree\r\n"), ["three"]);
-        assert_eq!(rows.feed(b"\x1b[?1049h\x1b[Hmenu\r\n"), ["menu"]);
-        // Also when it was full when the follow began.
-        let mut later = Rows::new(rows.terminal);
-        assert_eq!(later.feed(b"more\r\n"), ["more"]);
-        assert_eq!(later.feed(b"\x1b[?1049lfour\r\n"), ["four"]);
-    }
-
-    #[test]
-    fn a_full_screen_counts_as_it_is_in_the_end() {
-        let mut rows = rows("an old one\r\n");
-        let state = |i| format!("\x1b[H{}", format!("state {i}\x1b[K\r\n").repeat(8));
-        let states: String = (0..400).map(state).collect();
-        assert!(states.len() > 2 * PIECE);
-        // So many rows before it that they would be taken on their own screen.
-        let many = "x\r\n".repeat(5_000);
-        assert!((KEPT - PIECE..PIECE).contains(&5_000));
-        let new = rows.feed(format!("{many}\x1b[?1049h{states}").as_bytes());
-        assert_eq!(new, ["state 399"; 8]);
-        assert_eq!(rows.feed(b"\x1b[?1049l").len(), 5_000);
+        write(", the last");
+        let mut writer = fs::OpenOptions::new().append(true).open(path).unwrap();
+        fs::remove_file(path).unwrap();
+        writer.write_all(b" words").unwrap();
+        assert_eq!(log.more().unwrap(), b", the last words");
+        assert!(log.more().is_err());
     }
 
     #[test]

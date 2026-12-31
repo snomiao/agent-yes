@@ -459,7 +459,7 @@ pub fn trim_end(s: &str) -> &str {
     s.trim_end_matches(is_space)
 }
 
-fn is_space(c: char) -> bool {
+pub fn is_space(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 

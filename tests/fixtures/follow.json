@@ -1,0 +1,6482 @@
+{
+  "//": "What `ay tail -f` prints of a program that draws, for rs/src/cli_read/rows.rs and ts/followRows.ts. `text`: what is written, with ␛ for ESC and \\n for CR LF. `draw`: every row of the screen, written at its place, with ▣ for an input box of four rows. `draws`: several such pictures, read at once. `size`: rows and columns, of a step: the terminal gets another size before it. `seed`: what was there before. `gives`: the rows printed at that time (in ms) and just after, when nothing more has come. `more`: that is not asked then, since more is coming. `end`: those printed when the follow ends, of `left` if that is the text the agent leaves; null: nothing in it is known.",
+  "cases": [
+    {
+      "name": "rows are printed at once while the cursor only goes down",
+      "size": [5, 40],
+      "seed": {
+        "text": "one\n"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "two\nthr",
+          "gives": ["two"]
+        },
+        {
+          "at": 10,
+          "text": "ee\n50%\r75%",
+          "gives": ["three"]
+        },
+        {
+          "at": 20,
+          "text": "\rdone\n\nfour",
+          "gives": ["done", ""]
+        },
+        {
+          "at": 30,
+          "text": "␛[1A",
+          "gives": []
+        },
+        {
+          "at": 1530,
+          "gives": ["four"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "new rows above an input box",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["● Hello.", "", "● One", "● Two", "● Three", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 100,
+          "draw": ["● One", "● Two", "● Three", "", "● Four", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1599,
+          "gives": []
+        },
+        {
+          "at": 1600,
+          "gives": ["", "● Four"]
+        },
+        {
+          "at": 9000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a row that changes all the time",
+      "size": [12, 40],
+      "seed": {
+        "draw": ["● One", "", "✻ Baking… (1s)", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": ["● One", "", "✻ Baking… (2s)", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "draw": ["● One", "", "✻ Baking… (3s)", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3000,
+          "draw": ["● One", "", "● It is done.", "", "✻ Baked for 3s", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4500,
+          "gives": ["", "● It is done.", "", "✻ Baked for 3s"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a row that is typed out",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["● One", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["● One", "● The", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1400,
+          "draw": ["● One", "● The quick", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2800,
+          "draw": ["● One", "● The quick brown", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4299,
+          "gives": []
+        },
+        {
+          "at": 4300,
+          "gives": ["● The quick brown"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a row that is another one later, and a text that comes again",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["● Run(make)", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["● Run(make)", "  ⎿ Running", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["  ⎿ Running"]
+        },
+        {
+          "at": 2000,
+          "draw": ["● Run(make)", "  ⎿ 3 files", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["  ⎿ 3 files"]
+        },
+        {
+          "at": 4000,
+          "draw": ["● Run(make)", "  ⎿ 3 files", "● Run(test)", "  ⎿ Running", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": ["● Run(test)", "  ⎿ Running"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the same text twice at once",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["● Done", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["● Done", "● Again", "● Done", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["● Again", "● Done"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "rows that are pushed off before they stood still",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["row 1", "row 2", "row 3", "row 4", "▣"]
+      },
+      "steps": [
+        {
+          "at": 100,
+          "draw": ["row 3", "row 4", "row 5", "row 6", "▣"],
+          "gives": []
+        },
+        {
+          "at": 200,
+          "draw": ["row 5", "row 6", "row 7", "row 8", "▣"],
+          "gives": []
+        },
+        {
+          "at": 300,
+          "draw": ["row 7", "row 8", "row 9", "row 10", "▣"],
+          "gives": ["row 5", "row 6"]
+        },
+        {
+          "at": 400,
+          "draw": ["row 9", "row 10", "row 11", "row 12", "▣"],
+          "gives": ["row 7", "row 8"]
+        },
+        {
+          "at": 1800,
+          "gives": ["row 9", "row 10"]
+        }
+      ],
+      "end": ["row 11", "row 12"]
+    },
+    {
+      "name": "somebody looks back, and more is written meanwhile",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["row 11", "row 12", "row 13", "row 14", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["row 9", "row 10", "row 11", "row 12", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1600,
+          "draw": ["row 7", "row 8", "row 9", "row 10", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3200,
+          "draw": ["row 9", "row 10", "row 11", "row 12", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4800,
+          "draw": ["row 13", "row 14", "row 15", "row 16", "▣"],
+          "gives": []
+        },
+        {
+          "at": 6300,
+          "gives": ["row 15", "row 16"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back by a row, and there is none above",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["row 3", "", "row 5", "row 6", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["", "row 3", "", "row 5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1600,
+          "draw": ["row 3", "", "row 5", "row 6", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3200,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back by a row, and there was none at the end",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["row 3", "row 4", "row 5", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["row 2", "row 3", "row 4", "row 5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1600,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a block gets shorter, and rows come back that nobody saw here",
+      "size": [12, 40],
+      "seed": {
+        "draw": ["● One", "● Two", "● Three", "$ make", "  a", "  b", "  c", "tip", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "old 1",
+            "old 2",
+            "old 3",
+            "● One",
+            "● Two",
+            "● Three",
+            "$ make: 3 rows",
+            "tip",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["$ make: 3 rows"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody has looked back, and a new row says what one there said",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["row 3", "row 4", "row 5", "row 6", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["row 1", "row 2", "done", "row 3", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1600,
+          "draw": ["row 4", "row 5", "row 6", "done", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3100,
+          "gives": ["done"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a text that comes often is pushed off before it stood still",
+      "size": [8, 40],
+      "seed": {
+        "text": "done\n1\n2\n3\n4\n5\n──────\n❯ "
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "\r␛[2K␛[A␛[2K6\ndone\n7\n8\n9\n──────\n❯ ",
+          "gives": []
+        },
+        {
+          "at": 100,
+          "text": "\r␛[2K␛[A␛[2K10\n11\n──────\n❯ ",
+          "gives": ["6"]
+        },
+        {
+          "at": 150,
+          "text": "\r␛[2K␛[A␛[2K12\n──────\n❯ ",
+          "gives": ["done"]
+        },
+        {
+          "at": 1650,
+          "gives": ["7", "8", "9", "10", "11", "12"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a text that comes often is the first on the screen now",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["1", "done", "2", "3", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["done", "2", "3", "4", "5", "done", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "draw": ["done", "6", "7", "8", "9", "10", "▣"],
+          "gives": ["4", "5", "done"]
+        },
+        {
+          "at": 1600,
+          "gives": ["6", "7", "8", "9", "10"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a whole screen of new rows, and one from above has the text of one of them",
+      "size": [8, 40],
+      "seed": {
+        "text": "␛[2J␛[Hdone\n1\n2\n3\n4\n5\n6\n7\n8\n9\n␛[25;1H"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["10", "11", "12", "13", "▣"],
+          "gives": []
+        },
+        {
+          "at": 700,
+          "draw": ["done", "14", "15", "16", "▣"],
+          "gives": ["10", "11", "12", "13"]
+        },
+        {
+          "at": 2200,
+          "gives": ["done", "14", "15", "16"]
+        },
+        {
+          "at": 3000,
+          "draw": ["17", "18", "19", "20", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3100,
+          "draw": ["21", "22", "8", "▣"],
+          "gives": ["17", "18", "19", "20"]
+        },
+        {
+          "at": 4600,
+          "gives": ["21", "22", "8"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "much of a new block was in one that is not on the screen any more",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["● One", "$ cd a", "  make all", "  make test", "  make docs", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["● All built", "● Next", "● Good", "● Fine", "● So", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["● All built", "● Next", "● Good", "● Fine", "● So"]
+        },
+        {
+          "at": 1600,
+          "draw": ["● Fine", "● So", "$ cd b", "  make all", "  make test", "  make docs", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3100,
+          "gives": ["$ cd b", "  make all", "  make test", "  make docs"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "new rows above a footer that is all there was",
+      "size": [6, 40],
+      "seed": {
+        "draw": ["", "", "", "", "", "footer"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["one", "two", "", "", "", "footer"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["one", "two"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "new rows push a row down that was the first",
+      "size": [6, 40],
+      "seed": {
+        "text": "␛[Hworking…"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "\r␛[2K● One\nworking…",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "text": "\r␛[2K● Two\nworking…",
+          "gives": ["● One"]
+        },
+        {
+          "at": 3000,
+          "gives": ["● Two"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a picture that is only half drawn when it is looked at",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["row 1", "row 2", "row 3", "row 4", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[1;1H␛[2Krow 2␛[2;1H␛[2Krow 3",
+          "gives": []
+        },
+        {
+          "at": 50,
+          "text": "␛[3;1H␛[2Krow 4␛[4;1H␛[2Krow 5␛[6;3H",
+          "gives": []
+        },
+        {
+          "at": 1550,
+          "gives": ["row 5"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another picture altogether",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["row 1", "row 2", "row 3", "row 4", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["row 21", "row 22", "row 23", "row 24", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["row 21", "row 22", "row 23", "row 24"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a question in the place of the input box",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["● Run(rm x)", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "● Run(rm x)",
+            "",
+            "──────────",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["", "──────────", " Do you want to proceed?", " ❯ 1. Yes", "   2. No"]
+        },
+        {
+          "at": 2000,
+          "draw": ["● Run(rm x)", "  ⎿ removed", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["  ⎿ removed"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "rows printed above a prompt that is drawn again each time",
+      "size": [8, 40],
+      "seed": {
+        "text": "one\ntwo\n──────\n❯ \n──────␛[2K␛[1A␛[2K␛[1A␛[2K\r──────\n❯ \n──────"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[2K␛[1A␛[2K␛[1A␛[2K\rthree\n──────\n❯ \n──────",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["three"]
+        },
+        {
+          "at": 2000,
+          "text": "␛[2K␛[1A␛[2K␛[1A␛[2K\rr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n──────\n❯ \n──────",
+          "gives": ["r1", "r2", "r3", "r4"]
+        },
+        {
+          "at": 3500,
+          "gives": ["r5", "r6", "r7", "r8", "r9"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a history that is cleared and written again in pieces",
+      "size": [6, 40],
+      "seed": {
+        "text": "r1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\nr10\n──────\n❯ "
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[2J␛[3J␛[Hr1\nr2\nr3\n",
+          "gives": []
+        },
+        {
+          "at": 400,
+          "text": "r4\nr5\nr6\nr7\nr8\n",
+          "gives": []
+        },
+        {
+          "at": 800,
+          "text": "r9\nr10\nr11\n\nr12\n──────\n❯ ",
+          "gives": []
+        },
+        {
+          "at": 2300,
+          "gives": ["r11", "", "r12"]
+        },
+        {
+          "at": 2400,
+          "text": "␛[2J␛[3J␛[Hr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\nr10\nr11\n\nr12\n",
+          "gives": []
+        },
+        {
+          "at": 2450,
+          "text": "r13\nr14\nr15\n──────\n❯ ",
+          "gives": []
+        },
+        {
+          "at": 3950,
+          "gives": ["r13", "r14", "r15"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a history that is written again for another width",
+      "size": [8, 40],
+      "seed": {
+        "text": "␛[Haaaa bbbb cccc dddd\nsecond\nthird\n──────\n❯ "
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[2J␛[3J␛[Haaaa bbbb\ncccc dddd\nsecond\nthird\nfourth\n──────\n❯ ",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["fourth"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "cleared for something else",
+      "size": [6, 40],
+      "seed": {
+        "text": "r1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\n$ clear\n"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[H␛[2J␛[3J$ make\nall built\n$ ",
+          "gives": []
+        },
+        {
+          "at": 499,
+          "gives": []
+        },
+        {
+          "at": 500,
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["$ make", "all built"]
+        },
+        {
+          "at": 2100,
+          "text": "again\n1\n2\n3\n4\n5\n6\n",
+          "gives": ["$ again", "1"]
+        }
+      ],
+      "end": ["2", "3", "4", "5", "6"]
+    },
+    {
+      "name": "everything erased and drawn again each time",
+      "size": [6, 40],
+      "seed": {
+        "text": "␛[H␛[2Jrow 1\nrow 2"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[H␛[2Jrow 1\nrow 2\nrow 3",
+          "gives": []
+        },
+        {
+          "at": 100,
+          "text": "␛[H␛[Jrow 1\n",
+          "gives": []
+        },
+        {
+          "at": 200,
+          "text": "row 2\nrow 3\nrow 4\n",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["row 3"]
+        },
+        {
+          "at": 1700,
+          "gives": ["row 4"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "rows that codex puts above its own part of the screen",
+      "cli": "codex",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["• one", "• two", "• three", "• four", "", "› Ask", "", "  90% left"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[1;4r␛[4;1H\n• five␛[r␛[6;3H",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["• five"]
+        },
+        {
+          "at": 1600,
+          "text": "␛[1;4r␛[4;1H\n• six\n• seven\n• eight\n• nine\n• ten␛[r␛[6;3H",
+          "gives": ["• six"]
+        },
+        {
+          "at": 3100,
+          "gives": ["• seven", "• eight", "• nine", "• ten"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another screen and back",
+      "size": [5, 40],
+      "seed": {
+        "text": "one\n"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[?1049h␛[Hmenu\nitem\n",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["menu", "item"]
+        },
+        {
+          "at": 1600,
+          "text": "␛[?1049ltwo\n",
+          "gives": []
+        },
+        {
+          "at": 3100,
+          "gives": ["two"]
+        },
+        {
+          "at": 3200,
+          "text": "␛[?1049h␛[Hmenu\nitem\n",
+          "gives": []
+        },
+        {
+          "at": 4700,
+          "gives": []
+        },
+        {
+          "at": 4800,
+          "text": "␛[?1049l␛[?1049h␛[Hother\nthings\n",
+          "gives": []
+        },
+        {
+          "at": 5300,
+          "gives": []
+        },
+        {
+          "at": 6300,
+          "gives": ["other", "things"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "what is on a screen when it is left",
+      "size": [5, 40],
+      "seed": {
+        "text": "one\n"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "wait␛[?1049h␛[Hmenu\nitem",
+          "gives": ["wait"]
+        },
+        {
+          "at": 100,
+          "text": "␛[?25l␛[2;1Hdone␛[K␛[?1049l␛[?25h\nbye\n",
+          "gives": ["menu", "done"]
+        },
+        {
+          "at": 1600,
+          "gives": ["bye"]
+        },
+        {
+          "at": 1700,
+          "text": "␛[?1047lnot on another␛[?1049h␛[Hmore",
+          "gives": ["not on another"]
+        }
+      ],
+      "end": ["more"]
+    },
+    {
+      "name": "a follow that begins on another screen",
+      "size": [5, 40],
+      "seed": {
+        "text": "1\n2\n3\n4\n5\n6\n7\n␛[?1049h␛[Hpage 1"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[H␛[Kpage 2\n",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["page 2"]
+        },
+        {
+          "at": 1600,
+          "text": "␛[?1049l8\n9\n10\n11\n12\n13\n",
+          "gives": ["8", "9"]
+        },
+        {
+          "at": 3100,
+          "gives": ["10", "11", "12", "13"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "what a command says below the prompt it was typed at",
+      "size": [6, 40],
+      "seed": {
+        "text": "␛[H␛[2J❯ make\n"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "building\n",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["building"]
+        },
+        {
+          "at": 1600,
+          "text": "built\n❯ ",
+          "gives": []
+        },
+        {
+          "at": 3100,
+          "gives": ["built"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a dot that blinks",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["● One", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["● One", "  Run(make)", "▣"],
+          "gives": []
+        },
+        {
+          "at": 600,
+          "draw": ["● One", "● Run(make)", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1200,
+          "draw": ["● One", "  Run(make)", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["● Run(make)"]
+        },
+        {
+          "at": 1800,
+          "draw": ["● One", "● Run(make)", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2400,
+          "draw": ["● One", "● Run(make)", "  ⎿ ok", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3900,
+          "gives": ["  ⎿ ok"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a picture that is read in two pieces",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["row 1", "row 2", "row 3", "row 4", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["row 2", "row 3", "row 4", "row 5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "text": "␛[?25l␛[1;1H␛[2Krow 6␛[2;1H␛[2Krow 7",
+          "gives": []
+        },
+        {
+          "at": 150,
+          "text": "␛[3;1H␛[2Krow 8␛[4;1H␛[2Krow 9␛[6;3H␛[?25h",
+          "gives": ["row 5"]
+        },
+        {
+          "at": 200,
+          "text": "␛[?2026h␛[1;1H␛[2Krow 10",
+          "gives": []
+        },
+        {
+          "at": 1650,
+          "gives": ["row 7", "row 8", "row 9"]
+        }
+      ],
+      "end": ["row 10"]
+    },
+    {
+      "name": "a picture whose end is read in two pieces, and the next one",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[?25l␛[1;1H3␛[2;1H4␛[3;1H5␛[4;1H6␛[?2",
+          "gives": []
+        },
+        {
+          "at": 100,
+          "text": "5h␛[?25l␛[1;1H7␛[2;1H8␛[3;1H9␛[4;1H0␛[m␛[m␛[m␛[m␛[m␛[m␛[m␛[m␛[m␛[m␛[m␛[m␛[m␛[m␛[m␛[m␛[6;3H␛[?25h",
+          "gives": ["5", "6"]
+        },
+        {
+          "at": 1600,
+          "gives": ["7", "8", "9", "0"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a short picture, and the begin of the next one in the same read",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["row 1", "row 2", "row 3", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[4;1Hrow 4␛[?25h␛[?25l␛[1;1H␛[2Krow 5␛[2;1H␛[2Krow 6␛[3;1H␛[2Krow 7",
+          "gives": []
+        },
+        {
+          "at": 50,
+          "text": "␛[4;1H␛[2Krow 8␛[6;3H␛[?25h",
+          "gives": ["row 4"]
+        },
+        {
+          "at": 1550,
+          "gives": ["row 5", "row 6", "row 7", "row 8"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "many pictures that are read at once",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["row 1", "row 2", "row 3", "row 4", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draws": [
+            ["row 3", "row 4", "row 5", "row 6", "▣"],
+            ["row 7", "row 8", "row 9", "row 10", "▣"],
+            ["row 9", "row 10", "row 11", "row 12", "▣"]
+          ],
+          "gives": ["row 5", "row 6", "row 7", "row 8"]
+        },
+        {
+          "at": 1500,
+          "gives": ["row 9", "row 10", "row 11", "row 12"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another size",
+      "size": [8, 40],
+      "seed": {
+        "draw": [
+          "● Two words, and then many more of",
+          "  them in the next row.",
+          "● Three",
+          "  ⎿ ok",
+          "▣"
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["  them in the next row.", "● Three", "  ⎿ ok", "● Four", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "size": [10, 60],
+          "draw": [
+            "● One",
+            "● Two words, and then many more of them in the next row.",
+            "● Three",
+            "  ⎿ ok",
+            "● Four",
+            "● Five",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["● Four"]
+        },
+        {
+          "at": 1600,
+          "gives": ["● Five"]
+        },
+        {
+          "at": 2000,
+          "size": [10, 30],
+          "text": "␛[?25l",
+          "gives": []
+        },
+        {
+          "at": 2050,
+          "draw": [
+            "● One",
+            "● Two words, and then many",
+            "  more of them in the next row.",
+            "● Three",
+            "● Six",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 3550,
+          "gives": ["● Six"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "cleared, and much the same again later",
+      "size": [8, 40],
+      "seed": {
+        "text": "␛[H␛[2J␛[3Jchecking\na.x 1 ok\nb.x 2 ok\nc.x 3 ok\nwaiting\n"
+      },
+      "steps": [
+        {
+          "at": 9000,
+          "text": "␛[H␛[2J␛[3Jchecking\n",
+          "gives": []
+        },
+        {
+          "at": 9500,
+          "gives": []
+        },
+        {
+          "at": 10500,
+          "gives": ["checking"]
+        },
+        {
+          "at": 11000,
+          "text": "a.x 1 ok\nb.x 4 ok\nc.x 3 ok\nwaiting\n",
+          "gives": []
+        },
+        {
+          "at": 12500,
+          "gives": ["a.x 1 ok", "b.x 4 ok", "c.x 3 ok", "waiting"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "cleared, and much more of the same comes before all is there again",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "2", "3", "4", "5", "6", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["5", "6"]
+        },
+        {
+          "at": 2000,
+          "text": "␛[2J",
+          "gives": []
+        },
+        {
+          "at": 2100,
+          "draw": ["6", "7", "8", "9", "10", "11", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2600,
+          "gives": []
+        },
+        {
+          "at": 3600,
+          "gives": ["7", "8", "9", "10", "11"]
+        },
+        {
+          "at": 5000,
+          "draw": ["2", "3", "4", "5", "6", "7", "▣"],
+          "gives": []
+        },
+        {
+          "at": 7000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "cleared, and more comes all the time after what is there again",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["3", "4", "5", "6", "7", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "text": "␛[2J",
+          "gives": []
+        },
+        {
+          "at": 200,
+          "draw": ["5", "6", "7", "8", "9", "▣"],
+          "gives": ["4"]
+        },
+        {
+          "at": 600,
+          "draw": ["8", "9", "10", "11", "12", "▣"],
+          "gives": ["5", "6", "7"]
+        },
+        {
+          "at": 1000,
+          "draw": ["11", "12", "13", "14", "15", "▣"],
+          "gives": ["8", "9", "10"]
+        },
+        {
+          "at": 2500,
+          "gives": ["11", "12", "13", "14", "15"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "cleared, and the only row there was is below new ones",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["working…", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["working…"]
+        },
+        {
+          "at": 1600,
+          "draw": ["▣"],
+          "gives": []
+        },
+        {
+          "at": 1650,
+          "draw": ["● One", "● Two", "working…", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3150,
+          "gives": ["● One", "● Two"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "cleared row by row, and drawn again",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["● One", "● Two", "● Three", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[H␛[m␛[J",
+          "gives": []
+        },
+        {
+          "at": 300,
+          "draw": ["● One", "● Two", "● Three", "● Four", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1800,
+          "gives": ["● Four"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the text that an agent leaves",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["row 1", "row 2", "row 3", "row 4", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["row 3", "row 4", "row 5", "✻ Baking… (1s)", "▣"],
+          "gives": []
+        }
+      ],
+      "end": ["row 5", "", "row 6", "● Done"],
+      "left": "row 1\nrow 2\nrow 3\nrow 4\nrow 5\n\nrow 6\n● Done\n──────────\n❯\n"
+    },
+    {
+      "name": "a text that is about something else",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["row 1", "row 2", "▣"]
+      },
+      "steps": [],
+      "end": null,
+      "left": "nothing\nof this\n"
+    },
+    {
+      "name": "the text that a program leaves",
+      "size": [4, 40],
+      "seed": {
+        "text": "$ make\n"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "one\ntw",
+          "gives": ["one"]
+        }
+      ],
+      "end": ["two", "three"],
+      "left": "$ make\none\ntwo\nthree\n"
+    },
+    {
+      "name": "a program that prints the same rows again and again, after a clear",
+      "size": [5, 40],
+      "cli": "bash",
+      "seed": {
+        "text": "␛[H␛[2J$ loop\n"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "api ok\ndb ok\n",
+          "gives": []
+        },
+        {
+          "at": 1600,
+          "gives": ["api ok", "db ok"]
+        },
+        {
+          "at": 2000,
+          "text": "api ok\ndb ok\n",
+          "gives": []
+        },
+        {
+          "at": 3600,
+          "gives": ["api ok", "db ok"]
+        },
+        {
+          "at": 4000,
+          "text": "api ok\ndb ok\n",
+          "gives": []
+        },
+        {
+          "at": 5600,
+          "gives": ["api ok", "db ok"]
+        },
+        {
+          "at": 6000,
+          "text": "api ok\ndb ok\n",
+          "gives": []
+        },
+        {
+          "at": 7600,
+          "gives": ["api ok", "db ok"]
+        },
+        {
+          "at": 8000,
+          "text": "api ok\ndb ok\n",
+          "gives": []
+        },
+        {
+          "at": 9600,
+          "gives": ["api ok", "db ok"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another size while a program prints the same row again and again",
+      "size": [6, 40],
+      "cli": "bash",
+      "seed": {
+        "text": "waiting\nwaiting\nwaiting\n"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "waiting\n",
+          "gives": ["waiting"]
+        },
+        {
+          "at": 1000,
+          "size": [7, 40],
+          "text": "waiting\n",
+          "gives": ["waiting"]
+        },
+        {
+          "at": 3000,
+          "text": "waiting\nwai",
+          "gives": ["waiting"]
+        },
+        {
+          "at": 5000,
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "size": [7, 30],
+          "text": "ting\n",
+          "gives": ["waiting"]
+        },
+        {
+          "at": 8000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "rows are pushed off fast below a title that stays",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["title", "1", "2", "3", "4", "5", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["title", "4", "5", "6", "7", "8", "▣"],
+          "gives": []
+        },
+        {
+          "at": 50,
+          "draw": ["title", "7", "8", "9", "10", "11", "▣"],
+          "gives": ["6"]
+        },
+        {
+          "at": 100,
+          "draw": ["title", "10", "11", "12", "13", "14", "▣"],
+          "gives": ["7", "8", "9"]
+        },
+        {
+          "at": 1700,
+          "gives": ["10", "11", "12", "13", "14"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back below a title that stays",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["title", "4", "5", "6", "7", "8", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["title", "2", "3", "4", "5", "6", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1600,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another size soon after an answer has come",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["hello", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["hello", "● Now all tests pass, and I am done", "  here.", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 500,
+          "size": [9, 30],
+          "draw": ["hello", "● Now all tests pass, and I", "  am done here.", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2500,
+          "gives": ["● Now all tests pass, and I", "  am done here."]
+        },
+        {
+          "at": 5000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the end of an old row is one by itself in another size",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["hello", "● Now all tests pass and it is done", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "size": [9, 34],
+          "draw": ["hello", "● Now all tests pass and it is", "  done", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 500,
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a row that is typed out where nothing else is",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["● All tests", "", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "draw": ["● All tests pass", "", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 200,
+          "draw": ["● All tests pass but two", "", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1700,
+          "gives": ["● All tests pass but two"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a question that is there twice, but not for long",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["3", "4", "", "Proceed?", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "draw": ["1", "2", "3", "4", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5000,
+          "draw": ["3", "4", "", "Proceed?", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5100,
+          "draw": ["1", "2", "3", "4", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 7000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "what codex leaves below what the user has said",
+      "size": [8, 40],
+      "cli": "codex",
+      "seed": {
+        "text": "␛[H› fix it\n\n› "
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[1G␛[J• Fixed.\n\nToken usage: 12\n",
+          "gives": []
+        },
+        {
+          "at": 1600,
+          "gives": ["", "• Fixed.", "", "Token usage: 12"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "what is printed below an input box that is left",
+      "size": [9, 40],
+      "seed": {
+        "text": "● Hi\n──────\n❯ \n──────␛[1A"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[1B\nTo go on: claude --resume 1\n",
+          "gives": []
+        },
+        {
+          "at": 1600,
+          "gives": ["", "To go on: claude --resume 1"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another screen that shows what was on the first",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["● All tests pass", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[?1049h␛[2;1H● All tests pass\n",
+          "gives": []
+        },
+        {
+          "at": 1600,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a spinner that goes away",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "✻ Baking 0s", "2 files", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "✻ Baking 1s", "2 files", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1000,
+          "draw": ["1", "", "2 files", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "rows come in between a title and a footer",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["title", "footer", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["title", "one", "two", "footer", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["one", "two"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back below a title, and an empty row goes away",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["title", "5", "", "6", "7", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["title", "3", "4", "5", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "draw": ["title", "2", "3", "4", "5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1700,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "rows come in above all that there has been",
+      "size": [10, 40],
+      "seed": {
+        "text": "␛[H␛[2J"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["tip 1", "tip 2", "tip 3", "", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["tip 1", "tip 2", "tip 3"]
+        },
+        {
+          "at": 2000,
+          "draw": ["one", "two", "tip 1", "tip 2", "tip 3", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["one", "two"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back far at once",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["11", "12", "13", "14", "15", "16", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["17", "18", "19", "20", "21", "22", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["17", "18", "19", "20", "21", "22"]
+        },
+        {
+          "at": 2000,
+          "draw": ["6", "7", "8", "9", "10", "11", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back far, and comes back",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["6", "7", "8", "9", "10", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["6", "7", "8", "9", "10"]
+        },
+        {
+          "at": 2000,
+          "draw": ["1", "2", "3", "4", "5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": []
+        },
+        {
+          "at": 4000,
+          "draw": ["6", "7", "8", "9", "10", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a screen of rows is pushed off above one that stays",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["a", "b", "c", "d", "e", "status", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "2", "3", "4", "5", "status", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "draw": ["6", "7", "8", "9", "10", "status", "▣"],
+          "gives": ["1", "2", "3", "4", "5"]
+        },
+        {
+          "at": 1600,
+          "gives": ["6", "7", "8", "9", "10"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a screen of rows is pushed off below a title",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["title", "a", "b", "c", "d", "e", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["title", "1", "2", "3", "4", "5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "draw": ["title", "6", "7", "8", "9", "10", "▣"],
+          "gives": ["1", "2", "3", "4", "5"]
+        },
+        {
+          "at": 1600,
+          "gives": ["6", "7", "8", "9", "10"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a spinner goes away while rows are pushed off",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "✻ Baking 0s", "3", "4", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "2", "✻ Baking 1s", "3", "4", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1000,
+          "draw": ["2", "3", "4", "5", "6", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2500,
+          "gives": ["5", "6"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a row changes while those above it are pushed off",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "✻ Run 1s", "3", "4", "5", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "✻ Run 2s", "3", "4", "5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "draw": ["● Run done", "3", "4", "5", "6", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1600,
+          "gives": ["● Run done", "6"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "rows are pushed off below a title, and each picture begins with a clear",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["title", "a", "b", "c", "d", "e", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[2J",
+          "draw": ["title", "c", "d", "e", "1", "2", "▣"],
+          "gives": []
+        },
+        {
+          "at": 150,
+          "text": "␛[2J",
+          "draw": ["title", "e", "1", "2", "3", "4", "▣"],
+          "gives": []
+        },
+        {
+          "at": 300,
+          "text": "␛[2J",
+          "draw": ["title", "2", "3", "4", "5", "6", "▣"],
+          "gives": ["1"]
+        },
+        {
+          "at": 1650,
+          "gives": ["2", "3", "4"]
+        },
+        {
+          "at": 1800,
+          "gives": ["5", "6"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a short row that comes with another size",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["● ok", "● ok", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "size": [9, 30],
+          "draw": ["● ok", "● ok", "● ok", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["● ok"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a long answer gets another size before it was printed",
+      "size": [12, 40],
+      "seed": {
+        "draw": ["hello", "", "", "", "", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "hello",
+            "● All tests pass now, and the docs say",
+            "  what is new. I have not touched the",
+            "  parser. The next step is yours: merge",
+            "  it when you like, and tell the others.",
+            "",
+            "",
+            "",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 500,
+          "size": [12, 30],
+          "draw": [
+            "hello",
+            "● All tests pass now, and the",
+            "  docs say what is new. I have",
+            "  not touched the parser. The",
+            "  next step is yours: merge it",
+            "  when you like, and tell the",
+            "  others.",
+            "",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "gives": [
+            "● All tests pass now, and the",
+            "  docs say what is new. I have",
+            "  not touched the parser. The",
+            "  next step is yours: merge it",
+            "  when you like, and tell the",
+            "  others."
+          ]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another size on another screen",
+      "size": [9, 40],
+      "seed": {
+        "text": "␛[?1049h",
+        "draw": ["1", "2", "3", "4", "5", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "size": [9, 30],
+          "draw": ["1", "2", "3", "4", "5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "rows are pushed off just before another size",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["4", "5", "6", "7", "8", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "more": true,
+          "text": "␛[1;1H␛[2K7␛[2;1H␛[2K8␛[3;1H␛[2K9␛[4;1H␛[2K10␛[5;1H␛[2K11␛[7;3H",
+          "gives": []
+        },
+        {
+          "at": 110,
+          "size": [6, 40],
+          "draw": ["10", "11", "▣"],
+          "gives": ["6", "7", "8", "9"]
+        },
+        {
+          "at": 1700,
+          "gives": ["10", "11"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a picture that is written in two parts",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["a", "b", "c", "d", "e", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "2", "3", "4", "5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "more": true,
+          "text": "␛[1;1H␛[2K4␛[7;3H",
+          "gives": []
+        },
+        {
+          "at": 110,
+          "gives": []
+        },
+        {
+          "at": 120,
+          "text": "␛[2;1H␛[2K5␛[3;1H␛[2K6␛[4;1H␛[2K7␛[5;1H␛[2K8␛[7;3H",
+          "gives": ["1", "2", "3"]
+        },
+        {
+          "at": 1700,
+          "gives": ["4", "5", "6", "7", "8"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a picture of an agent that writes all the time",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["a", "b", "c", "d", "e", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "2", "3", "4", "5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "more": true,
+          "text": "␛[1;1H␛[2K4␛[2;1H␛[2K5␛[3;1H␛[2K6␛[4;1H␛[2K7␛[5;1H␛[2K8␛[7;3H",
+          "gives": []
+        },
+        {
+          "at": 120,
+          "more": true,
+          "text": "␛[7;3H",
+          "gives": []
+        },
+        {
+          "at": 140,
+          "more": true,
+          "text": "␛[7;3H",
+          "gives": []
+        },
+        {
+          "at": 160,
+          "more": true,
+          "text": "␛[7;3H",
+          "gives": []
+        },
+        {
+          "at": 180,
+          "more": true,
+          "text": "␛[7;3H",
+          "gives": []
+        },
+        {
+          "at": 200,
+          "more": true,
+          "text": "␛[7;3H",
+          "gives": []
+        },
+        {
+          "at": 220,
+          "more": true,
+          "text": "␛[7;3H",
+          "gives": []
+        },
+        {
+          "at": 240,
+          "more": true,
+          "text": "␛[7;3H",
+          "gives": []
+        },
+        {
+          "at": 260,
+          "more": true,
+          "text": "␛[7;3H",
+          "gives": []
+        },
+        {
+          "at": 280,
+          "more": true,
+          "text": "␛[7;3H",
+          "gives": []
+        },
+        {
+          "at": 299,
+          "gives": []
+        },
+        {
+          "at": 300,
+          "gives": ["1", "2", "3"]
+        },
+        {
+          "at": 1790,
+          "gives": ["4", "5", "6", "7", "8"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "cleared for something else, while a clock goes on",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[2J",
+          "draw": ["x", "y", "z", "0:00", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 450,
+          "draw": ["x", "y", "z", "0:01", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 900,
+          "draw": ["x", "y", "z", "0:02", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1350,
+          "draw": ["x", "y", "z", "0:03", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1800,
+          "draw": ["x", "y", "z", "0:04", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2250,
+          "draw": ["x", "y", "z", "0:05", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2700,
+          "draw": ["x", "y", "z", "0:06", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3150,
+          "draw": ["x", "y", "z", "0:07", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3600,
+          "draw": ["x", "y", "z", "0:08", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4050,
+          "draw": ["x", "y", "z", "0:09", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4500,
+          "draw": ["x", "y", "z", "0:10", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4950,
+          "draw": ["x", "y", "z", "0:11", "", "▣"],
+          "gives": ["x", "y", "z"]
+        },
+        {
+          "at": 5400,
+          "draw": ["x", "y", "z", "0:12", "", "▣"],
+          "gives": []
+        }
+      ],
+      "end": ["0:12"]
+    },
+    {
+      "name": "a row comes in above those at the end of an empty screen",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["", "", "", "", "", "2", "3", "4", "5", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["", "", "", "", "", "1", "2", "3", "4", "5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["", "1"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a row comes in at the top of a screen without an input box",
+      "size": [9, 40],
+      "cli": "bash",
+      "seed": {
+        "draw": ["2", "3", "4"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "2", "3", "4"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["1"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a row comes in at the top, far above the input box",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["2", "3", "4", "", "", "", "", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "2", "3", "4", "", "", "", "", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["1"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a hint below the input box that is not set in",
+      "size": [8, 40],
+      "seed": {
+        "text": "␛[H● Hi\n──────\n❯ \n──────\n? for shortcuts␛[2A␛[3G"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[2B\r␛[K5% left␛[2A␛[3G",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "two rows typed to codex",
+      "size": [8, 40],
+      "cli": "codex",
+      "seed": {
+        "text": "␛[H• Hi\n\n› "
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "fix the\n  tests",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a command that is typed after a !",
+      "size": [8, 40],
+      "seed": {
+        "text": "␛[?25l␛[H● Hi\n──────\n❯ \n──────\n"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[3;1H! make␛[5;1H",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "rows below a title that look the same by chance",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["title", "a", "b", "c", "d", "e", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["title", "b", "c", "d", "e", "ok", "▣"],
+          "gives": []
+        },
+        {
+          "at": 50,
+          "draw": ["title", "c", "d", "e", "ok", "1", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "draw": ["title", "e", "ok", "1", "ok", "2", "▣"],
+          "gives": []
+        },
+        {
+          "at": 150,
+          "draw": ["title", "ok", "1", "ok", "2", "3", "▣"],
+          "gives": []
+        },
+        {
+          "at": 200,
+          "draw": ["title", "ok", "2", "3", "4", "5", "▣"],
+          "gives": ["ok", "1"]
+        },
+        {
+          "at": 1700,
+          "gives": ["ok", "2", "3", "4", "5"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a menu that is soon another one, on a screen that is not full",
+      "size": [16, 40],
+      "seed": {
+        "draw": ["hello", "", "", "", "", "", "", "", "", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "hello",
+            "Pick a color",
+            "1. red",
+            "2. green",
+            "3. blue",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 400,
+          "draw": [
+            "hello",
+            "Pick an animal",
+            "1. cat",
+            "2. dog",
+            "3. cow",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1900,
+          "gives": ["Pick an animal", "1. cat", "2. dog", "3. cow"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a title of which only the begin stays",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["title", "one", "a", "b", "c", "d", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["title", "one", "b", "c", "d", "1", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "draw": ["title", "two", "c", "d", "1", "2", "▣"],
+          "gives": ["1"]
+        },
+        {
+          "at": 3000,
+          "gives": ["two", "2"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another screen with something else, and a row that was on the first",
+      "size": [8, 40],
+      "seed": {
+        "draw": ["● All tests pass", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[?1049h␛[1;1HPick one\n1. red\n● All tests pass\n2. blue\n",
+          "gives": []
+        },
+        {
+          "at": 2100,
+          "gives": ["Pick one", "1. red", "● All tests pass", "2. blue"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a new row comes in above a spinner, and a tip below it goes away",
+      "size": [11, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "✻ Baking", "  a tip", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "2", "3", "4", "5", "● Done", "✻ Baking", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["● Done"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the first rows change, and the last one goes away",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["a", "b", "3", "4", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["a", "b"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a larger terminal shows older rows below a title",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["title", "5", "6", "7", "8", "9", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "size": [13, 40],
+          "draw": ["title", "2", "3", "4", "5", "6", "7", "8", "9", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a command that is given again on a screen that was cleared",
+      "size": [8, 40],
+      "cli": "bash",
+      "seed": {
+        "text": "␛[H␛[2J$ "
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "make\n● Done.\n$ ",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["$ make", "● Done."]
+        },
+        {
+          "at": 2000,
+          "text": "␛[H␛[2J$ ",
+          "gives": []
+        },
+        {
+          "at": 2500,
+          "gives": []
+        },
+        {
+          "at": 3000,
+          "text": "make\n",
+          "gives": []
+        },
+        {
+          "at": 3100,
+          "text": "● Done.\n$ ",
+          "gives": []
+        },
+        {
+          "at": 4500,
+          "gives": ["$ make"]
+        },
+        {
+          "at": 4600,
+          "gives": ["● Done."]
+        },
+        {
+          "at": 5000,
+          "text": "␛[H␛[2J$ ",
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": []
+        },
+        {
+          "at": 6000,
+          "text": "make\n● Done.\n$ ",
+          "gives": []
+        },
+        {
+          "at": 7500,
+          "gives": ["$ make", "● Done."]
+        }
+      ],
+      "end": ["$"]
+    },
+    {
+      "name": "a menu that is soon another one, below many rows that stay",
+      "size": [13, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "2", "3", "4", "5", "Pick a color", "1. red", "2. green", "3. blue", "▣"],
+          "gives": []
+        },
+        {
+          "at": 400,
+          "draw": ["1", "2", "3", "4", "5", "Pick an animal", "1. cat", "2. dog", "3. cow", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1900,
+          "gives": ["Pick an animal", "1. cat", "2. dog", "3. cow"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "new rows below a title are pushed off soon, in whole pictures",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["title", "", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draws": [["title", "1", "2", "3", "4", "▣"]],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "draws": [["title", "3", "4", "5", "6", "▣"]],
+          "gives": ["1", "2"]
+        },
+        {
+          "at": 1500,
+          "gives": ["3", "4"]
+        },
+        {
+          "at": 1600,
+          "gives": ["5", "6"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back far below a title, and comes back",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["title", "1", "2", "3", "4", "5", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["title", "6", "7", "8", "9", "10", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["6", "7", "8", "9", "10"]
+        },
+        {
+          "at": 2000,
+          "draw": ["title", "1", "2", "3", "4", "5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": []
+        },
+        {
+          "at": 4000,
+          "draw": ["title", "6", "7", "8", "9", "10", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back, and a text is there that comes often",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "done", "3", "4", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["4", "5", "done", "6", "7", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["5", "done", "6", "7"]
+        },
+        {
+          "at": 2000,
+          "draw": ["0", "1", "2", "done", "3", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a text of which there are two now",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["a", "done", "b", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["done", "x", "done", "y", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["x", "done", "y"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back where each picture begins with a clear",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["6", "7", "8", "9", "10", "11", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[2J",
+          "draw": ["2", "3", "4", "5", "6", "7", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "cleared for something else, just after new rows came",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["3", "4", "5", "6", "7", "▣"],
+          "gives": []
+        },
+        {
+          "at": 100,
+          "text": "␛[2J",
+          "draw": ["x", "6", "y", "z", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 600,
+          "gives": ["7"]
+        },
+        {
+          "at": 1600,
+          "gives": ["x", "6", "y", "z"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the newest row comes first, after a clear",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[2J",
+          "draw": ["e", "d", "c", "b", "a", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["e", "d", "c", "b", "a"]
+        },
+        {
+          "at": 2000,
+          "draw": ["f", "e", "d", "c", "b", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["f"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "all is written again, and begins as the screen did",
+      "size": [7, 40],
+      "seed": {
+        "text": "done\n1\n2\ndone\n4\n5\n6\n──────\n❯ \n──────␛[1A"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[2J␛[3J␛[Hdone\n1\n2\ndone\n4\n5\n6\n7\n──────\n❯ \n──────␛[1A",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["7"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another screen that shows more of what was before",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["4", "5", "6", "7", "8", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛[?1049h",
+          "draw": ["2", "3", "4", "5", "6", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another size while the cursor is at the begin of a row",
+      "size": [6, 40],
+      "cli": "bash",
+      "seed": {
+        "text": ""
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "loading\r",
+          "gives": []
+        },
+        {
+          "at": 100,
+          "size": [6, 30],
+          "text": "\n",
+          "gives": ["loading"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the text that is left begins before all that is known",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["3", "4", "5", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["3", "4", "5", "6", "", "▣"],
+          "gives": []
+        }
+      ],
+      "left": "1\n2\n3\n4\n5\n6\n7",
+      "end": ["6", "7"]
+    },
+    {
+      "name": "somebody looks back below a title of many rows",
+      "size": [12, 40],
+      "seed": {
+        "draw": ["a", "title", "of four", "rows", "5", "6", "7", "8", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["a", "title", "of four", "rows", "6", "7", "8", "9", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["9"]
+        },
+        {
+          "at": 2000,
+          "draw": ["a", "title", "of four", "rows", "3", "4", "5", "6", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a terminal that is reset for something else",
+      "size": [7, 40],
+      "seed": {
+        "text": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n──────\n❯ \n──────␛[1A"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "␛ca\nb\nc\nd\ne\nf\ng\nh\ni\n──────\n❯ \n──────␛[1A",
+          "gives": []
+        },
+        {
+          "at": 500,
+          "gives": ["a", "b", "c", "d", "e"]
+        },
+        {
+          "at": 1500,
+          "gives": ["f", "g", "h", "i"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "new rows above a footer after another size",
+      "size": [8, 40],
+      "seed": {
+        "text": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n✻ Baking\n──────\n❯ \n──────␛[1A"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "size": [11, 40],
+          "text": "␛[H␛[2J1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n✻ Boiling\n──────\n❯ \n──────␛[1A",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["✻ Boiling"]
+        },
+        {
+          "at": 2000,
+          "text": "\r␛[2A␛[Jnew\n✻ Boiling\n──────\n❯ \n──────␛[1A",
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["new"]
+        },
+        {
+          "at": 4000,
+          "text": "\r␛[2A␛[Jnewer\n✻ Boiling\n──────\n❯ \n──────␛[1A",
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": ["newer"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a question that comes again after its answer",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "3. maybe",
+            "esc to cancel",
+            ""
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["", "Do you want it?", "1. yes", "2. no", "3. maybe", "esc to cancel"]
+        },
+        {
+          "at": 2000,
+          "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": []
+        },
+        {
+          "at": 4000,
+          "draw": [
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "3. maybe",
+            "esc to cancel",
+            ""
+          ],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": ["", "Do you want it?", "1. yes", "2. no", "3. maybe", "esc to cancel"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another size, and an agent draws only its input box again",
+      "size": [10, 40],
+      "seed": {
+        "text": "1\n2\n3\n──────\n❯ \n──────␛[1A"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "\r␛[1A␛[J● Done.\n──────\n❯ \n──────␛[1A",
+          "gives": []
+        },
+        {
+          "at": 800,
+          "size": [12, 30],
+          "text": "──────\n❯ \n──────␛[1A",
+          "gives": []
+        },
+        {
+          "at": 1400,
+          "gives": ["● Done."]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another size, and an agent draws only its spinner and its input box again",
+      "size": [10, 40],
+      "seed": {
+        "text": "1\n2\n3\n──────\n❯ \n──────␛[1A"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "text": "\r␛[1A␛[J● Done.\n✻ Baking\n──────\n❯ \n──────␛[1A",
+          "gives": []
+        },
+        {
+          "at": 800,
+          "size": [12, 30],
+          "text": "✻ Boiling\n──────\n❯ \n──────␛[1A",
+          "gives": []
+        },
+        {
+          "at": 1400,
+          "gives": ["● Done."]
+        },
+        {
+          "at": 2400,
+          "gives": ["✻ Boiling"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a question that has its answer, and all is drawn again after a clear",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "3. maybe",
+            "esc to cancel",
+            ""
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["", "Do you want it?", "1. yes", "2. no", "3. maybe", "esc to cancel"]
+        },
+        {
+          "at": 2000,
+          "text": "␛[2J",
+          "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2100,
+          "draw": ["9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2200,
+          "draw": ["17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "▣"],
+          "gives": ["11", "12", "13", "14", "15", "16"]
+        },
+        {
+          "at": 3700,
+          "gives": ["17", "18", "19", "20", "21", "22", "23", "24", "25", "26"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "whole pages are pushed off below a title of many rows",
+      "size": [12, 40],
+      "seed": {
+        "draw": ["a", "title", "of four", "rows", "5", "6", "7", "8", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["a", "title", "of four", "rows", "6", "7", "8", "9", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["9"]
+        },
+        {
+          "at": 2000,
+          "draw": ["a", "title", "of four", "rows", "10", "11", "12", "13", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2300,
+          "draw": ["a", "title", "of four", "rows", "14", "15", "16", "17", "▣"],
+          "gives": ["10", "11", "12", "13"]
+        },
+        {
+          "at": 3800,
+          "gives": ["14", "15", "16", "17"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a command that is typed after a !, above a hint that begins with one",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "──────",
+            "! make && echo ok",
+            "──────",
+            "  ! for bash mode"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["4"]
+        },
+        {
+          "at": 4000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "rows that a question had pushed off, above others that leave room",
+      "size": [22, 40],
+      "seed": {
+        "draw": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8",
+          "9",
+          "10",
+          "11",
+          "12",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "▣"
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11",
+            "12",
+            "",
+            "Do you want it?",
+            "21",
+            "22",
+            "23",
+            "24",
+            "25",
+            "26",
+            "27",
+            "",
+            "esc to cancel",
+            ""
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": [
+            "",
+            "Do you want it?",
+            "21",
+            "22",
+            "23",
+            "24",
+            "25",
+            "26",
+            "27",
+            "",
+            "esc to cancel"
+          ]
+        },
+        {
+          "at": 2000,
+          "draw": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11",
+            "12",
+            "13",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["13"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the same, of a follow that began with the question",
+      "size": [22, 40],
+      "seed": {
+        "draw": [
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8",
+          "9",
+          "10",
+          "11",
+          "12",
+          "",
+          "Do you want it?",
+          "21",
+          "22",
+          "23",
+          "24",
+          "25",
+          "26",
+          "27",
+          "",
+          "esc to cancel",
+          ""
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11",
+            "12",
+            "13",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["13"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a conversation shorter than its question, drawn again after a clear",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["1", "2", "", "", "", "", "", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "1",
+            "2",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "3. maybe",
+            "esc to cancel",
+            "",
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["", "Do you want it?", "1. yes", "2. no", "3. maybe", "esc to cancel"]
+        },
+        {
+          "at": 2000,
+          "text": "␛[2J",
+          "draw": ["1", "2", "3", "", "", "", "", "", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["3"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back while a spinner stays below",
+      "size": [12, 40],
+      "seed": {
+        "draw": ["5", "6", "7", "8", "9", "10", "", "✻ 1s", "▣"]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": ["3", "4", "5", "6", "7", "8", "", "✻ 2s", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "draw": ["1", "2", "3", "4", "5", "6", "", "✻ 3s", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3000,
+          "draw": ["5", "6", "7", "8", "9", "10", "", "✻ 4s", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4000,
+          "draw": ["5", "6", "7", "8", "9", "10", "11", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": ["11"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a table that is cleared and drawn again, with two other rows at its end",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "total 8", "took 2s"]
+      },
+      "steps": [
+        {
+          "at": 2000,
+          "text": "␛[2J",
+          "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "total 9", "took 3s"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["total 9", "took 3s"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a row that comes between others while somebody looks back",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["5", "6", "7", "8", "9", "10", "11", "12", "13", "14"]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": ["2", "3", "4", "5", "6", "7", "8", "9", "10", "11"],
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "draw": ["2", "3", "4", "5", "6", "new", "7", "8", "9", "10"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["new"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back, and a notice comes between the rows of the title",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["title", "main", "5", "6", "7", "8", "9", "10", "11", "12", "▣"]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": ["title", "a notice", "main", "2", "3", "4", "5", "6", "7", "8", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "draw": ["title", "main", "5", "6", "7", "8", "9", "10", "11", "12", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back to a page that was pushed off at once",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "", "✻ Baking", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["21", "22", "23", "24", "25", "26", "27", "28", "", "✻ Baking", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["21", "22", "23", "24", "25", "26", "27", "28"]
+        },
+        {
+          "at": 2000,
+          "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "", "✻ Baking", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3000,
+          "draw": ["21", "22", "23", "24", "25", "26", "27", "28", "", "✻ Baking", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4500,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a picture half drawn, without an input box",
+      "size": [10, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "6", "7", "8"]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "text": "␛[6;1H␛[2K␛[7;1H␛[2K␛[8;1H␛[2K",
+          "gives": []
+        },
+        {
+          "at": 1100,
+          "text": "␛[6;1H6␛[7;1H7␛[8;1H8",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "text": "␛[1;1H␛[2K1",
+          "gives": []
+        },
+        {
+          "at": 3000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a question that comes again right after its answer",
+      "size": [16, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "3. maybe",
+            "esc to cancel"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["", "Do you want it?", "1. yes", "2. no", "3. maybe", "esc to cancel"]
+        },
+        {
+          "at": 2000,
+          "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2150,
+          "draw": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "3. maybe",
+            "esc to cancel"
+          ],
+          "gives": []
+        },
+        {
+          "at": 3700,
+          "gives": ["", "Do you want it?", "1. yes", "2. no", "3. maybe", "esc to cancel"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another size, and a spinner goes on that was there before",
+      "size": [12, 40],
+      "seed": {
+        "text": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n✻ 3s\n──────\n❯ \n──────␛[1A"
+      },
+      "steps": [
+        {
+          "at": 0,
+          "size": [16, 40],
+          "text": "␛[H␛[2J␛[3J1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n✻ 1s\n──────\n❯ \n──────␛[1A",
+          "gives": []
+        },
+        {
+          "at": 1000,
+          "text": "\r␛[2A␛[J✻ 2s\n──────\n❯ \n──────␛[1A",
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "text": "\r␛[2A␛[J✻ 3s\n──────\n❯ \n──────␛[1A",
+          "gives": []
+        }
+      ],
+      "end": ["✻ 3s"]
+    },
+    {
+      "name": "another size, and somebody looks back below a title",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["title", "1", "2", "3", "4", "5", "6", "7", "8", "9", "▣"]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "size": [10, 40],
+          "draw": ["title", "5", "6", "7", "8", "9", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "draw": ["title", "1", "2", "3", "4", "5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back, and the way back is written over the last row",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "▣"]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": [
+            "x",
+            "y",
+            "z",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11          Jump to bottom (ctrl+End) ↓",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 2600,
+          "gives": ["11          Jump to bottom (ctrl+End) ↓"]
+        },
+        {
+          "at": 3000,
+          "draw": ["5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4600,
+          "gives": []
+        },
+        {
+          "at": 5000,
+          "draw": [
+            "x",
+            "y",
+            "z",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11          Jump to bottom (ctrl+End) ↓",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 6000,
+          "draw": ["5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "▣"],
+          "gives": []
+        },
+        {
+          "at": 7600,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the same above a list that stays",
+      "size": [15, 40],
+      "seed": {
+        "draw": ["5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "☐ fix the tests", "▣"]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": [
+            "x",
+            "y",
+            "z",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11          Jump to bottom (ctrl+End) ↓",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 2600,
+          "gives": ["11          Jump to bottom (ctrl+End) ↓"]
+        },
+        {
+          "at": 3000,
+          "draw": ["5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4600,
+          "gives": []
+        },
+        {
+          "at": 5000,
+          "draw": [
+            "x",
+            "y",
+            "z",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11          Jump to bottom (ctrl+End) ↓",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 6000,
+          "draw": ["5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 7600,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a row that comes above a list in the same picture as a question goes",
+      "size": [16, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "☐ fix the tests", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 500,
+          "draw": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "☐ fix the tests",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "3. maybe",
+            "esc to cancel",
+            ""
+          ],
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "gives": ["", "Do you want it?", "1. yes", "2. no", "3. maybe", "esc to cancel"]
+        },
+        {
+          "at": 2700,
+          "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "new", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4200,
+          "gives": ["new"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a question that comes again at the beginning of a conversation",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["1", "", "", "", "", "", "", "", "☐ fix the tests", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "1",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "3. maybe",
+            "esc to cancel",
+            ""
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["", "Do you want it?", "1. yes", "2. no", "3. maybe", "esc to cancel"]
+        },
+        {
+          "at": 2000,
+          "draw": ["1", "✻ Working (2s)", "", "", "", "", "", "", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3000,
+          "draw": ["1", "✻ Working (3s)", "", "", "", "", "", "", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4000,
+          "draw": [
+            "1",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "3. maybe",
+            "esc to cancel",
+            ""
+          ],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": ["", "Do you want it?", "1. yes", "2. no", "3. maybe", "esc to cancel"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back in steps, and the way back is over an empty row twice",
+      "size": [15, 40],
+      "seed": {
+        "draw": ["21", "", "23", "24", "25", "", "27", "28", "29", "30", "☐ fix the tests", "▣"]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": [
+            "18",
+            "19",
+            "20",
+            "21",
+            "",
+            "23",
+            "24",
+            "25",
+            "",
+            "27          Jump to bottom (ctrl+End) ↓",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "draw": [
+            "13",
+            "14",
+            "15",
+            "16",
+            "17",
+            "18",
+            "19",
+            "20",
+            "21",
+            "            Jump to bottom (ctrl+End) ↓",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 3000,
+          "draw": [
+            "17",
+            "18",
+            "19",
+            "20",
+            "21",
+            "",
+            "23",
+            "24",
+            "25",
+            "            Jump to bottom (ctrl+End) ↓",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 4000,
+          "draw": ["21", "", "23", "24", "25", "", "27", "28", "29", "30", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5600,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back above a list by nearly a page",
+      "size": [15, 40],
+      "seed": {
+        "draw": ["21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "☐ fix the tests", "▣"]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": [
+            "13",
+            "14",
+            "15",
+            "16",
+            "17",
+            "18",
+            "19",
+            "20",
+            "21",
+            "22",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 2600,
+          "gives": []
+        },
+        {
+          "at": 3000,
+          "draw": [
+            "21",
+            "22",
+            "23",
+            "24",
+            "25",
+            "26",
+            "27",
+            "28",
+            "29",
+            "30",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 4600,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back above a list, and an empty row goes",
+      "size": [15, 40],
+      "seed": {
+        "draw": ["▌ go", "22", "23", "24", "25", "26", "", "28", "29", "30", "☐ fix the tests", "▣"]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": [
+            "▌ go",
+            "19",
+            "20",
+            "21",
+            "22",
+            "23",
+            "24",
+            "25",
+            "26",
+            "",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "draw": [
+            "▌ go",
+            "18",
+            "19",
+            "20",
+            "21",
+            "22",
+            "23",
+            "24",
+            "25",
+            "26",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 3600,
+          "gives": []
+        },
+        {
+          "at": 4000,
+          "draw": [
+            "▌ go",
+            "22",
+            "23",
+            "24",
+            "25",
+            "26",
+            "",
+            "28",
+            "29",
+            "30",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 5600,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the first rows that come above a list, after spinners",
+      "size": [15, 40],
+      "seed": {
+        "draw": ["1", "", "", "", "", "", "", "", "", "", "☐ fix the tests", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "✻ Working (4s)", "", "", "", "", "", "", "", "", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 500,
+          "draw": ["1", "", "", "", "", "", "", "", "", "", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1000,
+          "draw": ["1", "✻ Working (8s)", "", "", "", "", "", "", "", "", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "draw": ["1", "", "", "", "", "", "", "", "", "", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "draw": ["1", "✻ Working (2s)", "", "", "", "", "", "", "", "", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2500,
+          "draw": ["1", "", "", "", "", "", "", "", "", "", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3000,
+          "draw": ["1", "", "", "", "", "", "", "", "", "", "☒ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4500,
+          "gives": ["", "☒ fix the tests"]
+        },
+        {
+          "at": 5000,
+          "draw": ["1", "", "2", "3", "4", "", "", "", "", "", "☒ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 6500,
+          "gives": ["", "2", "3", "4"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back below a title while the agent begins to work",
+      "size": [16, 40],
+      "seed": {
+        "draw": [
+          "▌ go",
+          "22",
+          "23",
+          "24",
+          "25",
+          "26",
+          "",
+          "28",
+          "29",
+          "30",
+          "",
+          "☐ fix the tests",
+          "▣"
+        ]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": [
+            "▌ go",
+            "19",
+            "20",
+            "21",
+            "22",
+            "23",
+            "24",
+            "25",
+            "26",
+            "            Jump to bottom (ctrl+End) ↓",
+            "✻ Working (2s)",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "draw": [
+            "▌ go",
+            "22",
+            "23",
+            "24",
+            "25",
+            "26",
+            "",
+            "28",
+            "29",
+            "30",
+            "✻ Working (3s)",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 3600,
+          "gives": ["✻ Working (3s)"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "an empty conversation fills the screen at once, above a list",
+      "size": [15, 40],
+      "seed": {
+        "draw": ["☐ fix the tests", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "☐ fix the tests", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the same when one row of the list has changed",
+      "size": [15, 40],
+      "seed": {
+        "draw": ["☐ fix the tests", "☐ build it", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "☐ fix the tests",
+            "☒ build it",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "☒ build it"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a row that comes above a list of three on a small screen",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "☐ fix the tests", "☐ build it", "☐ say so", "", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "☐ fix the tests",
+            "☐ build it",
+            "☐ say so",
+            "",
+            "",
+            "",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["4"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back, and the first row says of which turn",
+      "size": [15, 40],
+      "seed": {
+        "draw": [
+          "▌ go on",
+          "22",
+          "23",
+          "24",
+          "25",
+          "26",
+          "27",
+          "28",
+          "29",
+          "30",
+          "☐ fix the tests",
+          "▣"
+        ]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": [
+            "▌ go",
+            "17",
+            "18",
+            "19",
+            "20",
+            "21",
+            "22",
+            "23",
+            "24",
+            "25",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 2600,
+          "gives": []
+        },
+        {
+          "at": 3000,
+          "draw": [
+            "▌ go on",
+            "22",
+            "23",
+            "24",
+            "25",
+            "26",
+            "27",
+            "28",
+            "29",
+            "30",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 4600,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the first row says of which turn, and another begins while rows are pushed off",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["▌ go", "1", "2", "3", "4", "5", "6", "7", "8", "9", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["▌ go", "5", "6", "7", "8", "9", "10", "11", "12", "13", "▣"],
+          "gives": []
+        },
+        {
+          "at": 300,
+          "draw": ["▌ go on", "11", "12", "13", "14", "15", "16", "17", "18", "19", "▣"],
+          "gives": ["10"]
+        },
+        {
+          "at": 1900,
+          "gives": ["▌ go on", "11", "12", "13", "14", "15", "16", "17", "18", "19"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the first row becomes three, and all below it move down",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["… +3 lines", "2", "3", "4", "5", "6", "", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["a", "b", "c", "2", "3", "4", "5", "6", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["a", "b", "c"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "another size, and the first row below a title is new and becomes two",
+      "size": [12, 60],
+      "seed": {
+        "draw": ["▌ go", "1", "2", "3", "4", "5", "6", "7", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "▌ go",
+            "a row that does not fit into the next size",
+            "11",
+            "12",
+            "13",
+            "14",
+            "15",
+            "16",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 500,
+          "size": [13, 24],
+          "draw": [
+            "▌ go",
+            "a row that does not",
+            "fit into the next size",
+            "11",
+            "12",
+            "13",
+            "14",
+            "15",
+            "16",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 2100,
+          "gives": [
+            "a row that does not",
+            "fit into the next size",
+            "11",
+            "12",
+            "13",
+            "14",
+            "15",
+            "16"
+          ]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the first row says of which turn, and one in the middle changes with it",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["▌ go", "1", "2", "3", "4", "5", "idle", "6", "7", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["▌ go", "2", "3", "4", "5", "idle", "6", "7", "8", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["8"]
+        },
+        {
+          "at": 2000,
+          "draw": ["▌ go on", "2", "3", "4", "5", "busy", "6", "7", "8", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3600,
+          "gives": ["▌ go on", "busy"]
+        },
+        {
+          "at": 4000,
+          "draw": ["▌ go on", "2", "3", "4", "5", "idle", "6", "7", "8", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5600,
+          "gives": ["idle"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a page is pushed off by one with few rows of text",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "▣"],
+          "gives": []
+        },
+        {
+          "at": 300,
+          "draw": ["21", "", "", "22", "", "", "23", "", "", "24", "▣"],
+          "gives": ["11", "12", "13", "14", "15", "16", "17", "18", "19", "20"]
+        },
+        {
+          "at": 1900,
+          "gives": ["21", "", "22", "", "23", "", "24"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a short conversation at the end of the screen is pushed off by a page",
+      "size": [20, 40],
+      "seed": {
+        "draw": ["", "", "", "", "", "", "", "", "", "", "", "", "1", "2", "3", "4", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["", "", "", "", "", "", "", "", "", "", "", "1", "2", "3", "4", "5", "▣"],
+          "gives": []
+        },
+        {
+          "at": 300,
+          "draw": [
+            "11",
+            "12",
+            "13",
+            "14",
+            "15",
+            "16",
+            "17",
+            "18",
+            "19",
+            "20",
+            "21",
+            "22",
+            "23",
+            "24",
+            "25",
+            "26",
+            "▣"
+          ],
+          "gives": ["5"]
+        },
+        {
+          "at": 1900,
+          "gives": [
+            "11",
+            "12",
+            "13",
+            "14",
+            "15",
+            "16",
+            "17",
+            "18",
+            "19",
+            "20",
+            "21",
+            "22",
+            "23",
+            "24",
+            "25",
+            "26"
+          ]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a question that was there before the follow has its answer, below a title",
+      "size": [16, 40],
+      "seed": {
+        "draw": [
+          "▌ go",
+          "",
+          "26",
+          "27",
+          "28",
+          "29",
+          "30",
+          "",
+          "Do you want it?",
+          "1. yes",
+          "2. no",
+          "3. maybe",
+          "4. never",
+          "5. ask me later",
+          "",
+          "esc to cancel"
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "▌ go",
+            "",
+            "26",
+            "27",
+            "28",
+            "29",
+            "30",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "3. maybe",
+            "4. never",
+            "5. ask me later",
+            "",
+            "esc to cancel"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1000,
+          "draw": ["▌ go", "", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2600,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a question above which a list stays has its answer, and a row comes",
+      "size": [20, 40],
+      "seed": {
+        "draw": [
+          "1",
+          "2",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "☐ fix the tests",
+          "☐ build it",
+          "☐ say so",
+          "☐ look at it",
+          "☐ tell them",
+          "",
+          "Do you want it?",
+          "1. yes",
+          "2. no",
+          "3. maybe",
+          "esc to cancel",
+          ""
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "1",
+            "2",
+            "3",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "☐ fix the tests",
+            "☐ build it",
+            "☐ say so",
+            "☐ look at it",
+            "☐ tell them",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["3"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a question that hid a list has its answer, and a row comes; then it asks again",
+      "size": [20, 40],
+      "seed": {
+        "draw": [
+          "1",
+          "2",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "☐ fix the tests",
+          "☐ build it",
+          "☐ say so",
+          "☐ look at it",
+          "☐ tell them",
+          "▣"
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "1",
+            "2",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "3. maybe",
+            "esc to cancel",
+            ""
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["", "Do you want it?", "1. yes", "2. no", "3. maybe", "esc to cancel"]
+        },
+        {
+          "at": 2000,
+          "draw": [
+            "1",
+            "2",
+            "3",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "☐ fix the tests",
+            "☐ build it",
+            "☐ say so",
+            "☐ look at it",
+            "☐ tell them",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["3"]
+        },
+        {
+          "at": 4000,
+          "draw": [
+            "1",
+            "2",
+            "3",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "3. maybe",
+            "esc to cancel",
+            ""
+          ],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": ["", "Do you want it?", "1. yes", "2. no", "3. maybe", "esc to cancel"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "below a title of four rows a page is pushed off by one with few rows of text",
+      "size": [17, 40],
+      "seed": {
+        "draw": ["▌ go", "───", "Tips", "───", "1", "2", "3", "4", "5", "6", "7", "8", "9", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["▌ go", "───", "Tips", "───", "2", "3", "4", "5", "6", "7", "8", "9", "10", "▣"],
+          "gives": []
+        },
+        {
+          "at": 300,
+          "draw": [
+            "▌ go",
+            "───",
+            "Tips",
+            "───",
+            "11",
+            "12",
+            "13",
+            "14",
+            "15",
+            "16",
+            "17",
+            "18",
+            "19",
+            "▣"
+          ],
+          "gives": ["10"]
+        },
+        {
+          "at": 600,
+          "draw": ["▌ go", "───", "Tips", "───", "20", "", "", "21", "", "", "22", "", "23", "▣"],
+          "gives": ["11", "12", "13", "14", "15", "16", "17", "18", "19"]
+        },
+        {
+          "at": 2200,
+          "gives": ["20", "", "21", "", "22", "", "23"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back in steps over empty rows, and the first row says of which turn",
+      "size": [15, 40],
+      "seed": {
+        "draw": ["▌ go on", "22", "23", "24", "25", "", "", "", "29", "30", "☐ fix the tests", "▣"]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": [
+            "▌ go on",
+            "20",
+            "21",
+            "22",
+            "23",
+            "24",
+            "25",
+            "",
+            "",
+            "",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "draw": [
+            "▌ go",
+            "17",
+            "18",
+            "19",
+            "20",
+            "21",
+            "22",
+            "23",
+            "24",
+            "25",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 3100,
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "draw": [
+            "▌ go on",
+            "22",
+            "23",
+            "24",
+            "25",
+            "",
+            "",
+            "",
+            "29",
+            "30",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 5100,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back by two rows while the agent works, and the first row says of which turn",
+      "size": [16, 40],
+      "seed": {
+        "draw": [
+          "▌ go on",
+          "22",
+          "23",
+          "24",
+          "25",
+          "26",
+          "27",
+          "28",
+          "29",
+          "30",
+          "",
+          "☐ fix the tests",
+          "▣"
+        ]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": [
+            "▌ go",
+            "20",
+            "21",
+            "22",
+            "23",
+            "24",
+            "25",
+            "26",
+            "27",
+            "28          Jump to bottom (ctrl+End) ↓",
+            "✻ Working (2s)",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 2600,
+          "gives": ["28          Jump to bottom (ctrl+End) ↓", "✻ Working (2s)"]
+        },
+        {
+          "at": 3000,
+          "draw": [
+            "▌ go on",
+            "22",
+            "23",
+            "24",
+            "25",
+            "26",
+            "27",
+            "28",
+            "29",
+            "30",
+            "",
+            "☐ fix the tests",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 4600,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a row comes with an answer, above a list and below room",
+      "size": [20, 40],
+      "seed": {
+        "draw": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "1",
+          "☐ fix the tests",
+          "☐ build it",
+          "☐ say so",
+          "☐ look at it",
+          "☐ tell them",
+          "",
+          "Do you want it?",
+          "1. yes",
+          "2. no",
+          "esc to cancel"
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "1",
+            "2",
+            "☐ fix the tests",
+            "☐ build it",
+            "☐ say so",
+            "☐ look at it",
+            "☐ tell them",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["2"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back to the turn before, which gives the title its name again",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["▌ first", "21", "22", "23", "24", "25", "26", "27", "28", "29", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["▌ first", "24", "25", "26", "27", "28", "29", "30", "31", "32", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["30", "31", "32"]
+        },
+        {
+          "at": 2000,
+          "draw": ["▌ second", "28", "29", "30", "31", "32", "33", "34", "35", "36", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["▌ second", "33", "34", "35", "36"]
+        },
+        {
+          "at": 4000,
+          "draw": ["▌ second", "24", "25", "26", "27", "28", "29", "30", "31", "32", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4400,
+          "draw": ["▌ first", "18", "19", "20", "21", "22", "23", "24", "25", "26", "▣"],
+          "gives": []
+        },
+        {
+          "at": 6000,
+          "gives": []
+        },
+        {
+          "at": 6300,
+          "draw": ["▌ second", "28", "29", "30", "31", "32", "33", "34", "35", "36", "▣"],
+          "gives": []
+        },
+        {
+          "at": 8000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back past the prompt that gives the title its name",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["▌ second", "21", "22", "23", "24", "25", "26", "27", "28", "29", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["▌ second", "23", "24", "25", "26", "27", "28", "29", "30", "31", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["30", "31"]
+        },
+        {
+          "at": 2000,
+          "draw": ["▌ first", "15", "16", "▌ second", "19", "20", "21", "22", "23", "24", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": []
+        },
+        {
+          "at": 4000,
+          "draw": ["▌ second", "23", "24", "25", "26", "27", "28", "29", "30", "31", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a row comes with an answer, and only the list below it moves",
+      "size": [20, 40],
+      "seed": {
+        "draw": [
+          "▌ go",
+          "",
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8",
+          "",
+          "☐ fix the tests",
+          "☐ build it",
+          "☐ say so",
+          "☐ look at it",
+          "☐ tell them",
+          "▣"
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "▌ go",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "",
+            "☐ fix the tests",
+            "☐ build it",
+            "☐ say so",
+            "☐ look at it",
+            "☐ tell them",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "esc to cancel",
+            ""
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["Do you want it?", "1. yes", "2. no", "esc to cancel"]
+        },
+        {
+          "at": 2000,
+          "draw": [
+            "▌ go",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "",
+            "☐ fix the tests",
+            "☐ build it",
+            "☐ say so",
+            "☐ look at it",
+            "☐ tell them",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["9"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "the third row comes with an answer, and only the list below it moves",
+      "size": [14, 40],
+      "seed": {
+        "draw": [
+          "▌ go",
+          "",
+          "1",
+          "2",
+          "",
+          "☐ fix the tests",
+          "☐ build it",
+          "☐ say so",
+          "☐ look at it",
+          "☐ tell them",
+          "▣"
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "▌ go",
+            "1",
+            "2",
+            "",
+            "☐ fix the tests",
+            "☐ build it",
+            "☐ say so",
+            "☐ look at it",
+            "☐ tell them",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "esc to cancel",
+            ""
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["Do you want it?", "1. yes", "2. no", "esc to cancel"]
+        },
+        {
+          "at": 2000,
+          "draw": [
+            "▌ go",
+            "1",
+            "2",
+            "3",
+            "",
+            "☐ fix the tests",
+            "☐ build it",
+            "☐ say so",
+            "☐ look at it",
+            "☐ tell them",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["3"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a question hides a list, and more rows from above come back than were pushed off",
+      "size": [20, 40],
+      "seed": {
+        "draw": [
+          "5",
+          "6",
+          "7",
+          "8",
+          "9",
+          "10",
+          "11",
+          "12",
+          "13",
+          "14",
+          "15",
+          "☐ fix the tests",
+          "☐ build it",
+          "☐ say so",
+          "☐ look at it",
+          "☐ tell them",
+          "▣"
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11",
+            "12",
+            "13",
+            "14",
+            "15",
+            "16",
+            "☐ fix the tests",
+            "☐ build it",
+            "☐ say so",
+            "☐ look at it",
+            "☐ tell them",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["16"]
+        },
+        {
+          "at": 2000,
+          "draw": [
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11",
+            "12",
+            "13",
+            "14",
+            "15",
+            "16",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "3. maybe",
+            "esc to cancel",
+            ""
+          ],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["", "Do you want it?", "1. yes", "2. no", "3. maybe", "esc to cancel"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back, and the first of the two rows of the title says of which turn",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["▌ second", "  main", "21", "22", "23", "24", "25", "26", "27", "28", "▣"]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": ["▌ first", "  main", "17", "18", "19", "20", "21", "22", "23", "24", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2600,
+          "gives": []
+        },
+        {
+          "at": 3000,
+          "draw": ["▌ second", "  main", "21", "22", "23", "24", "25", "26", "27", "28", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4600,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a question has its answer, and a result comes above a list that is longer than the rest",
+      "size": [24, 40],
+      "seed": {
+        "draw": [
+          "",
+          "34",
+          "",
+          "35",
+          "",
+          "36",
+          "",
+          "37",
+          "",
+          "38",
+          "",
+          "39",
+          "> test",
+          "☐ a",
+          "☐ b",
+          "☐ c",
+          "☐ d",
+          "☐ e",
+          "☐ f",
+          "",
+          "▣"
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "",
+            "37",
+            "",
+            "38",
+            "",
+            "39",
+            "> test",
+            "☐ a",
+            "☐ b",
+            "☐ c",
+            "☐ d",
+            "☐ e",
+            "☐ f",
+            "",
+            "",
+            "run it?",
+            "",
+            "  the tests",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "",
+            "esc to cancel"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1000,
+          "draw": [
+            "34",
+            "",
+            "35",
+            "",
+            "36",
+            "",
+            "37",
+            "",
+            "38",
+            "",
+            "39",
+            "> test",
+            "all pass",
+            "☐ a",
+            "☐ b",
+            "☐ c",
+            "☐ d",
+            "☐ e",
+            "☐ f",
+            "",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 2600,
+          "gives": ["all pass"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a result comes above a long list, in a follow that began with the question",
+      "size": [24, 40],
+      "seed": {
+        "draw": [
+          "",
+          "37",
+          "",
+          "38",
+          "",
+          "39",
+          "> test",
+          "☐ a",
+          "☐ b",
+          "☐ c",
+          "☐ d",
+          "☐ e",
+          "☐ f",
+          "",
+          "",
+          "run it?",
+          "",
+          "  the tests",
+          "",
+          "Do you want it?",
+          "1. yes",
+          "2. no",
+          "",
+          "esc to cancel"
+        ]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": [
+            "34",
+            "",
+            "35",
+            "",
+            "36",
+            "",
+            "37",
+            "",
+            "38",
+            "",
+            "39",
+            "> test",
+            "all pass",
+            "☐ a",
+            "☐ b",
+            "☐ c",
+            "☐ d",
+            "☐ e",
+            "☐ f",
+            "",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 2600,
+          "gives": ["all pass"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a result comes above a long list, below a title",
+      "size": [24, 40],
+      "seed": {
+        "draw": [
+          "▌ go",
+          "37",
+          "",
+          "38",
+          "",
+          "39",
+          "> test",
+          "☐ a",
+          "☐ b",
+          "☐ c",
+          "☐ d",
+          "☐ e",
+          "☐ f",
+          "",
+          "",
+          "run it?",
+          "",
+          "  the tests",
+          "",
+          "Do you want it?",
+          "1. yes",
+          "2. no",
+          "",
+          "esc to cancel"
+        ]
+      },
+      "steps": [
+        {
+          "at": 1000,
+          "draw": [
+            "▌ go",
+            "",
+            "35",
+            "",
+            "36",
+            "",
+            "37",
+            "",
+            "38",
+            "",
+            "39",
+            "> test",
+            "all pass",
+            "☐ a",
+            "☐ b",
+            "☐ c",
+            "☐ d",
+            "☐ e",
+            "☐ f",
+            "",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 2600,
+          "gives": ["all pass"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a row comes between the first ones of a conversation that does not fill the screen yet",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["> go", "● call 1", "● call 2", "● call 3", "", "", "", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "> go",
+            "● call 1",
+            "● call 2",
+            "● call 3",
+            "● call 4",
+            "● call 5",
+            "● call 6",
+            "● call 7",
+            "",
+            "",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["● call 4", "● call 5", "● call 6", "● call 7"]
+        },
+        {
+          "at": 2000,
+          "draw": [
+            "> go",
+            "● call 1",
+            "  ⎿ done",
+            "● call 2",
+            "● call 3",
+            "● call 4",
+            "● call 5",
+            "● call 6",
+            "● call 7",
+            "",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["  ⎿ done"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a result comes above a long list, below a title that has stayed and the one row that a tall question left",
+      "size": [24, 40],
+      "seed": {
+        "draw": [
+          "▌ go",
+          "28",
+          "29",
+          "30",
+          "31",
+          "32",
+          "33",
+          "34",
+          "35",
+          "36",
+          "37",
+          "38",
+          "",
+          "",
+          "☐ a",
+          "☐ b",
+          "☐ c",
+          "☐ d",
+          "☐ e",
+          "☐ f",
+          "▣"
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "▌ go",
+            "29",
+            "30",
+            "31",
+            "32",
+            "33",
+            "34",
+            "35",
+            "36",
+            "37",
+            "38",
+            "> test",
+            "",
+            "",
+            "☐ a",
+            "☐ b",
+            "☐ c",
+            "☐ d",
+            "☐ e",
+            "☐ f",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["> test"]
+        },
+        {
+          "at": 2000,
+          "draw": [
+            "▌ go",
+            "> test",
+            "☐ a",
+            "☐ b",
+            "☐ c",
+            "☐ d",
+            "☐ e",
+            "☐ f",
+            "",
+            "",
+            "run it?",
+            "",
+            "  line 0",
+            "  line 1",
+            "  line 2",
+            "  line 3",
+            "  line 4",
+            "",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no",
+            "",
+            "esc to cancel"
+          ],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": [
+            "",
+            "run it?",
+            "",
+            "  line 0",
+            "  line 1",
+            "  line 2",
+            "  line 3",
+            "  line 4",
+            "",
+            "Do you want it?",
+            "1. yes",
+            "2. no"
+          ]
+        },
+        {
+          "at": 4000,
+          "draw": [
+            "▌ go",
+            "28",
+            "29",
+            "30",
+            "31",
+            "32",
+            "33",
+            "34",
+            "35",
+            "36",
+            "37",
+            "38",
+            "> test",
+            "all pass",
+            "☐ a",
+            "☐ b",
+            "☐ c",
+            "☐ d",
+            "☐ e",
+            "☐ f",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 5600,
+          "gives": ["all pass"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a full screen becomes a short one, and a row comes above the others",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["7", "8", "9", "10", "", "", "", "", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2000,
+          "draw": ["x", "7", "8", "9", "10", "", "", "", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["x"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a page ends with the very first row, and nothing was above that",
+      "size": [12, 40],
+      "seed": {
+        "draw": ["$ go", "", "", "", "", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["$ go", "1", "2", "3", "4", "5", "6", "7", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["1", "2", "3", "4", "5", "6", "7"]
+        },
+        {
+          "at": 2000,
+          "draw": ["4", "5", "6", "7", "8", "9", "10", "11", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["8", "9", "10", "11"]
+        },
+        {
+          "at": 4000,
+          "draw": ["21", "22", "23", "24", "25", "26", "27", "$ go", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": ["21", "22", "23", "24", "25", "26", "27", "$ go"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "cleared for something else, and later a page ends with the first row of it",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["$ go", "11", "12", "13", "14", "▣"],
+          "text": "␛[2J",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["$ go", "11", "12", "13", "14"]
+        },
+        {
+          "at": 2000,
+          "draw": ["14", "15", "16", "17", "18", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["15", "16", "17", "18"]
+        },
+        {
+          "at": 4000,
+          "draw": ["21", "22", "23", "24", "$ go", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": ["21", "22", "23", "24", "$ go"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "cleared for something else, and again, with one more row above",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["x", "y", "z", "", "", "▣"],
+          "text": "␛[2J",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["x", "y", "z"]
+        },
+        {
+          "at": 2000,
+          "draw": ["w", "x", "y", "z", "", "▣"],
+          "text": "␛[2J",
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["w"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "cleared for something else, and one more row comes above it",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["1", "2", "3", "4", "5", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["x", "y", "z", "", "", "▣"],
+          "text": "␛[2J",
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["x", "y", "z"]
+        },
+        {
+          "at": 2000,
+          "draw": ["w", "x", "y", "z", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["w"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back on another screen that began with what was on the first",
+      "size": [9, 40],
+      "seed": {
+        "draw": ["4", "5", "6", "7", "8", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["4", "5", "6", "7", "8", "▣"],
+          "text": "␛[?1049h",
+          "gives": []
+        },
+        {
+          "at": 1000,
+          "draw": ["2", "3", "4", "5", "6", "▣"],
+          "gives": []
+        },
+        {
+          "at": 2600,
+          "gives": []
+        },
+        {
+          "at": 3000,
+          "draw": ["4", "5", "6", "7", "8", "▣"],
+          "gives": []
+        },
+        {
+          "at": 4600,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back to the turn before, in a follow that began with it",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["▌ first", "1", "2", "", "", "", "", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["▌ first", "1", "2", "3", "4", "5", "6", "7", "8", "9", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["3", "4", "5", "6", "7", "8", "9"]
+        },
+        {
+          "at": 2000,
+          "draw": ["▌ first", "5", "6", "7", "8", "9", "10", "11", "12", "13", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["10", "11", "12", "13"]
+        },
+        {
+          "at": 4000,
+          "draw": ["▌ second", "10", "11", "12", "13", "14", "15", "16", "17", "18", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": ["▌ second", "14", "15", "16", "17", "18"]
+        },
+        {
+          "at": 6000,
+          "draw": ["▌ second", "14", "15", "16", "17", "18", "19", "20", "21", "22", "▣"],
+          "gives": []
+        },
+        {
+          "at": 7500,
+          "gives": ["19", "20", "21", "22"]
+        },
+        {
+          "at": 8000,
+          "draw": ["▌ second", "10", "11", "12", "13", "14", "15", "16", "17", "18", "▣"],
+          "gives": []
+        },
+        {
+          "at": 8400,
+          "draw": ["▌ second", "7", "8", "9", "10", "11", "12", "13", "14", "15", "▣"],
+          "gives": []
+        },
+        {
+          "at": 10000,
+          "gives": []
+        },
+        {
+          "at": 10300,
+          "draw": ["▌ first", "3", "4", "5", "6", "7", "8", "9", "10", "11", "▣"],
+          "gives": []
+        },
+        {
+          "at": 12000,
+          "gives": []
+        },
+        {
+          "at": 12300,
+          "draw": ["▌ second", "14", "15", "16", "17", "18", "19", "20", "21", "22", "▣"],
+          "gives": []
+        },
+        {
+          "at": 14000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back to the turn before, in a follow that began before anything was there",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["▌ first", "1", "2", "3", "4", "5", "6", "7", "8", "9", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["▌ first", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+        },
+        {
+          "at": 2000,
+          "draw": ["▌ first", "5", "6", "7", "8", "9", "10", "11", "12", "13", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["10", "11", "12", "13"]
+        },
+        {
+          "at": 4000,
+          "draw": ["▌ second", "10", "11", "12", "13", "14", "15", "16", "17", "18", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": ["▌ second", "14", "15", "16", "17", "18"]
+        },
+        {
+          "at": 6000,
+          "draw": ["▌ second", "14", "15", "16", "17", "18", "19", "20", "21", "22", "▣"],
+          "gives": []
+        },
+        {
+          "at": 7500,
+          "gives": ["19", "20", "21", "22"]
+        },
+        {
+          "at": 8000,
+          "draw": ["▌ second", "10", "11", "12", "13", "14", "15", "16", "17", "18", "▣"],
+          "gives": []
+        },
+        {
+          "at": 8400,
+          "draw": ["▌ second", "7", "8", "9", "10", "11", "12", "13", "14", "15", "▣"],
+          "gives": []
+        },
+        {
+          "at": 10000,
+          "gives": []
+        },
+        {
+          "at": 10300,
+          "draw": ["▌ first", "3", "4", "5", "6", "7", "8", "9", "10", "11", "▣"],
+          "gives": []
+        },
+        {
+          "at": 12000,
+          "gives": []
+        },
+        {
+          "at": 12300,
+          "draw": ["▌ second", "14", "15", "16", "17", "18", "19", "20", "21", "22", "▣"],
+          "gives": []
+        },
+        {
+          "at": 14000,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a new row comes with an answer, and rows are back that had stayed under a smaller question before",
+      "size": [20, 40],
+      "seed": {
+        "draw": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8",
+          "",
+          "",
+          "",
+          "☐ fix the tests",
+          "☐ build it",
+          "☐ say so",
+          "☐ look at it",
+          "☐ tell them",
+          "▣"
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "☐ fix the tests",
+            "☐ build it",
+            "☐ say so",
+            "☐ look at it",
+            "☐ tell them",
+            "",
+            "Do you want it?",
+            "",
+            "1. yes",
+            "2. no",
+            "",
+            "esc to cancel"
+          ],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["", "Do you want it?", "", "1. yes", "2. no"]
+        },
+        {
+          "at": 2000,
+          "draw": [
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "☐ fix the tests",
+            "☐ build it",
+            "☐ say so",
+            "☐ look at it",
+            "☐ tell them",
+            "",
+            "May it run this?",
+            "",
+            "  ls",
+            "",
+            "1. run it",
+            "2. skip it",
+            "",
+            "esc to cancel"
+          ],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["", "May it run this?", "", "  ls", "", "1. run it", "2. skip it"]
+        },
+        {
+          "at": 4000,
+          "draw": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "new",
+            "",
+            "",
+            "☐ fix the tests",
+            "☐ build it",
+            "☐ say so",
+            "☐ look at it",
+            "☐ tell them",
+            "▣"
+          ],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": ["new"]
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "somebody looks back to rows that a short view had hidden as the follow began",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["Keys", "  ? this help", "", "", "", "", "", "", "", "", "▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["11", "12", "13", "14", "15", "16", "17", "18", "19", "20"]
+        },
+        {
+          "at": 2000,
+          "draw": ["13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["21", "22"]
+        },
+        {
+          "at": 4000,
+          "draw": ["9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "▣"],
+          "gives": []
+        },
+        {
+          "at": 5500,
+          "gives": []
+        },
+        {
+          "at": 6000,
+          "draw": ["5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "▣"],
+          "gives": []
+        },
+        {
+          "at": 7500,
+          "gives": []
+        },
+        {
+          "at": 8000,
+          "draw": ["13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "▣"],
+          "gives": []
+        },
+        {
+          "at": 9500,
+          "gives": []
+        }
+      ],
+      "end": []
+    },
+    {
+      "name": "a short page comes at once, and later a row above it",
+      "size": [14, 40],
+      "seed": {
+        "draw": ["▣"]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "draw": ["1", "2", "3", "4", "5", "", "", "", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 1500,
+          "gives": ["1", "2", "3", "4", "5"]
+        },
+        {
+          "at": 2000,
+          "draw": ["x", "1", "2", "3", "4", "5", "", "", "", "", "▣"],
+          "gives": []
+        },
+        {
+          "at": 3500,
+          "gives": ["x"]
+        }
+      ],
+      "end": []
+    }
+  ]
+}

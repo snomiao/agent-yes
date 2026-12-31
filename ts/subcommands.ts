@@ -36,6 +36,8 @@ import { sendStream } from "./stream/send.ts";
  */
 
 import { randomBytes } from "crypto";
+import { FOLLOW_SCROLLBACK, FollowRows, type FollowSize, PAUSE } from "./followRows.ts";
+import { findInputBoxTop } from "./inputBox.ts";
 import { interruptBeforeSend, interruptScreenState } from "./interruptSend.ts";
 import {
   closeSync,
@@ -48,7 +50,16 @@ import {
   writeFileSync,
 } from "fs";
 import { execFileSync, spawn as spawnChild } from "node:child_process";
-import { appendFile, mkdir, open, readFile, rm, stat, writeFile } from "fs/promises";
+import {
+  appendFile,
+  type FileHandle,
+  mkdir,
+  open,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "fs/promises";
 import ms from "ms";
 import { getInstalledPackage } from "./versionChecker.ts";
 import { homedir } from "os";
@@ -91,7 +102,6 @@ import {
 import { diffLsStates, type LiveState, type LsAgentState } from "./lsWatch.ts";
 import {
   compileUntil,
-  linesAfterAnchor,
   makeJudge,
   makeTally,
   untilExitCode,
@@ -4936,7 +4946,9 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
       type: "boolean",
       default: false,
       description:
-        "Line-buffered plain text for pipes/scripts (no ANSI redraws or spinner). " +
+        "Line-buffered plain text for pipes/scripts (no ANSI redraws or spinner): each " +
+        "row once, when it is complete. Where an agent draws, that is after 1.5s without " +
+        "a change, or once it scrolls away. " +
         "Auto-enabled when stdout is not a TTY.",
     })
     .option("all", {
@@ -5091,7 +5103,22 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
       throw new Error(`pid ${record.pid}: log path is not a file: ${logPath}`);
     }
 
-    const buf = await readLogForRender(logPath);
+    if (!follow) return show(record, await readLogForRender(logPath), null, reader.key);
+    const log = await FollowedLog.open(logPath);
+    try {
+      return await show(record, await log.soFar(), log, reader.key);
+    } finally {
+      await log.close();
+    }
+  }
+
+  /** Prints what was read of the record's log, and from `log` what comes after it. */
+  async function show(
+    record: GlobalPidRecord,
+    buf: Uint8Array,
+    log: FollowedLog | null,
+    reader: string,
+  ): Promise<number> {
     const size = await readAgentPtysize(record);
     const notes = await readNotes();
     const noteLabel = notes.get(record.pid);
@@ -5099,7 +5126,7 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
       ? `[pid ${record.pid}  ${shortenPath(record.cwd)}  * ${noteLabel}]`
       : `[pid ${record.pid}  ${shortenPath(record.cwd)}]`;
 
-    if (follow) {
+    if (log) {
       // Follow mode ignores pagination: print the initial context, then stream deltas.
       const rendered =
         record.mode === "stream"
@@ -5133,15 +5160,11 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
       }
       // Keep the read marker fresh while actively following, so a long-running
       // `ay tail -f` doesn't "expire" past the send window mid-watch.
-      const refresh = setInterval(() => void recordRead(reader.key, record.pid), 30_000);
+      const refresh = setInterval(() => void recordRead(reader, record.pid), 30_000);
       refresh.unref?.();
-      // Seed the follow from the log's REAL byte frontier (`stats.size`), not
-      // `buf.length` — `buf` may be a capped tail window, so its length is not the
-      // file offset. `buf` still seeds the terminal render (identical final state).
       if (record.mode === "stream")
         return followTranscriptLocal(
-          logPath,
-          stats.size,
+          log,
           tally
             ? {
                 tally,
@@ -5157,9 +5180,13 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
         );
       return plain
         ? followPlainLocal(
-            logPath,
+            record,
+            log,
             buf,
-            stats.size,
+            // Same geometry the static window above was rendered at, so the follow
+            // doesn't reflow mid-stream — and so `--until`'s lines are wrapped the
+            // way the runtime wraps them in the log it leaves behind on exit.
+            size,
             tally
               ? {
                   tally,
@@ -5172,12 +5199,8 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
                   pid: record.pid,
                 }
               : undefined,
-            // Same geometry the static window above was rendered at, so the follow
-            // doesn't reflow mid-stream — and so `--until`'s lines are wrapped the
-            // way the runtime wraps them in the log it leaves behind on exit.
-            { cols: size?.cols, rows: size?.rows },
           )
-        : followRawLocal(logPath, buf, stats.size);
+        : followRawLocal(log);
     }
 
     // Static read: render the full log once, then window into the rendered lines
@@ -5253,24 +5276,21 @@ function installStreamSignals(stop: () => void): () => void {
 }
 
 /**
- * Coalescing file watcher: re-reads `logPath` on every change, hands each newly
+ * Coalescing file watcher: reads on in `log` on every change, hands each newly
  * appended byte range to `onChunk`, and never overlaps reads (a change that
- * arrives mid-read is serviced once the current read finishes). `startOffset`
- * is where the already-emitted prefix ends. Resolves when `stop` is signalled,
- * or when `signal` aborts (how `--until` stops itself on a match / timeout /
- * the agent's death), and returns the byte offset it stopped at — so a caller
- * can drain whatever landed after the last watch event.
+ * arrives mid-read is serviced once the current read finishes). Resolves when
+ * `stop` is signalled, or when `signal` aborts (how `--until` stops itself on a
+ * match / timeout / the agent's death). Then nothing reads `log` any more, so a
+ * caller can drain whatever landed after the last watch event.
  */
 async function watchAppend(
-  logPath: string,
-  startOffset: number,
+  log: FollowedLog,
   onChunk: (chunk: Uint8Array) => Promise<void> | void,
   onStop: () => void,
   signal?: AbortSignal,
-): Promise<number> {
+): Promise<void> {
   const { watch } = await import("fs");
-  let offset = startOffset;
-  let reading = false;
+  let pumping: Promise<void> | null = null;
   let pending = false;
   await new Promise<void>((resolve) => {
     let done = false;
@@ -5294,45 +5314,101 @@ async function watchAppend(
       } else signal.addEventListener("abort", finish);
     }
     const pump = async () => {
-      if (reading || done) {
-        pending = true;
-        return;
-      }
-      reading = true;
       do {
         pending = false;
-        let full: Uint8Array;
-        try {
-          full = await readFile(logPath);
-        } catch {
-          break;
-        }
-        // A pump already awaiting its read when the watch was stopped must emit
-        // NOTHING and leave `offset` alone: it no longer owns the stream, and a
-        // caller draining from the returned offset (`--until`) would otherwise
-        // process those same bytes a second time.
-        if (done) break;
-        if (full.length > offset) {
-          const chunk = full.slice(offset);
-          offset = full.length;
+        while (!done) {
+          const chunk = await log.more().catch(() => null);
+          if (!chunk?.length) break;
           await onChunk(chunk);
         }
       } while (pending && !done);
-      reading = false;
+      pumping = null;
     };
-    const watcher = watch(logPath, () => void pump());
+    const look = () => {
+      pending = true;
+      if (!done) pumping ??= pump();
+    };
+    const watcher = watch(log.path, look);
     // The file may have grown between our initial read and the watch starting.
-    void pump();
+    look();
   });
-  return offset;
+  // What was read when it was stopped is handed on, or it would be lost.
+  await pumping;
+}
+
+/** So much of what was read last is looked for in a log that was cut, */
+const LOG_LAST = 4 * 1024;
+/** and in so much of its end. */
+const LOG_CUT = 4 * 1024 * 1024;
+/** Bytes of a log to read at once. */
+const LOG_PIECE = 1024 * 1024;
+
+/**
+ * A log that is read as it grows. It stays open: an agent that ends takes its log
+ * away, and what it wrote last may not have been read.
+ */
+export class FollowedLog {
+  /** Where to read on. */
+  private at = 0;
+  /** The end of what was read. */
+  private last: Buffer = Buffer.alloc(0);
+
+  private constructor(
+    readonly path: string,
+    private file: FileHandle,
+  ) {}
+
+  static async open(path: string): Promise<FollowedLog> {
+    return new FollowedLog(path, await open(path, "r"));
+  }
+
+  close(): Promise<void> {
+    return this.file.close();
+  }
+
+  /** What there is, at most the last MAX_RENDER_BYTES. */
+  async soFar(): Promise<Uint8Array> {
+    const { size } = await this.file.stat();
+    this.at = Math.max(0, size - MAX_RENDER_BYTES);
+    return await this.read(size - this.at);
+  }
+
+  /** What has come since, or the first of it. Throws when that is all and the log is gone. */
+  async more(): Promise<Uint8Array> {
+    const { size } = await this.file.stat();
+    if (size < this.at) this.at = await this.placeIn(size);
+    if (size === this.at) await stat(this.path);
+    return await this.read(Math.min(size - this.at, LOG_PIECE));
+  }
+
+  private async read(count: number): Promise<Buffer> {
+    const bytes = await readAt(this.file, this.at, count);
+    this.at += bytes.length;
+    this.last = Buffer.concat([this.last, bytes.subarray(-LOG_LAST)]).subarray(-LOG_LAST);
+    return bytes;
+  }
+
+  /** A log that has become too long keeps only its end, in the same file. */
+  private async placeIn(size: number): Promise<number> {
+    const from = Math.max(0, size - LOG_CUT);
+    const place = (await readAt(this.file, from, size - from)).lastIndexOf(this.last);
+    return place < 0 ? size : from + place + this.last.length;
+  }
+}
+
+async function readAt(file: FileHandle, at: number, count: number): Promise<Buffer> {
+  const bytes = Buffer.alloc(count);
+  let read = 0;
+  while (read < count) {
+    const { bytesRead } = await file.read(bytes, read, count - read, at + read);
+    if (bytesRead === 0) break;
+    read += bytesRead;
+  }
+  return bytes.subarray(0, read);
 }
 
 /** Follow the already-readable stream transcript without terminal wrapping. */
-async function followTranscriptLocal(
-  logPath: string,
-  startOffset: number,
-  until?: FollowUntil,
-): Promise<number> {
+async function followTranscriptLocal(log: FollowedLog, until?: FollowUntil): Promise<number> {
   const { StringDecoder } = await import("node:string_decoder");
   const decoder = new StringDecoder("utf8");
   const ac = new AbortController();
@@ -5374,10 +5450,13 @@ async function followTranscriptLocal(
       }, 250)
     : undefined;
   try {
-    const offset = await watchAppend(logPath, startOffset, feed, () => {}, ac.signal);
+    await watchAppend(log, feed, () => {}, ac.signal);
     // Catch output written just before process exit but after the last watch notification.
-    const remaining = await readFile(logPath).catch(() => Buffer.alloc(0));
-    if (remaining.length > offset) feed(remaining.subarray(offset));
+    for (;;) {
+      const remaining = await log.more().catch(() => null);
+      if (!remaining?.length) break;
+      feed(remaining);
+    }
     if (pending && judge && !judge.settled && judge.test(pending))
       outcome = judge.outcome ?? "match";
     return until
@@ -5397,21 +5476,19 @@ async function followTranscriptLocal(
  * sequences stripped. Mirrors the historical behaviour, plus prompt signal /
  * pipe-close handling.
  */
-async function followRawLocal(
-  logPath: string,
-  buf: Uint8Array,
-  startOffset = buf.length,
-): Promise<number> {
+async function followRawLocal(log: FollowedLog): Promise<number> {
   process.stderr.write(`following... (Ctrl-C to stop)\n`);
   // oxlint-disable-next-line no-control-regex -- intentional: strip ANSI/control
   const ansiRe = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
   // oxlint-disable-next-line no-control-regex -- intentional: strip control chars
   const ctrlRe = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+  // A character can come in two pieces.
+  const decoder = new TextDecoder();
   await watchAppend(
-    logPath,
-    startOffset,
+    log,
     (chunk) => {
-      const text = new TextDecoder().decode(chunk).replace(ansiRe, "").replace(ctrlRe, "");
+      const all = decoder.decode(chunk, { stream: true });
+      const text = all.replace(ansiRe, "").replace(ctrlRe, "");
       if (text.trim()) process.stdout.write(text.trimStart());
     },
     () => {},
@@ -5448,127 +5525,18 @@ async function loadXtermTerminal(): Promise<typeof import("@xterm/headless").Ter
 }
 
 /**
- * Minimal view of an @xterm/headless buffer — just what the line-finalization
- * logic needs, so it can be unit-tested against a real Terminal or a stub.
- */
-export interface PlainTermView {
-  buffer: {
-    active: {
-      type: "normal" | "alternate";
-      baseY: number;
-      cursorY: number;
-      getLine(i: number): { translateToString(trim: boolean): string } | undefined;
-    };
-    normal: { baseY: number; cursorY: number };
-  };
-}
-
-/** Absolute index (scrollback + viewport row) of the row the cursor sits on. */
-export function cursorAbs(term: PlainTermView): number {
-  return term.buffer.active.baseY + term.buffer.active.cursorY;
-}
-
-/**
- * The lines in [fromAbs, cursorRow) — rows the cursor has moved PAST, i.e.
- * finalized text. A row still being rewritten in place (spinner, progress bar,
- * TUI repaint) is the cursor's own row and is excluded until the cursor leaves
- * it, which is what keeps redraw churn out of the plain stream.
- */
-export function finalizedLines(term: PlainTermView, fromAbs: number): string[] {
-  const a = term.buffer.active;
-  const cur = a.baseY + a.cursorY;
-  const out: string[] = [];
-  for (let i = Math.max(0, fromAbs); i < cur; i++) {
-    const l = a.getLine(i);
-    out.push(l ? l.translateToString(false).trimEnd() : "");
-  }
-  return out;
-}
-
-/** Rows that a followed terminal keeps above its screen, at most. */
-const FOLLOW_SCROLLBACK = 20_000;
-/** Bytes to feed at a time, so that fewer rows than that can come at once. */
-const FOLLOW_PIECE = 16 * 1024;
-
-interface Marker {
-  /** Where its row is now; -1 when it was pushed out. */
-  line: number;
-  dispose(): void;
-}
-
-/**
- * The finalized rows of a terminal that a log is fed to, each once.
- *
- * An index into its buffer does not stay with its row. When the scrollback is
- * full, each new row pushes out the oldest one and the cursor's index stays where
- * it is: nothing would ever be new again. A marker shows how far the rows have
- * moved. And the alternate screen (a pager, an editor) has a buffer of its own:
- * back from it, the rows before it are still the old ones.
- *
- * When a program clears the history, it mostly draws the same rows again from the
- * top. Then a row's index says whether it was there.
- */
-export class NewRows {
-  private next = { normal: 0, alternate: 0 };
-  /** The last row above the screen when rows were last taken, and where it was then. */
-  private above?: { marker: Marker; line: number };
-
-  /** Nothing up to the cursor's row is new, on either screen. */
-  constructor(
-    private term: PlainTermView & {
-      options: { scrollback?: number };
-      registerMarker(cursorYOffset: number): Marker | undefined;
-    },
-  ) {
-    const { baseY, cursorY } = this.term.buffer.normal;
-    this.next.normal = baseY + cursorY;
-    this.take();
-  }
-
-  /** `early`: before all that was read is drawn. */
-  take(early = false): string[] {
-    const { type, baseY, cursorY } = this.term.buffer.active;
-    if (type === "normal" && this.above && this.above.marker.line >= 0)
-      this.next.normal -= this.above.line - this.above.marker.line;
-    const rows = finalizedLines(this.term, this.next[type]);
-    const cursor = cursorAbs(this.term);
-    // The cursor can be above the old rows when these are drawn again just now.
-    this.next[type] = early ? Math.max(this.next[type], cursor) : cursor;
-    if (type === "normal") {
-      this.next.alternate = 0;
-      this.above?.marker.dispose();
-      const marker = baseY > 0 ? this.term.registerMarker(-1 - cursorY) : undefined;
-      this.above = marker && { marker, line: baseY - 1 };
-    }
-    return rows;
-  }
-
-  /** Whether the cursor is in a row that was taken: old rows are being drawn again. */
-  get isBack(): boolean {
-    return cursorAbs(this.term) < this.next[this.term.buffer.active.type];
-  }
-
-  /** Whether to `take` before the next piece: with it, a row not taken yet could be pushed out. */
-  get isFilling(): boolean {
-    const room = (this.term.options.scrollback ?? 0) - this.term.buffer.active.baseY;
-    return room + (this.above?.marker.line ?? 0) < FOLLOW_PIECE;
-  }
-}
-
-/**
- * Plain (pipe/script) follow: feed the live PTY stream through @xterm/headless
- * and emit each line only once it's finalized — i.e. once the cursor has moved
- * off it. In-place redraws (spinners, progress bars that rewrite the current
- * line, full-screen TUI repaints) churn the cursor's row and never emit until
- * settled, so the output is clean, newline-terminated, line-buffered text a
- * script can read. On stop, flush the line the cursor is still sitting on.
+ * Plain (pipe/script) follow: draw the live PTY stream with @xterm/headless and
+ * emit each line only once it is complete (see followRows.ts). In-place redraws
+ * (spinners, progress bars, clocks) never are until they settle, so the output is
+ * clean, newline-terminated, line-buffered text a script can read. On stop, emit
+ * what is on the screen and was not complete.
  */
 async function followPlainLocal(
-  logPath: string,
+  record: GlobalPidRecord,
+  log: FollowedLog,
   buf: Uint8Array,
-  startOffset = buf.length,
+  geom: FollowSize | null,
   until?: FollowUntil,
-  geom?: RenderGeom,
 ): Promise<number> {
   // Say exactly what would end the wait, so a run that hangs is diagnosable from
   // its first line instead of from the flags the caller thinks it passed.
@@ -5576,35 +5544,16 @@ async function followPlainLocal(
     until ? untilBanner(until) : `following... (plain; Ctrl-C / SIGTERM to stop)\n`,
   );
   const Terminal = await loadXtermTerminal();
-  const term = new Terminal({
-    cols: geom?.cols ?? 200,
-    rows: geom?.rows ?? 50,
-    scrollback: FOLLOW_SCROLLBACK,
-    allowProposedApi: true,
-  });
-  const feed = (b: Uint8Array) => new Promise<void>((r) => term.write(b, () => r()));
-  const lineAt = (i: number) => {
-    const l = term.buffer.active.getLine(i);
-    return l ? l.translateToString(false).trimEnd() : "";
-  };
+  const newTerminal = ({ cols, rows }: FollowSize) =>
+    new Terminal({ cols, rows, scrollback: FOLLOW_SCROLLBACK, allowProposedApi: true });
 
   // Seed with the existing log so we start streaming from the live frontier —
   // the recent context was already printed by the static tail above.
-  await feed(buf);
-  const rows = new NewRows(term);
-
-  // Newest line we have already seen — the alignment anchor for the post-exit
-  // drain (see drainFinalLog). Starts at the live frontier, advances with every
-  // line we test.
-  let anchor: string | null = null;
-  const seen = cursorAbs(term);
-  for (let i = seen; i >= Math.max(0, seen - ANCHOR_LOOKBACK_ROWS); i--) {
-    const line = lineAt(i);
-    if (line) {
-      anchor = line;
-      break;
-    }
-  }
+  let size = geom ?? { cols: 200, rows: 50 };
+  const term = newTerminal(size);
+  await new Promise<void>((done) => term.write(buf, done));
+  const rows = new FollowRows(term, record.cli, buf, newTerminal);
+  const now = () => Math.floor(performance.now());
 
   // --until bookkeeping. `outcome` starts at "stopped" (signalled / EPIPE), and
   // the timer, the liveness poll and a match each overwrite it before aborting.
@@ -5612,41 +5561,51 @@ async function followPlainLocal(
   let outcome = "stopped" as UntilOutcome;
   const judge: UntilJudge | null = until ? makeJudge(until.tally, until.failTally) : null;
   const settled = () => judge?.settled === true;
-  const testLine = (line: string): void => {
-    if (judge && !judge.settled && judge.test(line)) {
-      outcome = judge.outcome ?? "match";
-      // Found, though nobody may read it any more.
-      ensureEpipeExit(untilExitCode(outcome));
-      ac.abort();
+  const show = (lines: readonly string[]): void => {
+    for (const line of lines) {
+      if (!until?.quiet) process.stdout.write(line + "\n");
+      if (judge && !judge.settled && judge.test(line)) {
+        outcome = judge.outcome ?? "match";
+        // Found, though nobody may read it any more.
+        ensureEpipeExit(untilExitCode(outcome));
+        ac.abort();
+      }
     }
   };
 
-  const flushCommitted = (early = false) => {
-    for (const line of rows.take(early)) {
-      if (!until?.quiet) process.stdout.write(line + "\n");
-      if (!until) continue;
-      if (line) anchor = line;
-      testLine(line);
-    }
-  };
-  /** When to stop drawing what was read. */
+  /** When to stop drawing what was read, and whether that was before its end. */
   let deadline = Infinity;
-  const feedPieces = async (bytes: Uint8Array) => {
-    let at = 0;
-    for (; at < bytes.length && Date.now() < deadline; at += FOLLOW_PIECE) {
-      await feed(bytes.subarray(at, at + FOLLOW_PIECE));
-      if (rows.isFilling) flushCommitted(true);
-    }
-    flushCommitted(at < bytes.length);
+  let isCut = false;
+  let drawing = false;
+  // A line can be complete because nothing has changed it for a while, and a picture
+  // because nothing more comes.
+  const rest = () => {
+    if (!drawing) show(rows.wait(now()));
   };
-  // One after the other: the end of the wait can come between two pieces.
-  let feeding = Promise.resolve();
-  const feedNew = (bytes: Uint8Array) => (feeding = feeding.then(() => feedPieces(bytes)));
+  let resting: NodeJS.Timeout | null = setInterval(rest, FOLLOW_REST_MS);
+  let soon: NodeJS.Timeout | undefined;
+  const feed = async (bytes: Uint8Array) => {
+    drawing = true;
+    clearTimeout(soon);
+    // A resize is noted before anything is drawn for it.
+    const other = (await readAgentPtysize(record)) ?? size;
+    if (other.cols !== size.cols || other.rows !== size.rows) {
+      size = other;
+      show(await rows.resize(size, now()));
+    }
+    for (let at = 0; at < bytes.length && !isCut; at += FOLLOW_PIECE) {
+      isCut = Date.now() >= deadline;
+      if (!isCut) show(await rows.feed(bytes.subarray(at, at + FOLLOW_PIECE), now()));
+    }
+    drawing = false;
+    if (resting) soon = setTimeout(rest, PAUSE + 1);
+  };
 
   const timer =
     until && until.timeoutMs !== null
       ? afterMs(until.timeoutMs, () => {
           outcome = "timeout";
+          deadline = Date.now() + FOLLOW_END_MS;
           ac.abort();
         })
       : null;
@@ -5670,74 +5629,63 @@ async function followPlainLocal(
           deadSince = Date.now();
           return;
         }
+        // Once the time is up, "it never printed that" may be wrong: the rest of
+        // the log is not read.
+        if (ac.signal.aborted) return;
         outcome = "exited";
         ac.abort();
       }, UNTIL_LIVENESS_POLL_MS)
     : null;
   liveness?.unref?.();
 
-  /**
-   * Emit the cursor's own row — the line still being written — so the last
-   * partial line isn't lost when we stop mid-stream, and so a pattern printed
-   * without a trailing newline still counts (it IS on screen). Self-guarded to
-   * run at most once: a row printed here may finalize later, and emitting it
-   * again would duplicate the agent's last line of output.
-   */
-  let partialFlushed = false;
-  const flushPartial = () => {
-    if (partialFlushed || rows.isBack) return;
-    partialFlushed = true;
-    const last = lineAt(cursorAbs(term));
-    if (!last) return;
-    if (!until?.quiet) process.stdout.write(last + "\n");
-    if (!until) return;
-    // Seen, so the post-exit drain resumes after it rather than re-printing it.
-    anchor = last;
-    testLine(last);
+  // What the agent printed last is what matters when it is gone: that is drawn to
+  // the end, or until the user's timeout. Otherwise a log that grows faster than it
+  // is drawn must not keep the user waiting.
+  const stop = () => {
+    clearInterval(resting ?? undefined);
+    clearTimeout(soon);
+    resting = null;
+    if (outcome !== "exited") deadline = Date.now() + FOLLOW_END_MS;
   };
-
-  const stoppedAt = await watchAppend(
-    logPath,
-    startOffset,
-    feedNew,
-    () => flushCommitted(true), // It can be between two pieces.
-    until ? ac.signal : undefined,
-  );
-
-  if (timer) clearTimeout(timer);
+  await watchAppend(log, feed, stop, until ? ac.signal : undefined);
   if (liveness) clearInterval(liveness);
-  // What the agent printed last is what matters when it is gone. Otherwise a
-  // log that grows faster than it is drawn must not keep the user waiting.
-  if (outcome !== "exited") deadline = Date.now() + FOLLOW_END_MS;
-  await feeding;
-  if (!until) {
-    flushPartial();
-    return 0;
-  }
 
   // Drain whatever landed after the watcher's last read. An exiting agent flushes
   // its last bytes in exactly this window, and they are the ones most likely to
   // hold the line being waited for ("DONE", then exit).
-  if (!settled()) {
-    const tailBytes = await readFile(logPath).catch(() => null);
-    if (tailBytes === null) {
+  let last: string[] | null = null;
+  if (until && !settled()) {
+    try {
+      while (!isCut) {
+        const bytes = await log.more();
+        if (!bytes.length) break;
+        await feed(bytes);
+      }
+    } catch {
       // The followed log is GONE, which is what a clean exit looks like: the
       // runtime renders the scrollback to `<pid>.log` and unlinks `<pid>.raw.log`
       // (rs/src/context.rs finalize_log), repointing the pid index at the render.
-      // So the tail we raced for isn't lost — it moved. Go read it there. The row
-      // under the cursor is in it as well, and complete.
-      partialFlushed = await drainFinalLog(until.pid, logPath, anchor, until, testLine);
-    } else if (tailBytes.length > stoppedAt) {
-      await feedNew(tailBytes.slice(stoppedAt));
+      // So the tail we raced for isn't lost — it moved. Go read it there.
+      const text = await readFinalLog(until.pid, log.path);
+      if (text !== null) last = rows.finishWith(text, now());
     }
   }
-
-  flushPartial();
+  if (timer) clearTimeout(timer);
+  // A row that is on the screen counts, though it was not complete. One that was
+  // drawn by half does not.
+  if (!isCut) show(last ?? rows.finish(now()));
+  if (!until) return 0;
   return reportUntil(outcome, judge?.matched ?? null, until.quiet, until.failPattern, {
     hits: until.tally.hits,
     needed: until.tally.needed,
   });
 }
+
+/** Bytes to draw before looking whether to stop. */
+const FOLLOW_PIECE = 64 * 1024;
+
+/** How often to look whether a line has settled. */
+const FOLLOW_REST_MS = 100;
 
 /** How long a follow that ends may go on drawing what it has read. */
 const FOLLOW_END_MS = 1_000;
@@ -5789,36 +5737,13 @@ async function remoteAgentLiveness(
   }
 }
 
-/** How far back from the live frontier to look for a non-empty anchor line. */
-const ANCHOR_LOOKBACK_ROWS = 200;
-
 /**
- * Last-chance `--until` match against the log an exited agent left behind.
- *
- * On a clean exit the raw byte log we were following is replaced by a rendered
- * scrollback dump at a NEW path, and the pid index is repointed at it. A pattern
- * printed in the agent's last breath can therefore be missing from everything we
- * saw yet present in that file — so re-resolve the path from the registry and
- * scan it.
- *
- * Only the lines AFTER `anchor` (the newest line we had already seen, matched
- * from the END of the file) are tested, so the no-backlog-matching promise
- * survives: a hit from before this command started cannot be reported. When the
- * anchor can't be located the drain is skipped rather than guessed at — a missed
- * match surfaces as a loud exit 1, a false one as a silent wrong answer.
- *
- * Feeds those lines to `testLine`, which owns the verdict — so a `--count` wait
- * finishes on hits split across the stream and this drain, and `--fail-on` still
- * wins over `--until` on the agent's last line. False when it was skipped.
+ * The text of an exited agent's terminal: on a clean exit the raw byte log we were
+ * following is replaced by a rendered scrollback dump at a NEW path, and the pid
+ * index is repointed at it. What the agent printed in its last breath can be only
+ * there. Null when there is none.
  */
-async function drainFinalLog(
-  pid: number,
-  followedPath: string,
-  anchor: string | null,
-  until: FollowUntil,
-  testLine: (line: string) => void,
-): Promise<boolean> {
-  if (anchor === null) return false;
+async function readFinalLog(pid: number, followedPath: string): Promise<string | null> {
   // Prefer the path the registry now advertises; fall back to the `.raw.log` →
   // `.log` convention both runtimes follow (rs/src/context.rs finalize_log,
   // pid_store's log-sibling pruning), because the index repoint can land a moment
@@ -5829,20 +5754,7 @@ async function drainFinalLog(
     ? followedPath.slice(0, -".raw.log".length) + ".log"
     : null;
   const finalPath = advertised && advertised !== followedPath ? advertised : derived;
-  if (!finalPath) return false;
-  const text = await readFile(finalPath, "utf8").catch(() => null);
-  if (text === null) return false;
-
-  const fresh = linesAfterAnchor(
-    text.split("\n").map((l) => l.trimEnd()),
-    anchor,
-  );
-  if (fresh === null) return false;
-  for (const line of fresh) {
-    if (!until.quiet) process.stdout.write(line + "\n");
-    testLine(line);
-  }
-  return true;
+  return finalPath ? readFile(finalPath, "utf8").catch(() => null) : null;
 }
 
 /** Everything an `--until` wait needs, independent of where the output comes from. */
@@ -5983,8 +5895,7 @@ export const MAX_RENDER_BYTES = 64 * 1024 * 1024;
  * scrollback-eviction boundary, ~50k lines above any tail/head/normal view.
  *
  * NOTE: the returned buffer is a rendering substrate only; its length is NOT the
- * file's byte length. Follow/watch callers must seek from the real file size
- * (`stat().size`), never from this buffer's length.
+ * file's byte length. Whoever wants to read on takes a `FollowedLog`.
  */
 export async function readLogForRender(
   logPath: string,
@@ -6072,52 +5983,6 @@ export interface ReadWindow {
 export const READ_PAGE_DEFAULT = 96;
 export const TAIL_DEFAULT_LINES = 16;
 export const TAIL_CONTEXT_ABOVE_COMPOSER = 10;
-const TAIL_BOXED_SEARCH_ROWS = 40;
-const TAIL_PROMPT_SEARCH_ROWS = 20;
-
-const COMPOSER_TOP_RULE_RE = /^\s*(?:[╭┌])?[─━]{3,}/u;
-const COMPOSER_PROMPT_ROW_RE = /^\s*(?:│\s*)?[❯›>](?:$|\s(.*)$)/u;
-const SUBAGENT_BULLET_RE = /^[●○◉◎✓✔✗✘✕✖◐◑◒◓◆◇▪▫\u2800-\u28FF]/u;
-
-function isComposerTopRule(line: string): boolean {
-  return COMPOSER_TOP_RULE_RE.test(line);
-}
-
-function isComposerPromptRow(line: string): boolean {
-  const m = COMPOSER_PROMPT_ROW_RE.exec(line);
-  if (!m) return false;
-  const after = (m[1] ?? "").trimStart();
-  if (!after) return true;
-  return !SUBAGENT_BULLET_RE.test(after);
-}
-
-function findInputBoxTop(lines: readonly string[]): number | null {
-  let bottom = lines.length;
-  while (bottom > 0 && lines[bottom - 1]!.trim() === "") bottom--;
-  if (bottom === 0) return null;
-
-  // 1. Boxed composer (agy / claude / gemini): last top-border rule directly
-  //    above a prompt row (`>` / `❯` / `›`, excluding subagent rows like `> ● ...`).
-  if (bottom >= 2) {
-    const searchStart = Math.max(0, bottom - TAIL_BOXED_SEARCH_ROWS);
-    for (let i = bottom - 2; i >= searchStart; i--) {
-      if (isComposerTopRule(lines[i]!) && isComposerPromptRow(lines[i + 1]!)) {
-        return i;
-      }
-    }
-  }
-
-  // 2. Standalone unboxed prompt row (e.g. codex `›` or plain `❯`/`>`)
-  //    in the bottom region.
-  const searchStart = Math.max(0, bottom - TAIL_PROMPT_SEARCH_ROWS);
-  for (let i = bottom - 1; i >= searchStart; i--) {
-    if (isComposerPromptRow(lines[i]!)) {
-      return i;
-    }
-  }
-
-  return null;
-}
 
 /**
  * Compute the smart default slice for `ay tail` when no explicit window flag
