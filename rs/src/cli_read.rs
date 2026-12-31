@@ -39,6 +39,7 @@ mod hist;
 pub(crate) mod js;
 mod notify;
 mod screen;
+mod todo;
 mod watch;
 
 use js::{Js, JsObj};
@@ -122,6 +123,7 @@ pub fn dispatch(argv: &[String]) -> Option<CliOutcome> {
         "help" => Some(outcome(help())),
         "notify" => Some(outcome(notify::notify(rest))),
         "notifyd" => Some(outcome(notify::notifyd(rest))),
+        "todo" => Some(outcome(todo::todo(rest))),
         // `cli_control` prints other times and another key order than
         // `ts/subcommands.ts` does, so only the help stays there.
         "msgs" if !wants_help(rest) => Some(CliOutcome::HandBack),
@@ -211,15 +213,16 @@ fn humanize_age(ms: f64) -> String {
 // ---------------------------------------------------------------------------
 
 /// The options one command answers here, spelled with their dashes.
-struct Shape {
-    flags: &'static [&'static str],
-    texts: &'static [&'static str],
-    counts: &'static [&'static str],
+struct Shape<'a> {
+    flags: &'a [&'static str],
+    texts: &'a [&'static str],
+    counts: &'a [&'static str],
 }
 
 struct Args {
     flags: HashSet<&'static str>,
     values: HashMap<&'static str, String>,
+    lists: HashMap<&'static str, Vec<String>>,
     words: Vec<String>,
 }
 
@@ -257,10 +260,17 @@ impl Args {
 /// (an unknown option, a missing or repeated value, a word yargs would turn
 /// into another number, quotes it would strip, `--`) goes to the JavaScript.
 fn read_args(args: &[String], shape: &Shape) -> Native<Args> {
+    read_args_and_lists(args, shape, &[])
+}
+
+/// With options that take every word up to the next option, and that can be
+/// repeated.
+fn read_args_and_lists(args: &[String], shape: &Shape, lists: &[&'static str]) -> Native<Args> {
     let find = |list: &[&'static str], a: &str| list.iter().copied().find(|n| *n == a);
     let mut out = Args {
         flags: HashSet::new(),
         values: HashMap::new(),
+        lists: HashMap::new(),
         words: Vec::new(),
     };
     let mut it = args.iter().map(String::as_str).peekable();
@@ -285,6 +295,17 @@ fn read_args(args: &[String], shape: &Shape) -> Native<Args> {
             (None, Some(value)) => ("-n", value),
             (None, None) => (a, it.next().filter(|v| !v.starts_with('-')).ok_or(OnlyJs)?),
         };
+        if let Some(name) = find(lists, name) {
+            let list = out.lists.entry(name).or_default();
+            list.push(value.to_string());
+            while let Some(more) = it.next_if(|v| !v.starts_with('-')) {
+                list.push(more.to_string());
+            }
+            if list.iter().any(|v| v.starts_with(['"', '\''])) {
+                return Err(OnlyJs);
+            }
+            continue;
+        }
         let name = match find(shape.counts, name) {
             Some(name) if is_count(value) => name,
             Some(_) => return Err(OnlyJs),
@@ -776,14 +797,10 @@ fn event_file(log_file: Option<&str>, cwd: &str, pid: &str) -> String {
     }
 }
 
-/// `readLocalTsPids`: a directory's own registry, which only the TypeScript
-/// wrapper writes, under other names.
-fn read_local_registry(dir: &Path) -> Native<Vec<JsObj>> {
-    let Ok(raw) = fs::read(dir.join(".agent-yes").join("pid-records.jsonl")) else {
-        return Ok(Vec::new());
-    };
+/// What `JsonlStore` (ts/JsonlStore.ts) reads from its file.
+fn json_documents(raw: &[u8]) -> Native<impl Iterator<Item = JsObj>> {
     let mut docs = RecordMap::default();
-    for doc in json_lines(&raw)? {
+    for doc in json_lines(raw)? {
         let Some(id) = doc.get("_id").filter(|id| id.truthy()).cloned() else {
             continue;
         };
@@ -793,8 +810,16 @@ fn read_local_registry(dir: &Path) -> Native<Vec<JsObj>> {
             docs.merge(&id, doc);
         }
     }
-    Ok(docs
-        .into_rows()
+    Ok(docs.into_rows())
+}
+
+/// `readLocalTsPids`: a directory's own registry, which only the TypeScript
+/// wrapper writes, under other names.
+fn read_local_registry(dir: &Path) -> Native<Vec<JsObj>> {
+    let Ok(raw) = fs::read(dir.join(".agent-yes").join("pid-records.jsonl")) else {
+        return Ok(Vec::new());
+    };
+    Ok(json_documents(&raw)?
         .map(|d| {
             let or = |name: &str, default: Js| match d.get(name) {
                 None | Some(Js::Null) => default,

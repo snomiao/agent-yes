@@ -246,23 +246,9 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
     const { _id: _, ...rest } = doc;
     const fullDoc = { _id: id, ...rest } as T & JsonlDoc;
     return await this.withLock(async () => {
-      // Never append onto a partial record: isolate an unterminated tail first,
-      // and roll back this write if it fails midway (e.g. disk full).
-      const before = await this.endState();
-      if (before.size > 0 && !before.terminated) await appendFile(this.filePath, "\n");
-      const safeSize = before.size > 0 && !before.terminated ? before.size + 1 : before.size;
-      const line = JSON.stringify(fullDoc) + "\n";
-      try {
-        await appendFile(this.filePath, line);
-      } catch (error) {
-        await truncate(this.filePath, safeSize).catch(() => undefined);
-        throw error;
-      }
-      this.lineCount++;
-      const lineLen = Buffer.byteLength(line, "utf8");
-      this.fileBytes += lineLen;
+      const { at, length } = await this.addLine(fullDoc);
       // Update in-memory (slim stores keep only the byte range, never the payload)
-      const memDoc = this.slim ? this.slimmed(fullDoc, safeSize, lineLen) : fullDoc;
+      const memDoc = this.slim ? this.slimmed(fullDoc, at, length) : fullDoc;
       const existing = this.docs.get(fullDoc._id);
       if (existing) {
         this.docs.set(fullDoc._id, { ...existing, ...memDoc });
@@ -279,14 +265,33 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
   async updateById(id: string, patch: Partial<T>): Promise<void> {
     if (this.slim) throw new Error("updateById is not supported on a slim JsonlStore");
     await this.withLock(async () => {
-      const line = { _id: id, ...patch } as JsonlDoc;
-      await appendFile(this.filePath, JSON.stringify(line) + "\n");
+      await this.addLine({ _id: id, ...patch } as JsonlDoc);
       // Update in-memory
       const existing = this.docs.get(id);
       if (existing) {
         this.docs.set(id, { ...existing, ...patch } as T & JsonlDoc);
       }
     });
+  }
+
+  /**
+   * Adds a line to the file, and says where it is. Never to one that a stopped
+   * writer left unfinished, which would make both unreadable. A line that cannot
+   * be written whole (the disk is full) is taken back.
+   */
+  private async addLine(doc: JsonlDoc): Promise<{ at: number; length: number }> {
+    const { size, terminated } = await this.endState();
+    const line = JSON.stringify(doc) + "\n";
+    try {
+      await appendFile(this.filePath, terminated ? line : "\n" + line);
+    } catch (error) {
+      await truncate(this.filePath, size).catch(() => undefined);
+      throw error;
+    }
+    const length = Buffer.byteLength(line, "utf8");
+    this.lineCount++;
+    this.fileBytes += length;
+    return { at: terminated ? size : size + 1, length };
   }
 
   private async endState(): Promise<{ size: number; terminated: boolean }> {
@@ -313,11 +318,7 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
    */
   async deleteById(id: string): Promise<void> {
     await this.withLock(async () => {
-      const tombstone: JsonlDoc = { _id: id, $$deleted: true };
-      const line = JSON.stringify(tombstone) + "\n";
-      await appendFile(this.filePath, line);
-      this.lineCount++;
-      this.fileBytes += Buffer.byteLength(line, "utf8");
+      await this.addLine({ _id: id, $$deleted: true });
       this.docs.delete(id);
     });
   }

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   LIFECYCLES,
@@ -31,6 +32,23 @@ describe("todoLifecycle", () => {
     ]);
     expect(statesOf("human")).toEqual(["pending", "decided", "done"]);
     expect(statesOf("question")).toEqual(["pending", "answered", "done"]);
+  });
+
+  it("has the graphs of the binary, in rs/src/cli_read/todo.rs", () => {
+    const source = readFileSync(new URL("../rs/src/cli_read/todo.rs", import.meta.url), "utf8");
+    const table = /const KINDS: .*?= \[(.*?)\n\];/s.exec(source)![1]!;
+    const binary = [...table.matchAll(/"(\w+)",\s*&\[(.*?)\],?\s*\)/gs)].map(([, kind, steps]) => [
+      kind,
+      [...steps!.matchAll(/\("([\w-]+)", "([\w-]+)", (?:None|Some\("([\w-]+)"\))\)/g)].map(
+        ([, from, to, gate]) => ({ from, to, ...(gate ? { gate } : {}) }),
+      ),
+    ]);
+    expect(Object.fromEntries(binary)).toEqual(
+      Object.fromEntries(Object.entries(LIFECYCLES).map(([kind, it]) => [kind, it.transitions])),
+    );
+    // Where a new task begins is not in its table: it takes the first step's.
+    for (const { states, transitions } of Object.values(LIFECYCLES))
+      expect(transitions[0]!.from).toBe(states[0]);
   });
 
   // Every agent on a machine shares one store while routinely running

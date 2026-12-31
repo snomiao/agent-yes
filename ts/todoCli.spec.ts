@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { rm, mkdir, writeFile } from "fs/promises";
 import path from "path";
+import { runSubcommand } from "./subcommands";
 import { runTodoSubcommand } from "./todoCli";
 
 const isWindows = process.platform === "win32";
@@ -41,6 +42,16 @@ describe("ay todo CLI", () => {
     expect(a.out).toContain("created T1");
     const got = await run("get", "T1");
     expect(got.out).toContain("T1 [drafting] write the spec");
+  });
+
+  it("says in one line what is wrong, without a stack", async () => {
+    const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      expect(await runSubcommand(["ay", "ay", "todo", "get", "T9", "--root", TEST_ROOT])).toBe(1);
+      expect(said.mock.calls).toEqual([["ay todo: no such task: T9\n"]]);
+    } finally {
+      said.mockRestore();
+    }
   });
 
   it("--root=val and --format=val (equals form, native to yargs) work the same as the space form; an invalid --format value fails clearly", async () => {

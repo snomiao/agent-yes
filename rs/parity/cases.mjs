@@ -1741,6 +1741,269 @@ add(
   ),
 );
 
+// ── the shared list of tasks ─────────────────────────────────────────────────
+
+const idOf = (name) => agent(name).agent_id;
+const LONG_AGO = "2001-01-01T00:00:00.000Z";
+/** A line of the store. Field order is the order `ay todo new` writes. */
+const task = (n, more = {}) => ({
+  _id: `T${n}`,
+  kind: "code",
+  state: "doing",
+  summary: `task ${n}`,
+  description: "",
+  blockedBy: [],
+  tags: [],
+  satisfiedGates: [],
+  verifyEvidence: [],
+  createdAt: LONG_AGO,
+  updatedAt: LONG_AGO,
+  ...more,
+});
+const green = {
+  link: "https://ci.example/7",
+  gate: "verify-green",
+  passedAt: LONG_AGO,
+  validator: "dave",
+  acceptanceCriteriaAtApproval: "it builds",
+};
+const tasks = [
+  task(1, { owner: idOf("a"), tags: ["ui", "B side"], description: "more\nwords" }),
+  task(2, {
+    kind: "doc",
+    state: "review",
+    owner: "Alice",
+    tags: ["ui"],
+    targetTier: "canary-done",
+    acceptanceCriteria: "it reads well",
+    blockedBy: ["T1", "T9", "T99"],
+  }),
+  '{"_id":"T1","state":"merged","2":"a number for a key"}',
+  "not JSON\n[1]\nnull\n5",
+  task(3, { state: "done", owner: idOf("gone") }),
+  task(4, {
+    state: "verifying",
+    owner: "bob",
+    satisfiedGates: ["verify-green", "other"],
+    verifyEvidence: [green, { gate: "other", validator: "erin" }],
+  }),
+  task(5, {
+    kind: "question",
+    state: "pending",
+    owner: idOf("a"),
+    summary: "日本語 😀",
+    block: { type: "waiting-on-answer", agentId: idOf("gone"), question: "Which port?" },
+  }),
+  task(6, {
+    kind: "human",
+    state: "pending",
+    blockRev: 2,
+    block: {
+      type: "blocked-by-human",
+      who: "alice",
+      options: ["yes", "no"],
+      actionLink: "https://x.example/",
+    },
+  }),
+  task(7, { owner: idOf("gone"), blockedBy: ["T3"] }),
+  task(8, { kind: "doc", state: "drafting", owner: "carol", blockedBy: ["T3"], tags: ["a-b"] }),
+  task(9, { owner: "carol", block: { type: "waiting-on-agent", agentId: idOf("b") } }),
+  '{"_id":"T10","summary":"to be deleted"}\n{"_id":"T10","$$deleted":true}',
+  task(11, {
+    kind: "investigation",
+    state: "reported",
+    tags: ["ui", "ab"],
+    block: { type: "blocked-by-external", signal: "the release" },
+  }),
+  task(12, { block: { type: "blocked-by-task", taskId: "T3" }, tags: ["1st"], owner: idOf("a") }),
+  task(13, { state: "orphaned", owner: idOf("gone"), orphanedFrom: "doing" }),
+  task(14, { blockedBy: ["T2", "T7"], tags: ["AB"] }),
+];
+const STORE = ".agent-yes/todos.jsonl";
+const board = (docs = tasks, agents) => {
+  const of = agents ?? [
+    agent("a"),
+    agent("b", { status: "idle" }),
+    agent("c", { status: "idle" }),
+    agent("gone", { pid: GONE[0], status: "exited", exit_code: 0 }),
+  ];
+  return world({ agents: of, files: docs ? { [STORE]: lines(...docs) } : {} });
+};
+const inTodo = (name, args, more = {}) =>
+  add(`todo ${args[0] ?? ""}: ${name}`, ["todo", ...args], {
+    ...board(),
+    normalize: [["20[2-9]\\d-\\d\\d-\\d\\dT[\\d:.]{12}Z", "<NOW>"]],
+    after: [`tail -n 4 ${STORE}; ls -A .agent-yes`],
+    ...more,
+  });
+const JSON_TOO = ["--format", "json"];
+const byAgent = (name) => ({ env: { AGENT_YES_PID: `{{pid:${name}}}` } });
+const noList = { ...board(null) };
+for (const verb of ["ls", "digest", "tree", "reconcile"]) {
+  inTodo("all", [verb]);
+  inTodo("as JSON", [verb, ...JSON_TOO]);
+  inTodo("no list yet", [verb, "--format=table"], noList);
+  inTodo("no list yet, as JSON", [verb, "--format=json"], noList);
+}
+for (const [name, args, more] of [
+  ["of a kind", ["--kind", "code"]],
+  ["in a state", ["--state=doing"]],
+  ["of an owner", ["--owner", "aLiCe"]],
+  ["my own", ["--owner", "me"], byAgent("a")],
+  ["of anybody", ["--owner=none", "--tag", "UI"]],
+  ["blocked", ["--blocked"]],
+  ["that nobody has", ["--tag", "x"]],
+  ["with none that waits for an agent", ["--state", "done"]],
+])
+  inTodo(name, ["ls", ...args], more);
+for (const n of [1, 2, 4, 5, 6, 9, 11]) inTodo(`T${n}`, ["get", `T${n}`]);
+inTodo("as JSON", ["get", "T4", ...JSON_TOO]);
+inTodo("from one", ["tree", "T14"]);
+inTodo("from one, as JSON", ["tree", "T14", ...JSON_TOO]);
+inTodo(
+  "tasks that share one",
+  ["tree"],
+  board([
+    task(1, { blockedBy: ["T2", "T3"], owner: "alice" }),
+    task(2, { blockedBy: ["T4"] }),
+    task(3, { blockedBy: ["T4", "T5"] }),
+    task(4, { blockedBy: ["T5"] }),
+    task(5),
+    task(6, { blockedBy: ["T4"] }),
+  ]),
+);
+const words = ["fix", "the", "flaky", "test", "7"];
+// prettier-ignore
+const ALL_THERE_IS = [
+  "a title", "--kind=doc", "--description", "two\nlines", "--tier", "shipped-done",
+  "--acceptance-criteria", " it reads well ", "--owner", "alice",
+  "--tag", "ui", "docs", "--dep", "T1", "--tag=x", "--dep", "T2", ...JSON_TOO,
+];
+for (const [name, args, more] of [
+  ["the first one", [...words, "--kind", "code"], noList],
+  ["with all there is", ALL_THERE_IS],
+  ["by an agent", [...words, "--kind", "decision"], byAgent("b")],
+  ["by an agent, for nobody", [...words, "--kind", "human", "--owner", "none"], byAgent("b")],
+  [
+    "by an agent that has no id",
+    [...words, "--kind", "question"],
+    {
+      ...board(tasks, [agent("a", { agent_id: null })]),
+      ...byAgent("a"),
+    },
+  ],
+  [
+    "after a line that has no end",
+    [...words, "--kind", "investigation"],
+    {
+      files: { [STORE]: lines(task(1)) + '{"_id":"T2","sta' },
+    },
+  ],
+  [
+    "after ids that are no numbers",
+    [...words, "--kind", "code"],
+    {
+      files: { [STORE]: lines(task(1), task("ODO"), task(41, { _id: "41" }), task("07")) },
+    },
+  ],
+])
+  inTodo(name, ["new", ...args], more);
+for (const [name, ...args] of [
+  ["a step that is free", "transition", "T1", "shipped"],
+  ["a step that was approved", "transition", "T4", "done"],
+  ["the next step", "approve", "T4", "verify-red", "erin", "--note", "it is red", "--link="],
+  ["with criteria", "approve", "T2", "human-approved", "carol", ...JSON_TOO],
+  ["twice", "approve", "T4", "verify-green", "erin"],
+  ["what done means", "set-criteria", "T2", "it", "reads", "very well"],
+  ["by a task", "block", "T1", "--type", "blocked-by-task", "--task", "T2"],
+  ["by a person", "block", "T6", "--type=blocked-by-human", "--who", "bob", "--question", "Now?"],
+  ["with a choice", "block", "T1", "--type=blocked-by-human", "--who=bob", "--options", "a", "b c"],
+  ["by something else", "block", "T1", "--type", "blocked-by-external", "--signal", "the release"],
+  ["by an agent", "block", "T1", "--type", "waiting-on-agent", "--agent", idOf("b"), ...JSON_TOO],
+  ["one", "unblock", "T6"],
+  ["one that is not blocked", "unblock", "T1"],
+  ["add", "dep", "add", "T12", "T4"],
+  ["add another", "dep", "add", "T2", "T11"],
+  ["add one that is there", "dep", "add", "T2", "T1"],
+  ["remove", "dep", "rm", "T2", "T9"],
+  ["remove one that is not there", "dep", "rm", "T2", "T5"],
+  ["for somebody", "claim", "T9", "--owner", "dave"],
+  ["from one that has ended", "claim", "T7", "--owner=dave"],
+  ["from one that is at it", "claim", "T1", "--owner=dave", "--force"],
+])
+  inTodo(name, args);
+// Both have read the list when the owner changes.
+const changes = `echo '{"_id":"T9","owner":"erin"}' >> ${STORE}; rmdir ${STORE}.writelock`;
+inTodo("when somebody else was faster", ["claim", "T9", "--owner=dave"], {
+  setup: [`mkdir ${STORE}.writelock`, later(2.5, changes)],
+});
+inTodo("for the agent itself", ["claim", "T9"], byAgent("b"));
+inTodo("one's own", ["claim", "T1", "--owner", "me"], byAgent("a"));
+inTodo("somewhere else", ["ls", "--root", "../home/list"], {
+  files: { [STORE]: lines(task(1)), "../home/list/.agent-yes/todos.jsonl": lines(task(2)) },
+});
+inTodo("where the environment says", ["ls"], {
+  files: { [STORE]: lines(task(1)), "../home/list/.agent-yes/todos.jsonl": lines(task(2)) },
+  env: { AGENT_YES_TODO_ROOT: "../home/list" },
+});
+inTodo("in a worktree", ["new", ...words, "--kind=code"], {
+  files: { "main/.agent-yes/todos.jsonl": lines(task(1)) },
+  setup: [
+    "git init -q main && git -C main -c user.name=a -c user.email=a@example.com commit -q --allow-empty -m x",
+    "git -C main worktree add -q ../side && rm -rf .git && mv side/.git .git && mkdir -p .agent-yes",
+  ],
+  after: ["tail -n 4 main/.agent-yes/todos.jsonl; ls -A .agent-yes"],
+});
+// What does not work, or what only yargs can say.
+for (const [name, args, more] of [
+  ["no verb", []],
+  ["help", ["--help"]],
+  ["an unknown verb", ["lst"]],
+  ["one that is not there", ["get", "T99"]],
+  ["a word too many", ["get", "T1", "T2"]],
+  ["none", ["new", "--kind", "code"]],
+  ["no kind", ["new", ...words]],
+  ["of a kind that is none", ["new", ...words, "--kind", "cod"]],
+  ["for a dep that is not there", ["new", ...words, "--kind", "code", "--dep", "T99"]],
+  ["for me, outside an agent", ["new", ...words, "--kind", "code", "--owner", "me"]],
+  ["from one that is at it, without force", ["claim", "T1", "--owner=dave"]],
+  ["one that is not approved", ["transition", "T2", "done"]],
+  ["one that does not follow", ["transition", "T1", "done"]],
+  ["one's own work", ["approve", "T4", "verify-green", "BOB"]],
+  ["what is not the next step", ["approve", "T1", "verify-green", "alice"]],
+  ["a circle", ["dep", "add", "T1", "T2"]],
+  ["itself", ["dep", "add", "T1", "T1"]],
+  ["by nothing", ["block", "T1", "--type", "waiting-on-agent"]],
+  ["by nothing, where there is no list", ["block", "T1", "--type", "waiting-on-agent"], noList],
+  ["with a link", ["block", "T1", "--type=blocked-by-human", "--who=a", "--action-link=http://x"]],
+  ["of nothing", ["set-criteria", "T1", " "]],
+  ["a gate", ["verify", "T4"]],
+  ["another format", ["ls", "--format", "yaml"]],
+  ["nowhere", ["ls", "--root", ""]],
+  [
+    "a record with a list for a text",
+    ["get", "T1"],
+    { files: { [STORE]: lines(task(1, { tags: "ui" })) } },
+  ],
+  [
+    "a record of a newer version",
+    ["ls"],
+    {
+      files: { [STORE]: lines(task(1, { block: { type: "waiting-on-moon" } })) },
+    },
+  ],
+  ["a tag in another script", ["digest"], { files: { [STORE]: lines(task(1, { tags: ["é"] })) } }],
+  ["what a stopped writer left", ["ls"], { files: { [`${STORE}~`]: lines(task(1)) } }],
+  [
+    "where a .env says",
+    ["ls"],
+    {
+      files: { ".env": "AGENT_YES_TODO_ROOT=../home/list\n" },
+    },
+  ],
+])
+  inTodo(name, args, { handback: "it says what is wrong", ...more });
+
 add("ls --help", ["ls", "--help"], { handback: "yargs lays its help out itself" });
 add("ps --help", ["ps", "-h"], { handback: "yargs lays its help out itself" });
 add("send --help", ["send", "--help"]);

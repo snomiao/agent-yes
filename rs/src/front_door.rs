@@ -737,9 +737,8 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
     };
     let rest = &args[1..];
     match cmd {
-        "help" | "hist" | "history" | "notify" | "usage" | "reap" | "whoami" | "kill" | "mod" => {
-            true
-        }
+        "help" | "hist" | "history" | "notify" | "todo" | "usage" | "reap" | "whoami" | "kill"
+        | "mod" => true,
         // The daemon itself is JavaScript.
         "notifyd" => !rest.first().is_some_and(|a| a == "run" || a == "once"),
         "ls" | "list" => !rest.iter().any(|a| {
