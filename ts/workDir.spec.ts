@@ -85,6 +85,8 @@ describe("resolveWorkDir", () => {
   it("isWithin is path-segment aware", () => {
     expect(isWithin("/repo/a/b", "/repo/a")).toBe(true);
     expect(isWithin("/repo/a", "/repo/a")).toBe(true);
+    expect(isWithin("/repo/a/..foo", "/repo/a")).toBe(true);
     expect(isWithin("/repo/ab", "/repo/a")).toBe(false);
+    expect(isWithin("/repo", "/repo/a")).toBe(false);
   });
 });

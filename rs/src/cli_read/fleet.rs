@@ -8,6 +8,7 @@ use super::*;
 
 pub(super) struct Asked<'a> {
     pub keyword: Option<&'a str>,
+    pub cwd_scope: Option<&'a str>,
     pub all: bool,
     pub active: bool,
     pub idle_over_ms: Option<i64>,
@@ -217,6 +218,7 @@ fn local_rows(asked: &Asked) -> Native<Vec<JsObj>> {
     let opts = ListOpts {
         all: asked.all,
         active: asked.active,
+        cwd_scope: asked.cwd_scope.map(str::to_string),
         ..ListOpts::default()
     };
     let agents = list_records(asked.keyword, &opts)?;
@@ -461,6 +463,21 @@ fn table(machines: &[(&str, &[JsObj], bool)]) -> Native<Option<String>> {
     Ok(Some(out))
 }
 
+/// Matches a cached remote row against `--cwd <dir>` (same `cwd` / `workdir`
+/// prefix rule `list_records` applies locally).
+fn matches_cwd_scope(row: &JsObj, scope: &str) -> bool {
+    let cwd_ok = row
+        .get("cwd")
+        .and_then(Js::as_str)
+        .is_some_and(|cwd| is_within(cwd, scope));
+    let workdir_ok = row
+        .get("workdir")
+        .and_then(Js::as_str)
+        .filter(|wd| !wd.is_empty())
+        .is_some_and(|wd| is_within(wd, scope));
+    cwd_ok || workdir_ok
+}
+
 pub(super) fn list(aliases: &[String], asked: &Asked) -> Native<i32> {
     let start = IN_BACKGROUND.get().ok_or(OnlyJs)?;
     let now = now_ms() as f64;
@@ -480,6 +497,13 @@ pub(super) fn list(aliases: &[String], asked: &Asked) -> Native<i32> {
     for remote in &mut remotes {
         let at = remote.fetched_at.unwrap_or(now);
         let rows = std::mem::take(&mut remote.records);
+        let rows = match asked.cwd_scope {
+            Some(scope) => rows
+                .into_iter()
+                .filter(|row| matches_cwd_scope(row, scope))
+                .collect(),
+            None => rows,
+        };
         theirs.push(match skipped {
             true => Vec::new(),
             false => with_idle_time(rows, at, None)?,
@@ -612,5 +636,33 @@ mod tests {
     fn a_name_is_encoded_as_javascript_does() {
         assert_eq!(encoded("a.b-c_d!~*'()"), "a.b-c_d!~*'()");
         assert_eq!(encoded("me@far:1/é"), "me%40far%3A1%2F%C3%A9");
+    }
+
+    #[test]
+    fn matches_cwd_scope_checks_cwd_and_workdir() {
+        let row = |cwd: &str, workdir: Option<&str>| {
+            let mut obj = JsObj::new().with("cwd", cwd);
+            if let Some(wd) = workdir {
+                obj.set("workdir", wd);
+            }
+            obj
+        };
+        assert!(matches_cwd_scope(&row("/repo/alpha", None), "/repo/alpha"));
+        assert!(matches_cwd_scope(
+            &row("/repo/alpha/sub", None),
+            "/repo/alpha"
+        ));
+        assert!(!matches_cwd_scope(
+            &row("/repo/alpha2", None),
+            "/repo/alpha"
+        ));
+        assert!(matches_cwd_scope(
+            &row("/repo/beta", Some("/repo/alpha/work")),
+            "/repo/alpha"
+        ));
+        let here = std::env::current_dir().unwrap();
+        let here = here.to_string_lossy();
+        assert!(!matches_cwd_scope(&row("/other/beta", Some("")), &here));
+        assert!(!matches_cwd_scope(&JsObj::new(), "/repo/alpha"));
     }
 }

@@ -2199,11 +2199,19 @@ async function remotePost(
   });
 }
 
+function matchesCwdScope(r: { cwd?: unknown; workdir?: unknown }, scope: string): boolean {
+  return (
+    (typeof r.cwd === "string" && isWithin(r.cwd, scope)) ||
+    (typeof r.workdir === "string" && !!r.workdir && isWithin(r.workdir, scope))
+  );
+}
+
 async function runRemoteLs(
   remote: ResolvedRemote,
   opts: {
     all: boolean;
     active: boolean;
+    cwdScope?: string | null;
     idleOverMs?: number | null;
     json?: boolean;
     latest?: boolean;
@@ -2229,9 +2237,12 @@ async function runRemoteLs(
       noteSnapshotResult(prev, remote.label, { ok: true, records: fetched }, now),
     ).catch(() => {});
   }
+  const scoped = opts.cwdScope
+    ? fetched.filter((r) => matchesCwdScope(r, opts.cwdScope!))
+    : fetched;
   const idleNow = Date.now();
   const records = selectRemoteIdleRows(
-    fetched,
+    scoped,
     opts.idleOverMs,
     idleNow,
     opts.latest,
@@ -3543,6 +3554,7 @@ async function runAllRemotesLs(opts: {
   all: boolean;
   active: boolean;
   keyword?: string;
+  cwdScope?: string | null;
   /** Aliases to refresh in the foreground before printing; null = cached-first. */
   waitFor: WaitFor | null;
   /** Per-remote budget for a foreground refresh. */
@@ -3558,7 +3570,7 @@ async function runAllRemotesLs(opts: {
     active: opts.active,
     json: true,
     latest: false,
-    cwdScope: null,
+    cwdScope: opts.cwdScope ?? null,
   };
 
   // Cached-first. Remote rows come from each alias's last snapshot
@@ -3696,9 +3708,13 @@ async function runAllRemotesLs(opts: {
   // can never collide with the local host when the JSON is assembled.
   const hostOfSection = new Map<(typeof sections)[number], (typeof byHost)[number]>();
   for (const s of sections) {
+    const rawRecords = s.snap?.records ?? [];
+    const records = opts.cwdScope
+      ? rawRecords.filter((r) => matchesCwdScope(r, opts.cwdScope!))
+      : rawRecords;
     const entry = {
       host: s.alias,
-      records: s.snap?.records ?? [],
+      records,
       cached: !s.live,
       asOf: s.snap?.fetchedAt ?? null,
     };
@@ -4391,6 +4407,7 @@ async function cmdLs(rest: string[]): Promise<number> {
 
   // A relative directory refers to this machine, even if a remote has the same path.
   const here = isCurrentDirKeyword(keyword);
+  const cwdScope = typeof argv.cwd === "string" ? path.resolve(argv.cwd) : null;
   // A keyword naming a specific remote (alias or token@host:port) → just that
   // remote, regardless of the local/all-remotes default below.
   if (keyword && !here) {
@@ -4399,6 +4416,7 @@ async function cmdLs(rest: string[]): Promise<number> {
       return runRemoteLs(remote, {
         all: argv.all,
         active: argv.active,
+        cwdScope,
         idleOverMs,
         json: argv.json,
         latest: Boolean(argv.latest),
@@ -4409,7 +4427,7 @@ async function cmdLs(rest: string[]): Promise<number> {
     active: argv.active,
     json: argv.json,
     latest: argv.latest,
-    cwdScope: typeof argv.cwd === "string" ? path.resolve(argv.cwd) : null,
+    cwdScope,
   };
 
   // `ay ls --watch`: a single NDJSON stream of state transitions across every
@@ -4549,10 +4567,11 @@ async function cmdLs(rest: string[]): Promise<number> {
   // The human table now spans local + every configured remote by DEFAULT (one
   // fleet view across machines). `--local` opts back to this machine only, and
   // a single-machine box (no remotes configured) keeps the richer local-only
-  // table automatically. The programmatic paths (--watch, plain --json) stay
-  // LOCAL-only on purpose: orchestrators parse them and expect this box's
-  // pids. `--json` opts into the aggregated shape with --all-remotes or
-  // --waitFor, where every remote carries fetchedAt/stale for the parser.
+  // table automatically. The programmatic and local-directory paths (--watch,
+  // plain --json, plain --cwd) stay LOCAL-only on purpose: orchestrators parse
+  // them and expect this box's pids, and `--cwd` resolves against this box's
+  // filesystem. `--json` / `--cwd` opt into the fleet view when combined with
+  // --all-remotes or --waitFor.
   const remotesCfg = here ? new Map() : await readRemotes();
   let waitFor: WaitFor | null = null;
   if (typeof argv.waitFor === "string") {
@@ -4563,12 +4582,18 @@ async function cmdLs(rest: string[]): Promise<number> {
     }
     waitFor = parsed;
   }
-  if (!here && !argv.local && !argv.latest && (!opts.json || argv["all-remotes"] || waitFor)) {
+  if (
+    !here &&
+    !argv.local &&
+    !argv.latest &&
+    ((!opts.json && !opts.cwdScope) || argv["all-remotes"] || waitFor)
+  ) {
     if (argv["all-remotes"] || waitFor || remotesCfg.size > 0) {
       return runAllRemotesLs({
         all: argv.all,
         active: argv.active,
         keyword,
+        cwdScope: opts.cwdScope,
         waitFor,
         timeoutMs: Math.max(1, Number(argv.timeout) || 30) * 1000,
         json: opts.json,

@@ -2291,11 +2291,12 @@ fn list(args: &[String]) -> Native<i32> {
     let here = matches!(keyword.as_deref(), Some("." | "./"));
     let only_here = here || latest || argv.has("--local");
     let all_machines = argv.has("--all-remotes");
-    if !only_here && (all_machines || !json_out) {
+    if !only_here && (all_machines || (!json_out && opts.cwd_scope.is_none())) {
         let remotes = fleet::saved()?;
         if all_machines || !remotes.is_empty() {
             let asked = fleet::Asked {
                 keyword: keyword.as_deref(),
+                cwd_scope: opts.cwd_scope.as_deref(),
                 all: opts.all,
                 active: opts.active,
                 idle_over_ms,

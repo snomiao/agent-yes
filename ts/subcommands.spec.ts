@@ -1307,6 +1307,118 @@ describe("subcommands.cmdLs human table", () => {
     expect(cap.text).not.toMatch(/^HOST\s|^\s*\d+\s+nested\s|\d+\s+remote\s/m);
   });
 
+  it("ls --cwd <dir> stays local and filters by cwd even with cached remotes", async () => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const { writeRemoteAlias } = await import("./remotes.ts");
+    const { writeRemoteSnapshot } = await import("./remoteCache.ts");
+    const base = {
+      pid: process.pid,
+      cli: "codex",
+      prompt: null,
+      cwd: "/repo/alpha",
+      log_file: null,
+      status: "active" as const,
+      exit_code: null,
+      exit_reason: null,
+      started_at: Date.now(),
+    };
+    await appendGlobalPid(base);
+    await appendGlobalPid({ ...base, pid: base.pid + 1, cli: "outside", cwd: "/repo/beta" });
+    await writeRemoteAlias("other", { url: "http://example.invalid", token: "test" });
+    await writeRemoteSnapshot({
+      version: 1,
+      alias: "other",
+      fetchedAt: Date.now(),
+      records: [
+        { ...base, pid: 2222, cli: "remote-in", cwd: "/repo/alpha/sub" },
+        { ...base, pid: 3333, cli: "remote-out", cwd: "/repo/gamma" },
+        {
+          ...base,
+          pid: 4444,
+          cli: "remote-wd",
+          cwd: "/repo/delta",
+          workdir: "/repo/alpha/worktree",
+        },
+      ],
+      error: null,
+    });
+
+    const localCap = captureStdout();
+    try {
+      expect(await runSubcommand(["bun", "cli.js", "ls", "--cwd", "/repo/alpha"])).toBe(0);
+    } finally {
+      localCap.restore();
+    }
+    expect(localCap.text).toMatch(new RegExp(`^\\s*${base.pid}\\s+codex\\s`, "m"));
+    expect(localCap.text).not.toMatch(/^HOST\s|\boutside\b|\bremote-in\b|\bremote-out\b/m);
+
+    const allCap = captureStdout();
+    try {
+      expect(
+        await runSubcommand([
+          "bun",
+          "cli.js",
+          "ls",
+          "--json",
+          "--all-remotes",
+          "--cwd",
+          "/repo/alpha",
+        ]),
+      ).toBe(0);
+    } finally {
+      allCap.restore();
+    }
+    const parsed = JSON.parse(allCap.text);
+    expect(parsed.local.map((r: any) => r.pid)).toEqual([base.pid]);
+    expect(parsed.remotes.other.records.map((r: any) => r.pid)).toEqual([2222, 4444]);
+  });
+
+  it("ls <remote-alias> --cwd <dir> filters output while caching full snapshot", async () => {
+    const { runSubcommand } = await loadModule();
+    const { writeRemoteAlias } = await import("./remotes.ts");
+    const { readRemoteSnapshot } = await import("./remoteCache.ts");
+    await writeRemoteAlias("other", { url: "http://example.invalid", token: "test-token" });
+
+    const remoteRows = [
+      { pid: 2222, cli: "claude", cwd: "/repo/alpha/sub", status: "idle", started_at: Date.now() },
+      { pid: 3333, cli: "codex", cwd: "/repo/gamma", status: "idle", started_at: Date.now() },
+      {
+        pid: 4444,
+        cli: "opencode",
+        cwd: "/repo/delta",
+        workdir: "/repo/alpha/worktree",
+        workdir_source: "observed",
+        status: "idle",
+        started_at: Date.now(),
+      },
+    ];
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify(remoteRows), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const cap = captureStdout();
+    try {
+      expect(
+        await runSubcommand(["bun", "cli.js", "ls", "other", "--json", "--cwd", "/repo/alpha"]),
+      ).toBe(0);
+    } finally {
+      cap.restore();
+      vi.unstubAllGlobals();
+    }
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const shown = JSON.parse(cap.text);
+    expect(shown.map((r: any) => r.pid)).toEqual([2222, 4444]);
+
+    const snap = await readRemoteSnapshot("other");
+    expect(snap?.records.map((r: any) => r.pid)).toEqual([2222, 3333, 4444]);
+  });
+
   it("--local forces the rich local-only table (IDLE column, no HOST column)", async () => {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
