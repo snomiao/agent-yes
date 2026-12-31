@@ -415,6 +415,34 @@ ay claude "optimize performance"
 ay --timeout 60s claude "run all tests and commit current changes"
 ```
 
+### Local login profiles
+
+The native Rust launcher can select a login for one terminal while keeping local conversation history available across logins. Put `--profile` before the CLI name. **Resuming a thread can send its context to the selected account.** Choose the account accordingly.
+
+```bash
+ay mod run profile login claude work
+ay mod run profile status claude work
+ay --profile=work claude --resume
+
+ay mod run profile login agy work
+ay --profile=work agy --conversation THREAD_ID
+
+ay auth profiles codex login work
+ay --profile=work codex resume
+```
+
+Claude Code and Antigravity sign in through their own CLI. Use a separate alias per login. Aliases use up to 48 ASCII letters, digits, underscores or hyphens and start with a letter or digit. The launcher creates private directories in `~/.agent-yes-profiles/<cli>/<alias>`. It never imports logins from another account manager.
+
+| CLI | Per-launch environment | Shared local data |
+| --- | --- | --- |
+| Claude Code | `CLAUDE_CONFIG_DIR` | `~/.claude/projects` and `history.jsonl` |
+| Antigravity (Unix) | Child `HOME` and `--no-server` | Conversations, summaries, annotations, brain, media and prompt history under `~/.gemini/antigravity-cli` |
+| Codex | Registered `CODEX_HOME` | Local sessions, archives, titles and writer locks |
+
+Antigravity tools inherit the profile home. Paths such as `~/.ssh` and `~/.gitconfig` resolve there too. The profile directories require symlink support. A conflicting history path stops setup. Concurrent edits to the same conversation are subject to each CLI's locking rules.
+
+The [four bundled modules](docs/command-modules.md#local-profile-modules) are enabled by default. Run `ay mod rm profile-agy` to disable only Antigravity profiles or `ay mod rm profile` to block local named launches. Use `ay mod add` with the same name to restore functionality. These controls leave existing links and live terminals alone.
+
 ### Codex authentication profiles and Cloud terminals
 
 The Rust runner includes `codex-cloud` by default. It needs a signed-in Codex CLI with Cloud access. It works without browser automation or additional modules. Running `ay codex-cloud` opens a terminal. In a second terminal use the full local relay ID shown by `ls`.
@@ -462,6 +490,10 @@ ay --profile=lab codex-cloud resume CLOUD_THREAD_ID
 ```
 
 In the first example, `work` selects the ay login and `review` selects the Codex configuration inside that login's home. To use only the native configuration, run `ay codex --profile=review`.
+
+Local Codex profiles share the thread history in `~/.codex`. Run `ay --profile=work codex resume` to open the picker or `ay --profile=work codex resume THREAD_ID` to continue a local thread with that login. Continuing a thread can send its context to the selected account. Cloud threads remain account-specific.
+
+On the first local launch with each profile, ay links its `sessions`, `archived_sessions` and `thread-writer-locks` directories to the default home. Existing session files are hard-linked into the shared directories. The launcher merges newer titles into the shared session index and links the index and its lock. This requires the same filesystem and permission to create symlinks. The previous directories remain under `.ay-original-*` in the profile home. They can share file contents with the live history. Resolve any conflicting files before retrying. Credentials, settings and SQLite databases stay in the profile home.
 
 #### API keys for local Codex
 

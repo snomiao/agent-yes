@@ -1,5 +1,7 @@
 ay - agent-yes CLI: a meta-harness for agent harnesses
 
+  ay --profile=NAME claude|agy|codex   local login with shared conversation history
+  ay mod run profile --help            login and profile module controls
   ay [--profile=QUERY] codex-cloud     live Codex Cloud terminal (codex for local)
   ay auth profiles codex --help        register, select and inspect Codex logins
 Management:

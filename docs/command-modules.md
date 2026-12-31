@@ -11,6 +11,19 @@ environment and start processes. Its initializers can execute before the host
 can even check the entry point. Process isolation keeps native code out of
 the server. It provides no security sandbox.
 
+## Local profile modules
+
+The Rust runner bundles four modules. The `profile` dispatcher checks the selected vendor dependency on every named local launch. Disable and restore modules with `ay mod rm NAME` and `ay mod add NAME`. Run `ay mod ls` to see enabled modules.
+
+| Module | Responsibility |
+| --- | --- |
+| `profile` | Dispatch local named launches and login commands |
+| `profile-claude` | Claude Code configuration directory and local history links |
+| `profile-agy` | Antigravity home, local server selection and history links |
+| `profile-codex` | Codex login selection and shared thread migration |
+
+Run `ay mod run profile --help` for [login and resume examples](../README.md#local-login-profiles). A disabled dependency stops that launch before the CLI starts. Each new invocation reads its module state from the local catalog. Running agents retain their original environment. These built-ins ship with the runner and do not load third-party replacement libraries.
+
 ## Bundled Codex Cloud
 
 The native runner includes `codex-cloud`. Its first-word shortcut is available

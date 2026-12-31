@@ -442,7 +442,7 @@ pub(crate) struct Args {
     #[arg(long, alias = "foreground", hide = true)]
     attach: bool,
 
-    /// Match one registered Codex alias or email (case-insensitive substring)
+    /// Select a Claude or agy profile name, or a registered Codex alias or email
     #[arg(long)]
     profile: Option<String>,
 

@@ -107,9 +107,13 @@ else:
         file.chmod(0o700)
     ext = "dylib" if sys.platform == "darwin" else "so"
     lib = root / ("modules/codex-cloud/target/debug/libcodex_cloud." + ext)
-    assert call("mod", "ls").strip() == b"codex-cloud  bundled"
+    def cloud_listing():
+        return b"\n".join(line for line in call("mod", "ls").splitlines()
+                            if not line.startswith(b"profile"))
+
+    assert cloud_listing().strip() == b"codex-cloud  bundled"
     call("mod", "rm", "codex-cloud")
-    assert not call("mod", "ls").strip()
+    assert not cloud_listing().strip()
     for args in [
         ("codex-cloud", "ls"),
         ("mod", "run", "codex-cloud"),
@@ -120,7 +124,7 @@ else:
         call(*args, expect=1, must="ay mod add codex-cloud")
     assert not (td / "capture").exists()
     call("mod", "add", "codex-cloud")
-    mods = call("mod", "ls").decode().strip().splitlines()
+    mods = cloud_listing().decode().strip().splitlines()
     assert len(mods) == 1 and mods[0].startswith("codex-cloud ")
     assert b"native Codex Cloud terminal" in call("codex-cloud", "--help")
     assert b"native Codex Cloud terminal" in call("mod", "run", "codex-cloud", "--help")
@@ -170,12 +174,12 @@ else:
         flush=True,
     )
     call("mod", "add", "codex-cloud", str(lib))
-    assert b"bundled" not in call("mod", "ls")
+    assert b"bundled" not in cloud_listing()
     assert b"native Codex Cloud terminal" in call("codex-cloud", "--help")
     call("mod", "update", "codex-cloud", str(lib))
     call("mod", "rollback", "codex-cloud")
     call("mod", "rm", "codex-cloud")
-    assert not call("mod", "ls").strip()
+    assert not cloud_listing().strip()
     call("codex-cloud", "--", "test", expect=1, must="ay mod add codex-cloud")
     call("mod", "add", "codex-cloud")
     assert launch("dev", "codex-cloud", "--", "test")[-1] == "test"

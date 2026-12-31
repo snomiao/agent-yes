@@ -175,7 +175,7 @@ const sessions =
   '<a href="/code/session_Bad%2Fmore">bad</a><a href="/code/new">new</a>' +
   '<main><div data-testid="assistant-message"><a href="/code/session_Ignore">wrong user</a></div></main>';
 try {
-  assert.equal((await run(["mod", "ls"])).stdout.trim(), "codex-cloud  bundled");
+  assert.equal((await run(["mod", "ls"])).stdout.trim(), "profile  bundled\nprofile-codex  bundled\nprofile-claude  bundled\nprofile-agy  bundled\ncodex-cloud  bundled");
   await assert.rejects(run(["mod", "run", "weblm", "--help"]), { code: 1 });
   assert.equal((await run(["mod", "add", "weblm"])).stdout.trim(), "add weblm");
   check("the reader is absent until explicitly installed from this release");
@@ -370,7 +370,7 @@ try {
   );
   check("no clicks, input, submissions, focus changes or persisted transcripts");
   await run(["mod", "rm", "weblm"]);
-  assert.equal((await run(["mod", "ls"])).stdout.trim(), "codex-cloud  bundled");
+  assert.equal((await run(["mod", "ls"])).stdout.trim(), "profile  bundled\nprofile-codex  bundled\nprofile-claude  bundled\nprofile-agy  bundled\ncodex-cloud  bundled");
   await assert.rejects(run(["mod", "run", "weblm", "--help"]), { code: 1 });
   check("removal disables the reader");
 } finally {

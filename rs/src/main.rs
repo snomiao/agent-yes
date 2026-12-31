@@ -35,6 +35,7 @@ mod messaging;
 mod non_tty_renderer;
 mod paste_scan;
 mod pipe_input;
+mod profile;
 mod pty_spawner;
 mod queued_immediate;
 mod quota_wait;
@@ -502,14 +503,14 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     if cloud {
         command_mod::require_cloud()?;
     }
-    let profile = codex_profile::select(&args.cli, args.profile.as_deref(), &cli_config).await?;
-    if let Some(ref selected) = profile {
-        cli_config
-            .env
-            .insert("CODEX_HOME".into(), selected.home.clone());
-        args.profile = Some(selected.alias.clone());
-    }
-    let scoped = cloud || args.profile.is_some();
+    profile::configure(
+        &args.cli,
+        &mut args.profile,
+        &mut cli_config,
+        &args.raw_cli_args,
+    )
+    .await?;
+    let scoped = cloud || (args.cli == "codex" && args.profile.is_some());
     if scoped {
         anyhow::ensure!(
             !args.continue_session,
