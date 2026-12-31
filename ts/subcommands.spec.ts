@@ -957,6 +957,36 @@ describe("subcommands.runSubcommand routing", () => {
     }
   });
 
+  it("lists a message without its control characters", async () => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const { recordInbox } = await import("./messageLog.ts");
+    const to = { pid: 1111, cli: "demo", cwd: testHome };
+    await appendGlobalPid({
+      ...to,
+      prompt: null,
+      log_file: null,
+      status: "active",
+      exit_code: null,
+      exit_reason: null,
+      started_at: 1,
+    });
+    const body = "\x9b".repeat(100) + "a\ttab \x1b]0;title\x07 \x9b2J";
+    await recordInbox({ at: 0, from: null, origin: "wire", to, body, wrapped: false });
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      expect(await runSubcommand(["bun", "cli.js", "msgs", "1111"])).toBe(0);
+      expect(output.mock.calls.flat().join("")).toMatch(/ {2}← wire {16}a tab ]0;title 2J\n$/);
+      output.mockClear();
+      expect(await runSubcommand(["bun", "cli.js", "msgs", "1111", "--json"])).toBe(0);
+      const json = output.mock.calls.flat().join("");
+      expect(json).toMatch(/^\P{Cc}+\n$/u);
+      expect(JSON.parse(json).body).toBe(body);
+    } finally {
+      output.mockRestore();
+    }
+  });
+
   // `ay attach . opencode` took `.` alone, which matched every agent in the dir.
   it("attach ANDs all of its positional tokens into one keyword", async () => {
     const { runSubcommand } = await loadModule();

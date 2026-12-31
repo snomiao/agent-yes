@@ -1,5 +1,5 @@
 //! Native Tier 1 control & messaging local subcommands:
-//! `stop`, `exit`, `kill`, `restart`, `msgs`, `key`, `submit`, `send`.
+//! `stop`, `exit`, `kill`, `restart`, `key`, `submit`, `send`.
 //!
 //! Executes local invocations directly in Rust (zero Bun startup) while cleanly
 //! returning [`CliOutcome::HandBack`] whenever a remote flag/alias, interactive
@@ -16,15 +16,14 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::{Local, TimeZone};
 use once_cell::sync::Lazy;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::cli_read::{
     callers, configured_remote_aliases, global_dir, is_remote_keyword, lexical_resolve, now_ms,
-    resolve_one, shorten_path, truncate_chars, write_note, write_stderr, write_stdout, CliOutcome,
-    ListOpts, Native, OnlyJs, ResolveError,
+    resolve_one, shorten_path, write_note, write_stderr, write_stdout, CliOutcome, ListOpts,
+    Native, OnlyJs, ResolveError,
 };
 use crate::config_loader;
 #[cfg(unix)]
@@ -66,7 +65,6 @@ pub fn dispatch(argv: &[String]) -> Option<CliOutcome> {
         "exit" => Some(run_exit(rest)),
         "kill" => Some(run_kill(rest)),
         "restart" => Some(run_restart(rest)),
-        "msgs" => Some(run_msgs(rest)),
         "key" => Some(run_key(rest)),
         "submit" => Some(run_submit(rest)),
         "send" => Some(run_send(rest)),
@@ -765,16 +763,16 @@ pub(crate) fn enforce_send_guards(
 // Message log & mailboxes (mirrors ts/messageLog.ts)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct MailParty {
     pub pid: u32,
     pub cli: String,
     pub cwd: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ObservedSender {
     pub user: String,
     pub host: String,
@@ -782,31 +780,30 @@ pub struct ObservedSender {
     pub pid: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct MessageRecord {
     pub at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
     pub from: Option<MailParty>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub from_via: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sender_observed: Option<ObservedSender>,
     pub to: MailParty,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     pub body: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub confirmed: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub submission: Option<String>,
-    #[serde(default)]
     pub wrapped: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
 }
 
@@ -814,71 +811,6 @@ fn mailbox_path(cwd: &str, box_name: &str) -> PathBuf {
     Path::new(cwd)
         .join(".agent-yes")
         .join(format!("{box_name}.jsonl"))
-}
-
-pub fn party_matches(party: Option<&MailParty>, agent_id: Option<&str>, pid: Option<u32>) -> bool {
-    let Some(p) = party else {
-        return false;
-    };
-    if let (Some(aid), Some(paid)) = (
-        agent_id.filter(|s| !s.is_empty()),
-        p.agent_id.as_deref().filter(|s| !s.is_empty()),
-    ) {
-        return aid == paid;
-    }
-    if let Some(target_pid) = pid {
-        if p.pid == target_pid {
-            return true;
-        }
-    }
-    false
-}
-
-/// Human-readable sender label for `ay msgs` (mirrors `senderLabel` in
-/// `ts/messageLog.ts`).
-pub fn sender_label(rec: &MessageRecord) -> String {
-    if let Some(ref from) = rec.from {
-        let name = format!("{} #{}", from.cli, from.pid);
-        return match rec.from_via.as_deref() {
-            Some("ancestry") => format!("{name} (via process tree)"),
-            Some("env-uncorroborated") => format!("{name} (UNCORROBORATED)"),
-            Some("env-unverified") => format!("{name} (unverified)"),
-            _ => name,
-        };
-    }
-    if let Some(ref o) = rec.sender_observed {
-        return format!("unattributed ({}@{}:{}#{})", o.user, o.host, o.cwd, o.pid);
-    }
-    match rec.origin.as_deref() {
-        Some("shell") => "human".to_string(),
-        Some("wire") => "wire".to_string(),
-        Some("visitor") => "visitor".to_string(),
-        Some("wrapper") => "agent-yes".to_string(),
-        _ => {
-            if rec.kind.as_deref() == Some("auto-retry") {
-                "agent-yes".to_string()
-            } else {
-                "unattributed".to_string()
-            }
-        }
-    }
-}
-
-pub fn read_mailbox(cwd: &str, box_name: &str) -> Vec<MessageRecord> {
-    let Ok(raw) = fs::read_to_string(mailbox_path(cwd, box_name)) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for line in raw.lines() {
-        let t = line.trim();
-        if t.is_empty() {
-            continue;
-        }
-        if let Ok(rec) = serde_json::from_str::<MessageRecord>(t) {
-            out.push(rec);
-        }
-    }
-    out
 }
 
 fn append_capped(path: &Path, rec: &MessageRecord) {
@@ -1627,205 +1559,6 @@ fn run_kill(args: &[String]) -> CliOutcome {
         killed.join(", ")
     };
     write_stdout(&format!("killed {what}: {detail}\n"));
-    CliOutcome::Exit(0)
-}
-
-// ---------------------------------------------------------------------------
-// ay msgs (mirrors cmdMsgs in ts/subcommands.ts)
-// ---------------------------------------------------------------------------
-
-const MSGS_HELP: &str = "\
-Usage: ay msgs [keyword] [--in|--out] [-n N] [--json]
-
-Options:
-      --in      Only received messages
-      --out     Only sent messages
-  -n            Show the last N messages (default 50)
-      --json    Emit raw JSONL records
-      --all     Include exited agents
-      --latest  Use most recent match when multiple match
-      --cwd     Restrict to agents under this dir
-  -h, --help    Show help
-";
-
-fn format_local_time(epoch_ms: i64) -> String {
-    match Local.timestamp_millis_opt(epoch_ms).single() {
-        Some(dt) => dt.format("%H:%M:%S").to_string(),
-        None => epoch_ms.to_string(),
-    }
-}
-
-fn run_msgs(args: &[String]) -> CliOutcome {
-    if is_help_flag(args) {
-        write_stdout(MSGS_HELP);
-        return CliOutcome::Exit(0);
-    }
-    if has_remote_flag(args) {
-        return CliOutcome::HandBack;
-    }
-
-    let mut only_in = false;
-    let mut only_out = false;
-    let mut limit: usize = 50;
-    let mut as_json = false;
-    let mut opts = ListOpts::default();
-    let mut positionals: Vec<String> = Vec::new();
-
-    let mut i = 0;
-    while i < args.len() {
-        let a = &args[i];
-        if a == "--" {
-            positionals.extend(args[i + 1..].iter().cloned());
-            break;
-        } else if a == "--in" {
-            only_in = true;
-        } else if a == "--out" {
-            only_out = true;
-        } else if a == "--json" {
-            as_json = true;
-        } else if a == "--all" {
-            opts.all = true;
-        } else if a == "--latest" {
-            opts.latest = true;
-        } else if a == "-n" || a == "--n" {
-            if let Some(v) = args.get(i + 1) {
-                if let Ok(n) = v.parse::<usize>() {
-                    if n > 0 {
-                        limit = n;
-                    }
-                }
-                i += 1;
-            }
-        } else if let Some(v) = a.strip_prefix("-n=").or_else(|| a.strip_prefix("--n=")) {
-            if let Ok(n) = v.parse::<usize>() {
-                if n > 0 {
-                    limit = n;
-                }
-            }
-        } else if a == "--cwd" {
-            if let Some(v) = args.get(i + 1) {
-                opts.cwd_scope = Some(resolve_cwd_scope(v));
-                i += 1;
-            }
-        } else if let Some(v) = a.strip_prefix("--cwd=") {
-            opts.cwd_scope = Some(resolve_cwd_scope(v));
-        } else if !a.starts_with('-') {
-            positionals.push(a.clone());
-        }
-        i += 1;
-    }
-
-    let keyword = positionals.first().map(String::as_str);
-    if let Some(kw) = keyword {
-        let aliases = configured_remote_aliases();
-        if is_remote_keyword(kw, &aliases) {
-            return CliOutcome::HandBack;
-        }
-    }
-
-    let (owner_cwd, owner_agent_id, owner_pid, owner_label) = if let Some(kw) = keyword {
-        let enriched = match resolve_one(Some(kw), &opts) {
-            Ok(r) => r,
-            Err(ResolveError::HandBack) => return CliOutcome::HandBack,
-            Err(ResolveError::Message(msg)) => {
-                write_stderr(&format!("ay msgs: {msg}\n"));
-                return CliOutcome::Exit(1);
-            }
-        };
-        let r = enriched.record;
-        let label = format!("pid {} ({})", r.pid, r.cli);
-        (r.cwd, r.agent_id, Some(r.pid), label)
-    } else {
-        let Ok(sender) = resolve_sender_context() else {
-            return CliOutcome::HandBack;
-        };
-        if let Some(agent) = sender.agent {
-            let label = format!("pid {} ({})", agent.pid, agent.cli);
-            (agent.cwd, agent.agent_id, Some(agent.pid), label)
-        } else {
-            let cwd = std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default();
-            (cwd, None, None, "this shell".to_string())
-        }
-    };
-
-    let is_owner = |party: Option<&MailParty>| -> bool {
-        if owner_agent_id.is_some() || owner_pid.is_some() {
-            party_matches(party, owner_agent_id.as_deref(), owner_pid)
-        } else {
-            party.is_none()
-        }
-    };
-
-    let mut messages: Vec<(&'static str, MessageRecord)> = Vec::new();
-    if !only_in {
-        for rec in read_mailbox(&owner_cwd, "outbox") {
-            if is_owner(rec.from.as_ref()) {
-                messages.push(("out", rec));
-            }
-        }
-    }
-    if !only_out {
-        for rec in read_mailbox(&owner_cwd, "inbox") {
-            if is_owner(Some(&rec.to)) {
-                messages.push(("in", rec));
-            }
-        }
-    }
-    messages.sort_by_key(|(_, r)| r.at);
-
-    let start = messages.len().saturating_sub(limit);
-    let shown = &messages[start..];
-
-    if as_json {
-        for (dir, rec) in shown {
-            if let Ok(mut val) = serde_json::to_value(rec) {
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("dir".to_string(), json!(dir));
-                }
-                write_stdout(&format!("{val}\n"));
-            }
-        }
-        return CliOutcome::Exit(0);
-    }
-
-    if shown.is_empty() {
-        write_stderr(&format!("no messages for {owner_label}.\n"));
-        return CliOutcome::Exit(0);
-    }
-
-    for (dir, rec) in shown {
-        let when = format_local_time(rec.at);
-        let peer = if *dir == "out" {
-            format!("→ {} #{}", rec.to.cli, rec.to.pid)
-        } else {
-            format!("← {}", sender_label(rec))
-        };
-        let via = rec
-            .remote
-            .as_deref()
-            .map(|r| format!(" (via {r})"))
-            .unwrap_or_default();
-        let flag = if rec.submission.as_deref() == Some("queued") {
-            " (QUEUED)"
-        } else if rec.confirmed == Some(false) {
-            " (unconfirmed)"
-        } else {
-            ""
-        };
-        let tag = rec
-            .kind
-            .as_deref()
-            .map(|k| format!("[{k}] "))
-            .unwrap_or_default();
-        let collapsed: String = rec.body.split_whitespace().collect::<Vec<_>>().join(" ");
-        let body_trunc = truncate_chars(&collapsed, 100);
-        let padded_peer = format!("{peer:<20}");
-        write_stdout(&format!(
-            "{when}  {padded_peer}{via}{flag}  {tag}{body_trunc}\n"
-        ));
-    }
     CliOutcome::Exit(0)
 }
 
@@ -4531,46 +4264,6 @@ mod tests {
     }
 
     #[test]
-    fn sender_label_and_party_matches() {
-        let party = MailParty {
-            pid: 42,
-            cli: "claude".into(),
-            cwd: "/tmp/demo".into(),
-            agent_id: Some("abcdef123456".into()),
-        };
-        let legacy = MailParty {
-            pid: 42,
-            cli: "claude".into(),
-            cwd: "/tmp/demo".into(),
-            agent_id: None,
-        };
-        assert!(party_matches(Some(&party), Some("abcdef123456"), None));
-        assert!(party_matches(Some(&party), None, Some(42)));
-        assert!(!party_matches(Some(&party), Some("other"), Some(42)));
-        assert!(party_matches(Some(&legacy), Some("other"), Some(42)));
-        assert!(!party_matches(Some(&party), Some("other"), Some(99)));
-        assert!(!party_matches(None, Some("abcdef123456"), Some(42)));
-
-        let rec = MessageRecord {
-            at: 1000,
-            nonce: None,
-            from: Some(party.clone()),
-            origin: None,
-            from_via: Some("env-uncorroborated".into()),
-            sender_observed: None,
-            to: party,
-            kind: None,
-            body: "hi".into(),
-            code: None,
-            confirmed: Some(true),
-            submission: None,
-            wrapped: false,
-            remote: None,
-        };
-        assert_eq!(sender_label(&rec), "claude #42 (UNCORROBORATED)");
-    }
-
-    #[test]
     fn help_and_dispatch_exit_codes() {
         assert_eq!(
             dispatch(&sv(&["stop", "--help"])),
@@ -4586,10 +4279,6 @@ mod tests {
         );
         assert_eq!(
             dispatch(&sv(&["restart", "--help"])),
-            Some(CliOutcome::Exit(0))
-        );
-        assert_eq!(
-            dispatch(&sv(&["msgs", "--help"])),
             Some(CliOutcome::Exit(0))
         );
         assert_eq!(dispatch(&sv(&["key", "--help"])), Some(CliOutcome::Exit(0)));
@@ -4700,7 +4389,7 @@ mod tests {
 
         // 3. `ay msgs` reads the recorded key event cleanly.
         assert_eq!(
-            dispatch(&sv(&["msgs", &live_pid.to_string(), "--json"])),
+            crate::cli_read::dispatch(&sv(&["msgs", &live_pid.to_string(), "--json"])),
             Some(CliOutcome::Exit(0))
         );
 

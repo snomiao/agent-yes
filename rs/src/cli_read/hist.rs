@@ -173,7 +173,7 @@ pub(super) fn hist(args: &[String]) -> Native<i32> {
 /// JavaScript knows by itself the time zone that `TZ` names. chrono needs a file of
 /// the system for that. Without one it takes the system's own zone, and on Windows
 /// always.
-fn local_zone() -> Native<Local> {
+pub fn local_zone() -> Native<Local> {
     let Some(zone) = std::env::var_os("TZ") else {
         return Ok(Local);
     };
