@@ -38,6 +38,7 @@ mod follow;
 mod hist;
 pub(crate) mod js;
 mod notify;
+mod rows;
 mod screen;
 mod todo;
 mod watch;
@@ -1539,19 +1540,13 @@ pub fn parse_idle_over(value: &str) -> Option<i64> {
 // Screen rendering & live state derivation
 // ---------------------------------------------------------------------------
 
-/// The last `max_bytes` of a log, and where in the file they end.
-fn read_log_tail(path: &str, max_bytes: u64) -> std::io::Result<(Vec<u8>, u64)> {
+fn read_file_tail(path: &str, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     let mut f = fs::File::open(path)?;
     let start = f.metadata()?.len().saturating_sub(max_bytes);
     f.seek(SeekFrom::Start(start))?;
     let mut buf = Vec::new();
     f.read_to_end(&mut buf)?;
-    let end = start + buf.len() as u64;
-    Ok((buf, end))
-}
-
-fn read_file_tail(path: &str, max_bytes: u64) -> std::io::Result<Vec<u8>> {
-    Ok(read_log_tail(path, max_bytes)?.0)
+    Ok(buf)
 }
 
 /// The last `tail` rows of the screen that the end of a log leaves.
@@ -3294,7 +3289,9 @@ Wait for output (exit 0 matched / 1 agent exited / 2 no match / 3 --fail-on hit)
 
 Options:
   -f, --follow       Follow log output (Ctrl-C to stop)
-      --plain        Line-buffered plain text for pipes/scripts
+      --plain        Line-buffered plain text for pipes/scripts: each row once,
+                     when it is complete. Where an agent draws, that is after
+                     1.5s without a change, or once it scrolls away
       --all          Include exited agents
       --latest       Use most recent match when multiple match
       --cwd <dir>    Restrict to agents under this dir
@@ -3321,16 +3318,15 @@ pub struct WindowOpts<'a> {
 }
 
 fn is_composer_top_rule(line: &str) -> bool {
-    let trimmed = line.trim_start();
-    let rest = trimmed
-        .strip_prefix('╭')
-        .or_else(|| trimmed.strip_prefix('┌'))
-        .unwrap_or(trimmed);
-    rest.chars()
-        .take(3)
-        .filter(|&c| c == '─' || c == '━')
-        .count()
-        == 3
+    is_rule(line, ['╭', '┌'])
+}
+
+/// A line that is drawn, perhaps from one of the `corners`.
+fn is_rule(line: &str, corners: [char; 2]) -> bool {
+    let line = line.trim_start();
+    let line = line.strip_prefix(corners).unwrap_or(line);
+    let begin = line.chars().take(3);
+    begin.filter(|c| matches!(c, '─' | '━')).count() == 3
 }
 
 fn is_subagent_bullet(c: char) -> bool {
@@ -3383,6 +3379,15 @@ fn is_composer_prompt_row(line: &str) -> bool {
     true
 }
 
+/// Below a rule: Claude shows `!` for a shell command, and others an arrow. A hint has two
+/// blanks.
+fn is_boxed_prompt_row(line: &str) -> bool {
+    let row = line.strip_prefix(char::is_whitespace).unwrap_or(line);
+    let row = row.strip_prefix('│').map_or(row, str::trim_start);
+    let after = row.strip_prefix(['!', '→']);
+    after.is_some_and(|after| after.chars().next().is_none_or(char::is_whitespace))
+}
+
 fn find_input_box_top(lines: &[String]) -> Option<usize> {
     let mut bottom = lines.len();
     while bottom > 0 && lines[bottom - 1].trim().is_empty() {
@@ -3397,7 +3402,9 @@ fn find_input_box_top(lines: &[String]) -> Option<usize> {
     if bottom >= 2 {
         let search_start = bottom.saturating_sub(TAIL_BOXED_SEARCH_ROWS);
         for i in (search_start..bottom - 1).rev() {
-            if is_composer_top_rule(&lines[i]) && is_composer_prompt_row(&lines[i + 1]) {
+            let below = &lines[i + 1];
+            let is_prompt = is_composer_prompt_row(below) || is_boxed_prompt_row(below);
+            if is_composer_top_rule(&lines[i]) && is_prompt {
                 return Some(i);
             }
         }
@@ -3526,13 +3533,15 @@ const READ: Shape = Shape {
     ],
 };
 
-/// The size of the terminal an agent draws on, or a wide one: rows and columns.
-fn terminal_size(record: &EnrichedRecord) -> (usize, usize) {
+/// The size of the terminal an agent draws on, if it is known: rows and columns.
+fn terminal_size(record: &EnrichedRecord) -> Option<(usize, usize)> {
     let of_wrapper = || record.record.wrapper_pid.and_then(read_ptysize);
     let size = read_ptysize(record.record.pid).or_else(of_wrapper);
-    let (cols, rows) = size.unwrap_or((200, 50));
-    (rows as usize, cols as usize)
+    size.map(|(cols, rows)| (rows as usize, cols as usize))
 }
+
+/// Of a terminal whose size is not known.
+const WIDE: (usize, usize) = (50, 200);
 
 /// Whose output it is: `[pid 1111  ~/alpha  * a note]`.
 fn header(record: &EnrichedRecord) -> Native<String> {
@@ -3588,12 +3597,14 @@ fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
         return fail(sub, &problem);
     }
 
-    let (buf, end) = read_log_tail(log_path, MAX_RENDER_BYTES).map_err(|_| OnlyJs)?;
-    record_read(&reader, pid);
     if until.is_some() || argv.has("-f") || argv.has("--follow") {
-        let log = follow::Log::new(log_path, end);
-        return follow::follow(&record, &header, log, buf, mode, &argv, &reader, until);
+        let mut log = follow::Log::open(log_path).map_err(|_| OnlyJs)?;
+        let so_far = log.so_far(MAX_RENDER_BYTES).map_err(|_| OnlyJs)?;
+        record_read(&reader, pid);
+        return follow::follow(&record, &header, log, so_far, mode, &argv, &reader, until);
     }
+    let buf = read_file_tail(log_path, MAX_RENDER_BYTES).map_err(|_| OnlyJs)?;
+    record_read(&reader, pid);
     let all_lines: Vec<String> = if record.is_stream() {
         let text = String::from_utf8_lossy(&buf);
         js::trim_end(&text)
@@ -3601,7 +3612,7 @@ fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
             .map(str::to_string)
             .collect()
     } else {
-        let (rows, cols) = terminal_size(&record);
+        let (rows, cols) = terminal_size(&record).unwrap_or(WIDE);
         terminal::render(&buf, rows, cols)
     };
 

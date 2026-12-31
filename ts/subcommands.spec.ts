@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { PASTE_END, PASTE_START } from "./bracketedPaste.ts";
-import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "fs/promises";
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "fs/promises";
 import { appendFileSync, renameSync, writeFileSync } from "fs";
 import { PassThrough } from "node:stream";
 import { tmpdir } from "os";
@@ -1373,154 +1383,38 @@ describe("subcommands.cmdRead renders raw log via xterm-headless", () => {
   });
 });
 
-// The plain (pipe/script) follow mode emits a line only once the cursor has
-// moved off it, so in-place redraws (spinners, progress bars, TUI repaints) stay
-// out of the stream. finalizedLines() is that rule; drive it with a real
-// @xterm/headless terminal so the assertions reflect actual PTY semantics.
-describe("subcommands.finalizedLines (plain follow line discipline)", () => {
-  async function newTerm() {
-    const { Terminal } = await import("@xterm/headless");
-    return new Terminal({ cols: 80, rows: 10, scrollback: 1000, allowProposedApi: true });
-  }
-  const feed = (term: any, s: string) =>
-    new Promise<void>((r) => term.write(new TextEncoder().encode(s), () => r()));
+describe("subcommands.FollowedLog", () => {
+  it("reads on when the log was cut or taken away", async () => {
+    const { FollowedLog } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-follow-"));
+    const file = path.join(dir, "1111.raw.log");
+    const written = `${"zero ".repeat(2_000)}one two `;
+    await writeFile(file, written);
+    const log = await FollowedLog.open(file);
+    const more = async () => Buffer.from(await log.more()).toString();
+    try {
+      expect(Buffer.from(await log.soFar()).toString()).toBe(written);
+      expect(await more()).toBe("");
+      await appendFile(file, "three ");
+      expect(await more()).toBe("three ");
 
-  it("emits newline-finalized lines and suppresses in-place redraws", async () => {
-    const { finalizedLines, cursorAbs } = await loadModule();
-    const term = await newTerm();
+      // In the same file, as the runtimes do it. They keep more than is compared.
+      await writeFile(file, `${written.slice(-5_000)}three four `);
+      expect(await more()).toBe("four ");
+      // Of what it does not know, nobody can say what is new.
+      await writeFile(file, "all new");
+      expect(await more()).toBe("");
 
-    await feed(term, "line A\r\nline B\r\n");
-    // Cursor is now on the empty row 2; rows 0–1 are finalized.
-    expect(finalizedLines(term as any, 0)).toEqual(["line A", "line B"]);
-
-    // A spinner rewrites the current row in place (CR, no newline) — not finalized.
-    let mark = cursorAbs(term as any);
-    await feed(term, "\x1b[33mWorking |\x1b[0m");
-    expect(finalizedLines(term as any, mark)).toEqual([]);
-    await feed(term, "\rWorking /"); // redraw same row
-    expect(finalizedLines(term as any, mark)).toEqual([]);
-
-    // Once the line is overwritten with real content AND terminated, it commits.
-    await feed(term, "\rdownload complete\r\n");
-    expect(finalizedLines(term as any, mark)).toEqual(["download complete"]);
-
-    // Advancing the high-water mark, nothing new is finalized until more arrives.
-    mark = cursorAbs(term as any);
-    expect(finalizedLines(term as any, mark)).toEqual([]);
-    await feed(term, "next line\r\n");
-    expect(finalizedLines(term as any, mark)).toEqual(["next line"]);
-  });
-
-  it("gives every row once, however many there are", async () => {
-    const { NewRows } = await loadModule();
-    const { Terminal } = await import("@xterm/headless");
-    const term = new Terminal({ cols: 40, rows: 10, scrollback: 20_000, allowProposedApi: true });
-    await feed(term, "before\r\n");
-    const rows = new NewRows(term as any);
-    const got: string[] = [];
-    let n = 0;
-    const thousand = () => Array.from({ length: 1000 }, () => `row ${++n}\r\n`).join("");
-    let taken = 0;
-    for (let i = 0; i < 70; i++) {
-      await feed(term, thousand());
-      if (!rows.isFilling) continue;
-      got.push(...rows.take());
-      taken++;
+      const writer = await open(file, "a");
+      await rm(file);
+      await writer.write(", the last words");
+      await writer.close();
+      expect(await more()).toBe(", the last words");
+      await expect(more()).rejects.toThrow(/ENOENT/);
+    } finally {
+      await log.close();
+      await rm(dir, { recursive: true, force: true });
     }
-    got.push(...rows.take());
-    expect(got).toEqual(Array.from({ length: 70_000 }, (_, i) => `row ${i + 1}`));
-    // Only when it has to: what a program is still drawing is not taken in between.
-    expect(taken).toBeLessThan(20);
-
-    // The rows on the screen are still there to be redrawn.
-    await feed(term, "\x1b[3A\rrow again\x1b[3B\rnext\r\n");
-    expect(rows.take()).toEqual(["next"]);
-  });
-
-  it("changes nothing in the terminal, whose rows may scroll above a footer", async () => {
-    const { NewRows } = await loadModule();
-    const { Terminal } = await import("@xterm/headless");
-    const term = new Terminal({ cols: 40, rows: 10, scrollback: 2_000, allowProposedApi: true });
-    await feed(term, "\x1b[10;1Hfooter\x1b[1;8r\x1b[8;1H");
-    const rows = new NewRows(term as any);
-    const got: string[] = [];
-    for (let n = 0; n < 5_000; n += 500) {
-      await feed(term, Array.from({ length: 500 }, (_, i) => `row ${n + i}\r\n`).join(""));
-      got.push(...rows.take());
-    }
-    expect(got).toEqual(Array.from({ length: 5_000 }, (_, i) => `row ${i}`));
-    const { baseY } = term.buffer.active;
-    expect(term.buffer.active.getLine(baseY + 9)?.translateToString(true)).toBe("footer");
-  });
-
-  it("does not give rows again that are drawn again after the history was cleared", async () => {
-    const { NewRows } = await loadModule();
-    const { Terminal } = await import("@xterm/headless");
-    const term = new Terminal({ cols: 40, rows: 10, scrollback: 2_000, allowProposedApi: true });
-    const old = Array.from({ length: 1_000 }, (_, i) => `row ${i}\r\n`).join("");
-    await feed(term, old);
-    const rows = new NewRows(term as any);
-    const clear = "\x1b[2J\x1b[3J\x1b[H";
-    await feed(term, `${clear}${old}new 1\r\nnew 2\r\n`);
-    expect(rows.take()).toEqual(["new 1", "new 2"]);
-    // Cleared for good: what comes later is new.
-    await feed(term, clear);
-    expect(rows.take()).toEqual([]);
-    await feed(term, "after\r\n");
-    expect(rows.take()).toEqual(["after"]);
-  });
-
-  it("does not give them again either when they are too many to be drawn at once", async () => {
-    const { NewRows } = await loadModule();
-    const { Terminal } = await import("@xterm/headless");
-    const term = new Terminal({ cols: 40, rows: 10, scrollback: 20_000, allowProposedApi: true });
-    const old = Array.from({ length: 12_000 }, (_, i) => `row ${i}\r\n`).join("");
-    await feed(term, old);
-    const rows = new NewRows(term as any);
-    const got: string[] = [];
-    const again = `\x1b[2J\x1b[3J\x1b[H${old}new\r\n`;
-    let taken = 0;
-    for (let at = 0; at < again.length; at += 16 * 1024) {
-      await feed(term, again.slice(at, at + 16 * 1024));
-      if (!rows.isFilling) continue;
-      got.push(...rows.take(true));
-      taken++;
-    }
-    got.push(...rows.take());
-    expect(taken).toBeGreaterThan(0);
-    expect(got).toEqual(["new"]);
-  });
-
-  it("starts at the end of a log that fills the terminal", async () => {
-    const { NewRows } = await loadModule();
-    const { Terminal } = await import("@xterm/headless");
-    const term = new Terminal({ cols: 40, rows: 10, scrollback: 5_000, allowProposedApi: true });
-    await feed(term, "old\r\n".repeat(6_000));
-    const rows = new NewRows(term as any);
-    expect(rows.take()).toEqual([]);
-    await feed(term, "new\r\n");
-    expect(rows.take()).toEqual(["new"]);
-  });
-
-  it("takes neither screen for the other", async () => {
-    const { NewRows } = await loadModule();
-    const term = await newTerm();
-    await feed(term, "one\r\ntwo\r\n");
-    const rows = new NewRows(term as any);
-    // A pager: its rows are new, and what was there before it is not.
-    await feed(term, "\x1b[?1049h\x1b[Hpage 1\r\n");
-    expect(rows.take()).toEqual(["page 1"]);
-    await feed(term, "\x1b[?1049lthree\r\n");
-    expect(rows.take()).toEqual(["three"]);
-    // Shorter than the normal screen's history, and new again the next time.
-    await feed(term, "\x1b[?1049h\x1b[Hpage 2\r\n");
-    expect(rows.take()).toEqual(["page 2"]);
-    // Also when the follow starts in the pager.
-    const later = new NewRows(term as any);
-    await feed(term, "page 3\r\n");
-    expect(later.take()).toEqual(["page 3"]);
-    await feed(term, "\x1b[?1049lfour\r\n");
-    expect(later.take()).toEqual(["four"]);
   });
 });
 

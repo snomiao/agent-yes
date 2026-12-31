@@ -1,11 +1,5 @@
 import { expect, test } from "vitest";
-import {
-  compileUntil,
-  linesAfterAnchor,
-  makeJudge,
-  makeTally,
-  untilExitCode,
-} from "./untilMatch.ts";
+import { compileUntil, makeJudge, makeTally, untilExitCode } from "./untilMatch.ts";
 
 const lit = (pattern: string, ignoreCase = false) =>
   compileUntil({ pattern, regex: false, ignoreCase });
@@ -87,28 +81,6 @@ test("a satisfied tally stops counting and keeps its last hit", () => {
 test("--count must be a positive integer", () => {
   expect(() => makeTally(lit("x"), 0)).toThrow(/positive integer/);
   expect(() => makeTally(lit("x"), 1.5)).toThrow(/positive integer/);
-});
-
-test("linesAfterAnchor returns the tail the follower has not seen", () => {
-  const lines = ["$ run tests", "3 passed", "$ echo DONE", "DONE", "exit"];
-  expect(linesAfterAnchor(lines, "$ echo DONE")).toEqual(["DONE", "exit"]);
-});
-
-test("linesAfterAnchor aligns on the LAST occurrence (repeated shell prompts)", () => {
-  const lines = ["$ ", "building…", "$ ", "DONE"];
-  expect(linesAfterAnchor(lines, "$ ")).toEqual(["DONE"]);
-});
-
-test("linesAfterAnchor skips the drain rather than rescanning history", () => {
-  const lines = ["DONE", "more"];
-  // No anchor, or an anchor this file doesn't contain: returning [] here would
-  // let a "DONE" printed before the wait began be reported as a match.
-  expect(linesAfterAnchor(lines, null)).toBe(null);
-  expect(linesAfterAnchor(lines, "a line from another log")).toBe(null);
-});
-
-test("linesAfterAnchor is empty when the anchor is the last line", () => {
-  expect(linesAfterAnchor(["a", "b"], "b")).toEqual([]);
 });
 
 test("exit codes follow the --wait family (0 match / 1 exited / 2 no match / 3 fail-on)", () => {

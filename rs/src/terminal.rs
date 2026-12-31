@@ -131,10 +131,19 @@ impl Line {
     }
 
     fn text(&self) -> String {
+        self.text_from(0)
+    }
+
+    fn text_from(&self, x: usize) -> String {
         let used = self.cells.iter().rposition(|cell| cell.text != NOTHING);
-        let end = used.map_or(0, |last| last + 1);
+        let mut text = self.text_in(x, used.map_or(0, |last| last + 1));
+        text.truncate(js::trim_end(&text).len());
+        text
+    }
+
+    /// The text of the columns from `x` to before `end`, with the blanks at its end.
+    fn text_in(&self, mut x: usize, end: usize) -> String {
         let mut text = String::with_capacity(end);
-        let mut x = 0;
         while x < end {
             let cell = &self.cells[x];
             if cell.text == NOTHING {
@@ -143,7 +152,6 @@ impl Line {
             text.extend(cell.chars());
             x += usize::from(cell.width).max(1);
         }
-        text.truncate(js::trim_end(&text).len());
         text
     }
 }
@@ -181,7 +189,9 @@ fn charset(name: u8) -> Charset {
     })
 }
 
-struct Screen {
+/// One of a terminal's two screens. Its rows are counted from the oldest one above
+/// it that there is.
+pub(crate) struct Screen {
     /// The rows above it. Nothing can change them any more.
     history: VecDeque<String>,
     /// Its rows. The alternate screen has none until it is shown.
@@ -216,6 +226,39 @@ impl Screen {
             bottom: rows.saturating_sub(1),
             saved: Saved::default(),
             tabs: (0..cols).map(|x| x % 8 == 0).collect(),
+        }
+    }
+
+    /// How many rows there are above it.
+    pub(crate) fn rows_above(&self) -> usize {
+        self.history.len()
+    }
+
+    /// With those above it.
+    pub(crate) fn rows(&self) -> usize {
+        self.history.len() + self.lines.len()
+    }
+
+    /// The row the cursor is in.
+    pub(crate) fn cursor_row(&self) -> usize {
+        self.history.len() + self.y
+    }
+
+    /// The text of a row.
+    pub(crate) fn row(&self, at: usize) -> String {
+        let on_screen = || self.lines.get(at - self.history.len()).map(Line::text);
+        let row = self.history.get(at).cloned().or_else(on_screen);
+        row.unwrap_or_default()
+    }
+
+    /// What writes the row of the cursor again, and leaves the cursor in the same place.
+    pub(crate) fn begun_row(&self) -> String {
+        let line = &self.lines[self.y];
+        let x = self.x.min(line.cells.len());
+        let (before, after) = (line.text_in(0, x), line.text_from(x));
+        match after.is_empty() {
+            true => before,
+            false => format!("{before}\x1b7{after}\x1b8"),
         }
     }
 
@@ -337,7 +380,7 @@ impl Terminal {
 
     /// Every row it has, the oldest first, without the empty ones at the end.
     pub fn lines(&self) -> Vec<String> {
-        let screen = &self.screens[self.active];
+        let screen = self.shown();
         let mut lines: Vec<String> = screen.history.iter().cloned().collect();
         lines.extend(screen.lines.iter().map(Line::text));
         while lines.last().is_some_and(String::is_empty) {
@@ -346,33 +389,22 @@ impl Terminal {
         lines
     }
 
-    /// The row the cursor is in, counted from the oldest one there is.
-    pub(crate) fn cursor_row(&self) -> usize {
-        self.cursor_rows()[self.active]
+    /// The screen that is shown.
+    pub(crate) fn shown(&self) -> &Screen {
+        &self.screens[self.active]
     }
 
-    /// Of the normal screen, and of the alternate one.
-    pub(crate) fn cursor_rows(&self) -> [usize; 2] {
-        [NORMAL, ALTERNATE].map(|screen| {
-            let screen = &self.screens[screen];
-            screen.history.len() + screen.y
-        })
-    }
-
-    /// The text of a row, counted in the same way.
-    pub(crate) fn row(&self, at: usize) -> String {
-        let screen = &self.screens[self.active];
-        let on_screen = || screen.lines.get(at - screen.history.len()).map(Line::text);
-        let row = screen.history.get(at).cloned().or_else(on_screen);
-        row.unwrap_or_default()
+    /// The normal one, which is still there behind the alternate one.
+    pub(crate) fn normal(&self) -> &Screen {
+        &self.screens[NORMAL]
     }
 
     pub(crate) fn is_alternate(&self) -> bool {
         self.active == ALTERNATE
     }
 
-    /// How many rows the history was too full for since this was asked last: the
-    /// others moved up by as many.
+    /// How many rows there was no more room for above the normal screen since this
+    /// was asked last: the others moved up by as many.
     pub(crate) fn take_lost(&mut self) -> usize {
         std::mem::take(&mut self.lost)
     }
@@ -380,6 +412,11 @@ impl Terminal {
     /// The same, and it is not forgotten yet.
     pub(crate) fn lost(&self) -> usize {
         self.lost
+    }
+
+    /// The bytes of a character that goes on in what is fed next.
+    pub(crate) fn begun(&self) -> &[u8] {
+        &self.begun
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
