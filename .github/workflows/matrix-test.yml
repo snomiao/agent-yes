@@ -120,7 +120,7 @@ jobs:
         working-directory: rs
         run: |
           cargo test --release --lib -- cli_read cli_control fifo terminal vterm
-          cargo test --release --test status_watch --test slow_reader --test follow --test ls_watch --test ls_fleet --test notify --test todo
+          cargo test --release --test status_watch --test slow_reader --test follow --test ls_watch --test ls_fleet --test notify --test todo --test keys
 
       - name: Build
         run: bun run build

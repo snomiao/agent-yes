@@ -874,7 +874,7 @@ result("a hundred keys, two of them twice", `{"result":{${hundred}}}`);
 result("without a time", '{"result":true}');
 result("a file that is not JSON", "{");
 
-const envelope = `sed 's/"written_at":[0-9]*/"written_at":<T>/' <HOME>/.agent-yes/results/4242.json`;
+const envelope = `sed 's/"written_at":[0-9]*/"written_at":<T>/' <HOME>/.agent-yes/results/*.json`;
 for (const [name, args, more = {}] of [
   ["an object", ['{"status":"done","b":1.50,"10":1,"2":{"x":null},"é":"\\u65e5"}']],
   ["a list, and --pid", ["--pid", "4242", "[1, -0, 1e21]"], { env: {} }],
@@ -886,14 +886,26 @@ for (const [name, args, more = {}] of [
     ["{}"],
     { files: { [`${STATE}/results/4242.json`]: "older and longer\n" } },
   ],
-  ["from stdin", ["-"], { stdin: '{"a":1}', handback: "stdin is the JavaScript's" }],
+  ["piped", [], { stdin: '{"a":1}' }],
+  ["piped, and -", ["-", "--pid", "4343"], { stdin: "\n \u00a0 done, all\n tests pass \n" }],
+  ["nothing piped", [], {}],
+  ["blanks piped", [], { stdin: " \n" }],
+  ["null piped", [], { stdin: "null" }],
+  ["piped, but there is a text", ["-", "{}"], { stdin: "[]", handback: "it knows which counts" }],
+  ["--pid without a number", ["--pid", "-", "5"], { stdin: "{}", handback: "that is no pid" }],
+  ["half a pair piped", [], { stdin: '["\\ud800"]', handback: "it gets what was read" }],
+  [
+    "piped, and a file where the directory should be",
+    [],
+    { stdin: "{}", files: { [`${STATE}/results`]: "" }, handback: "it says why" },
+  ],
   ["nobody's", ["{}"], { env: {}, handback: "the JavaScript says what is missing" }],
   ["what serde does not read", ['"\\ud800"'], { handback: "yargs takes the quotes off" }],
   ["half a pair", ['["\\ud800"]'], { handback: "only JavaScript has such strings" }],
   [
     "nothing, over an older one",
     ["null"],
-    { files: { [`${STATE}/results/4242.json`]: "older\n" }, handback: "the JavaScript complains" },
+    { files: { [`${STATE}/results/4242.json`]: "older\n" } },
   ],
   [
     "a file where the directory should be",
@@ -1580,10 +1592,15 @@ add("msgs: no such agent", ["msgs", "zzzzzzzz"], fleet);
 
 // ── the errors of the commands that act ──────────────────────────────────────
 
-for (const command of ["key", "submit", "stop", "exit", "restart", "kill", "send"])
+const more = { send: ["hello"], key: ["enter"], select: ["1"] };
+for (const command of ["key", "submit", "stop", "exit", "restart", "kill", "send", "select"])
   for (const [name, [args, where]] of Object.entries(unresolved)) {
-    const text = command === "send" ? ["hello"] : command === "key" ? ["enter"] : [];
-    add(`${command}: ${name}`, [command, ...args, ...(args.length ? text : [])], where);
+    const text = more[command] ?? [];
+    const help = command === "select" && !args.length && { handback: "it says how select is used" };
+    add(`${command}: ${name}`, [command, ...args, ...(args.length ? text : [])], {
+      ...where,
+      ...help,
+    });
   }
 add("key: an unknown key", ["key", "{{pid:a}}", "nosuchkey"], fleet);
 add("key: no key", ["key", "{{pid:a}}"], fleet);
@@ -1602,6 +1619,193 @@ add("send: no text", ["send", "{{pid:a}}"], fleet);
 add("send: --stdin and a text", ["send", "{{pid:a}}", "x", "--stdin"], { ...fleet, stdin: "" });
 add("send: --lines without --stdin", ["send", "{{pid:a}}", "x", "--lines"], fleet);
 add("send: an exited agent", ["send", String(GONE[0]), "x"], fleet);
+
+// ── select ───────────────────────────────────────────────────────────────────
+
+// What an agent was sent, read out of the pipe that it holds open.
+const typed = (name) =>
+  "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096);" +
+  ` try { const n = fs.readSync(fs.openSync('{{fifo:${name}}}', O_RDONLY | O_NONBLOCK), sent);` +
+  " console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"";
+// And what the log of the messages says about it, in whatever order.
+const logged =
+  "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8'));" +
+  ' console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }"';
+const inMenu = (log, more = {}, state = {}) => ({
+  ...world({
+    agents: [agent("a", { cwd: "<CWD>", ...more }), agent("b", { cwd: "<CWD>/b" })],
+    logs: { "a.raw.log": log, "b.raw.log": MENU },
+    state,
+  }),
+  after: [typed("a"), typed("b"), logged],
+});
+const select = (name, log, args, { more, state, ...where } = {}) => {
+  const whom = Number(args[0]) >= 0 ? ["{{pid:a}}"] : [];
+  add(`select: ${name}`, ["select", ...whom, ...args], { ...inMenu(log, more, state), ...where });
+};
+const three = (at, rows = ["Yes", "No, ask again", "Cancel"]) =>
+  rows.map((row, i) => `${at === i + 1 ? "❯" : " "} ${i + 1}. ${row}`);
+const framed = (...rows) =>
+  crlf(`╭${"─".repeat(40)}╮`, ...rows.map((row) => `│ ${row.padEnd(38)} │`), `╰${"─".repeat(40)}╯`);
+select("the option that the cursor is on", MENU, ["1"]);
+select("one below", MENU, ["2"]);
+select("one above", crlf("Proceed?", ...three(2)), ["1"]);
+select("two below", crlf("Proceed?", ...three(1)), ["3", "--pace", "0"]);
+select("in a frame", framed("Proceed?", ...three(1)), ["3"]);
+select("with bullets", framed("Apply?", "❯ 1. Yes", "● 2. Always", "● 3. No"), ["2"]);
+select("one that is not offered", MENU, ["3"]);
+select("a size is no option", crlf("Clean up?", "❯ 1. Delete 3.5GB", "  2. Keep"), ["3"]);
+select("one far from the cursor", crlf("  1. a", ...Array(12).fill("  …"), "❯ 2. b"), ["1"]);
+select("no menu", DONE, ["1"]);
+select("no menu, it works", MENU + SPINNER, ["1"]);
+select("a question without numbers", crlf("Trust it?", "❯ No, exit", "  Yes, I trust it"), ["1"]);
+select("on a screen of its own", FULLSCREEN, ["2"]);
+select("codex", crlf("Which?", "  1. main", "› 2. develop"), ["1"], { more: { cli: "codex" } });
+select("a CLI without menus", MENU, ["2"], { more: { cli: "somecli" } });
+select("no log", MENU, ["2"], { more: { log_file: null } });
+select("its log is gone", MENU, ["2"], { more: { log_file: "<HOME>/logs/gone.raw.log" } });
+select("no FIFO", MENU, ["2"], { more: { fifo_file: undefined } });
+for (const [name, fifo_file] of [
+  ["nobody reads its input", "{{fifo:none}}"],
+  ["its FIFO is gone", "{{fifo:gone}}"],
+])
+  select(name, MENU, ["2"], { more: { fifo_file }, handback: "it says why" });
+select("the most recent of several", MENU, ["claude", "2", "--latest"], {
+  more: { started_at: "{{ms:-9600}}" },
+});
+select("the one of a directory", MENU, ["claude", "2", "--cwd=b"]);
+add("select: an exited agent", ["select", String(GONE[0]), "1"], fleet);
+add("select: the name of a remote", ["select", "far", "1"], {
+  ...remotes,
+  handback: "it asks other machines",
+});
+add("select --all: an exited agent", ["select", String(GONE[0]), "1", "--all"], {
+  ...fleet,
+  handback: "nobody reads its input",
+});
+select("with --all, one of two has ended", MENU, ["claude", "2", "--all"], {
+  more: { pid: GONE[0], status: "exited", exit_code: 0 },
+});
+for (const [name, ...args] of [
+  ["no number"],
+  ["the option 0", "0"],
+  ["a word for the number", "two"],
+  ["a number in another way", "0b10"],
+  ["an unknown option", "2", "--no-such"],
+])
+  select(name, MENU, ["{{pid:a}}", ...args], { handback: "it says what is wrong, or reads it" });
+
+/** By the agent `name`, which read what is to be answered so many seconds after the start. */
+const by = (name, read) => ({
+  env: { AGENT_YES_PID: `{{pid:${name}}}` },
+  state: read && {
+    "reads.jsonl": lines({
+      by: `agent:{{pid:${name}}}`,
+      target: "{{pid:a}}",
+      at: `{{ms:${read}}}`,
+    }),
+  },
+});
+select("by an agent that has read it", MENU, ["2"], by("b", 3600));
+select("by an agent that read it long ago", MENU, ["2"], {
+  ...by("b", -3600),
+  normalize: [["last read \\d{4}s ago", "last read <N>s ago"]],
+});
+select("by an agent that never read it", MENU, ["2"], by("b"));
+select("by an agent that never read it, with --force", MENU, ["2", "--force"], by("b"));
+select("by an agent that never read it, as its environment says", MENU, ["2"], {
+  ...by("b"),
+  env: { ...by("b").env, AGENT_YES_FORCE_SEND: "1" },
+});
+select("by an agent itself", MENU, ["1"], by("a", 3600));
+const shell = line(agent("c", { cli: "bash", cwd: "<CWD>/c" }));
+const inShell = {
+  ...by("c"),
+  setup: [...inMenu(MENU).setup, `echo '${shell}' >> <HOME>/.agent-yes/pids.jsonl`],
+};
+select("in a shell that ay runs", MENU, ["2"], inShell);
+select("by somebody at a terminal", MENU, ["2"], { tty: "stdout" });
+add("whoami: in a shell that ay runs", ["whoami"], { ...inMenu(MENU), ...inShell });
+select("by an agent that works in a linked work tree", MENU, ["2"], {
+  ...by("b", 3600),
+  setup: [
+    ...inMenu(MENU).setup,
+    "git init -q && git -c user.name=a -c user.email=a@example.com commit -q --allow-empty -m x",
+    "git worktree add -q b",
+  ],
+});
+/** With more agents in the registry. */
+const besides = (...records) => ({
+  setup: [
+    ...inMenu(MENU).setup,
+    ...records.map(
+      (it) => `echo '{"cli":"claude","status":"active",${it}}' >> <HOME>/.agent-yes/pids.jsonl`,
+    ),
+  ],
+});
+/** Those have the pid of the process which starts the command, since then. */
+const parent = (...times) => {
+  const its = `"pid":'$PPID',"wrapper_pid":4242,"cwd":"<CWD>/c"`;
+  return besides(...times.map((time) => `${its},"started_at":${time}`));
+};
+select("by the agent that started it", MENU, ["2"], parent("{{ms:0}}"));
+select("by the agent that started it, with --force", MENU, ["2", "--force"], parent("{{ms:0}}"));
+select("by the agent that started it, as it says", MENU, ["2", "--force"], {
+  ...parent("{{ms:0}}"),
+  env: { AGENT_YES_PID: "4242" },
+});
+select("by a person whose shell has the pid of an old agent", MENU, ["2"], parent("{{ms:-9600}}"));
+select(
+  "by an agent that has the pid of an old one",
+  MENU,
+  ["2"],
+  parent("{{ms:-9600}}", "{{ms:0}}"),
+);
+// What the registry says of the old one was written again since.
+select("by an agent whose CLI was started again", MENU, ["2"], {
+  ...besides(
+    ...[4243, 4244, 4243].map(
+      (pid) => `"pid":${pid},"wrapper_pid":4242,"cwd":"<CWD>/c","started_at":{{ms:${pid - 9600}}}`,
+    ),
+  ),
+  env: { AGENT_YES_PID: "4242" },
+  state: { "reads.jsonl": lines({ by: "agent:4244", target: "{{pid:a}}", at: "{{ms:3600}}" }) },
+});
+select("by an agent of the directory above", MENU, ["2", "--force"], {
+  ...besides('"pid":{{pid:c}},"cwd":"<CWD>/..","started_at":{{ms:0}}'),
+  env: { AGENT_YES_PID: "{{pid:c}}" },
+});
+
+// Somebody else is writing, for two seconds.
+const LOCK = "<HOME>/.agent-yes/locks/ipc-{{pid:a}}.lock";
+select("another one is writing", MENU, ["2"], {
+  setup: [
+    ...inMenu(MENU).setup,
+    `mkdir -p ${LOCK}`,
+    later(2, `printf theirs > {{fifo:a}}; rmdir ${LOCK}`),
+  ],
+});
+
+// It takes what is typed, up to Enter, and goes on. `pauses` of over a second are told.
+const takes = (pauses = false) =>
+  "{ node -e \"let sent = '', last = Infinity, pauses = 0; setTimeout(process.exit, 30000, 1);" +
+  " require('fs').createReadStream('{{fifo:a}}').on('data', (keys) => { sent += keys;" +
+  " if (Date.now() - last > 1000) pauses++; last = Date.now(); if (last && !sent.endsWith(String.fromCharCode(13))) return;" +
+  ` require('fs').writeFileSync('sent', JSON.stringify(${pauses ? "[sent, pauses]" : "sent"})); process.exit() })"` +
+  ` && ${prints(csi("2J", "H") + DONE)}; } >/dev/null 2>&1 &`;
+const goesOn = (pauses) => {
+  const { setup } = inMenu(MENU);
+  return { setup: [...setup, takes(pauses)], after: ["cat sent", logged] };
+};
+select("--wait: it goes on asking", MENU, ["2", "--wait", "--timeout", "1"]);
+select("--wait: no time", MENU, ["2", "--wait", "--timeout=0"]);
+select("--wait: until it goes on", MENU, ["2", "--wait"], goesOn());
+select("--wait --pace: slowly", MENU, ["2", "--wait", "--pace", "3000"], goesOn(true));
+select("--wait: a note that is no text", MENU, ["2", "--wait", "--timeout=1"], {
+  state: { "notes.jsonl": `{"pid":{{pid:a}},"note":5}\n` },
+  handback: "it prints such a note",
+});
+
 // ── ay help ──────────────────────────────────────────────────────────────────
 
 for (const args of [["help"], ["--help"], ["-h"], [], ["help", "send"]])

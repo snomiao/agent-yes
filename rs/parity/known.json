@@ -44,6 +44,11 @@
     "stderr": "",
     "status": 0
   },
+  "select --help": {
+    "stdout": "Usage: ay select <keyword> <N> [options]\n\nPick option N of the selection menu a needs_input agent is parked on.\nRe-parses the live menu (the same ❯-cursor detection `ay ls` uses), computes\nhow far the cursor must move, and sends that many Down/Up keys + Enter — so\nit's robust to a pre-highlighted default (never assumes the cursor starts at 1)\nand doesn't rely on numeric hotkeys (arrow-driven menus ignore them).\n\nExamples:\n  ay select 1234 2           # choose option 2\n  ay select 1234 2 --wait    # …and block until the menu clears\n\nOptions:\n      --pace     ms between keystrokes  [default: 40]\n      --wait     Block until the agent leaves needs_input (or --timeout)\n      --timeout  Seconds to wait with --wait  [default: 10]\n      --all      Include exited agents\n      --latest   Use most recent match\n      --cwd      Restrict to agents under this dir\n      --force    Skip the recency/self-send guard (also: AGENT_YES_FORCE_SEND=1)\n  -h, --help     Show help\n",
+    "stderr": "",
+    "status": 0
+  },
   "stop --help": {
     "stdout": "Usage: ay stop <keyword> [--method=graceful|double-ctrl-c|auto]\n\nOptions:\n      --method  Shutdown strategy: auto (per-CLI), graceful (/exit-style), double-ctrl-c (force)  [default: \"auto\"]\n      --all     Include exited agents\n      --latest  Use most recent match\n      --cwd     Restrict to agents under this dir\n  -h, --help    Show help\n",
     "stderr": "",

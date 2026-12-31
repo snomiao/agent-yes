@@ -1,4 +1,4 @@
-import { closeSync, openSync } from "node:fs";
+import { closeSync, constants, openSync } from "node:fs";
 import { isatty } from "node:tty";
 
 /**
@@ -28,7 +28,8 @@ export function hasTerminal({
   platform = process.platform as string,
   env = process.env as Record<string, string | undefined>,
   isTerminal = isatty as (fd: number) => boolean,
-  open = (path: string): number => openSync(path, "r"),
+  // Never waiting: a Mac would, for a shell that has outlived its terminal's window.
+  open = (path: string): number => openSync(path, constants.O_RDONLY | constants.O_NONBLOCK),
 } = {}): boolean {
   if ([0, 1, 2].some((fd) => isTerminal(fd))) return true;
   if (platform === "win32") return !env.SSH_CONNECTION;

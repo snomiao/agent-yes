@@ -14,6 +14,8 @@ const SOON: Duration = Duration::from_secs(30);
 pub struct Agent {
     dir: tempfile::TempDir,
     process: Child,
+    /// What is started as `ay`.
+    pub program: PathBuf,
 }
 
 impl Agent {
@@ -33,7 +35,11 @@ impl Agent {
     fn start(mode: Option<&str>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let process = Command::new("sleep").arg("600").spawn().unwrap();
-        let agent = Self { dir, process };
+        let agent = Self {
+            program: dir.path().join("ay"),
+            dir,
+            process,
+        };
         // The CLI also reads the current directory's PID registry.
         std::fs::create_dir(agent.path("cwd")).unwrap();
         let state = agent.path("home/.agent-yes");
@@ -92,6 +98,20 @@ impl Agent {
         std::fs::write(self.path("home/.agent-yes/notes.jsonl"), note).unwrap();
     }
 
+    /// It takes its input from a pipe, which it holds open.
+    pub fn reads(&self) -> std::fs::File {
+        let fifo = self.path("alpha.stdin");
+        let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(made.success());
+        let registry = self.path("home/.agent-yes/pids.jsonl");
+        let record = std::fs::read_to_string(&registry).unwrap();
+        let mut record: serde_json::Value = serde_json::from_str(&record).unwrap();
+        record["fifo_file"] = serde_json::json!(fifo);
+        std::fs::write(registry, format!("{record}\n")).unwrap();
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true).write(true).open(fifo).unwrap()
+    }
+
     /// Its terminal has this size now.
     pub fn has_size(&self, rows: usize, cols: usize) {
         let sizes = self.path("home/.agent-yes/ptysize");
@@ -135,7 +155,7 @@ impl Agent {
 
     /// The same, but for what `change` does to the command.
     pub fn run_with(&self, stdout: Stdio, args: &[&str], change: impl Fn(&mut Command)) -> Running {
-        let mut command_line = Command::new(self.path("ay"));
+        let mut command_line = Command::new(&self.program);
         command_line
             .args(args)
             .current_dir(self.path("cwd"))

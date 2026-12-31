@@ -789,6 +789,58 @@ impl PidStore {
     }
 }
 
+/// As long as this is there, a signal that ends the program waits: a lock that is
+/// left behind stops whoever writes next for ten seconds or more.
+pub struct Undisturbed {
+    #[cfg(unix)]
+    before: libc::sigset_t,
+}
+
+#[cfg(unix)]
+const ENDS: [i32; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
+impl Undisturbed {
+    pub fn now() -> Self {
+        // SAFETY: both sets are of this function, and an empty one is all zeros.
+        #[cfg(unix)]
+        unsafe {
+            let mut ends: libc::sigset_t = std::mem::zeroed();
+            let mut before = std::mem::zeroed();
+            for signal in ENDS {
+                libc::sigaddset(&mut ends, signal);
+            }
+            libc::pthread_sigmask(libc::SIG_BLOCK, &ends, &mut before);
+            Undisturbed { before }
+        }
+        #[cfg(not(unix))]
+        Undisturbed {}
+    }
+
+    /// Whether one waits already, so that it is time to come to an end.
+    pub fn is_overdue() -> bool {
+        // SAFETY: the set is of this function, and an empty one is all zeros.
+        #[cfg(unix)]
+        unsafe {
+            let mut waiting: libc::sigset_t = std::mem::zeroed();
+            libc::sigpending(&mut waiting);
+            let waits = |signal| libc::sigismember(&waiting, signal) == 1;
+            ENDS.into_iter().any(waits)
+        }
+        #[cfg(not(unix))]
+        false
+    }
+}
+
+impl Drop for Undisturbed {
+    fn drop(&mut self) {
+        // SAFETY: what `now` got.
+        #[cfg(unix)]
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.before, std::ptr::null_mut());
+        }
+    }
+}
+
 /// RAII guard for the registry lock. Releases (`rmdir`) on drop so every exit
 /// path — including `?` early returns and panics — frees the lock.
 pub struct RegistryLock {

@@ -16,7 +16,7 @@ const agents = {
 const HELP = "The binary prints the command's help and exits 0; the TypeScript has none and fails.";
 export default [
   ...["status", "tail", "cat", "read", "head", "result", "note", "key", "submit"]
-    .concat(["stop", "exit", "restart", "kill", "msgs"])
+    .concat(["select", "stop", "exit", "restart", "kill", "msgs"])
     .map((command) => ({ name: `${command} --help`, args: [command, "--help"], why: HELP })),
   {
     name: "status with two words",
