@@ -8,13 +8,15 @@
 // reachable from the LAN. Remote access is the share room's job, which is
 // end-to-end encrypted.
 
-use crate::serve::api::{self, ApiResponse, Body as ApiBody};
+use crate::serve::agent_share::{self, Scope};
+use crate::serve::api::{ApiResponse, Body as ApiBody};
 use anyhow::{Context, Result};
 use http_body_util::{BodyExt, StreamBody};
 use hyper::body::{Bytes, Frame, Incoming};
 use hyper::{Request, Response, StatusCode};
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 type BoxBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
@@ -157,6 +159,7 @@ fn to_http(r: ApiResponse) -> Response<BoxBody> {
 async fn handle(
     req: Request<Incoming>,
     token: Arc<String>,
+    scope: Arc<Scope>,
 ) -> Result<Response<BoxBody>, Infallible> {
     let method = req.method().as_str().to_string();
     let path = req.uri().path().to_string();
@@ -178,10 +181,17 @@ async fn handle(
     // multiplexing, so console bursts (a palette query fans out ~20 tail reads
     // plus a history search) queue behind each other for seconds. The mux
     // carries {id, method, path, body} frames over ONE socket and answers
-    // {id, status, text}; each frame is dispatched through the SAME handler, so
-    // there is exactly one API surface.
+    // {id, status, text}; each frame is dispatched through the SAME scoped
+    // handler, so there is exactly one API surface and scope boundary.
     if path == "/api/mux" && is_websocket_upgrade(req.headers()) {
-        let tok = url_query_value(&query, "token").unwrap_or_default();
+        let tok = req
+            .headers()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::to_string)
+            .or_else(|| url_query_value(&query, "token"))
+            .unwrap_or_default();
         if !token_eq(&tok, &token) {
             return Ok(status(StatusCode::UNAUTHORIZED, "Unauthorized"));
         }
@@ -194,6 +204,7 @@ async fn handle(
         };
         let accept = ws_accept(key);
         let upgrade = hyper::upgrade::on(req);
+        let scope = scope.clone();
         tokio::spawn(async move {
             let Ok(upgraded) = upgrade.await else { return };
             let io = hyper_util::rt::TokioIo::new(upgraded);
@@ -203,7 +214,7 @@ async fn handle(
                 None,
             )
             .await;
-            serve_mux(ws).await;
+            serve_mux(ws, scope).await;
         });
         return Ok(Response::builder()
             .status(StatusCode::SWITCHING_PROTOCOLS)
@@ -238,7 +249,9 @@ async fn handle(
     } else {
         format!("{path}?{query}")
     };
-    Ok(to_http(api::handle(&method, &with_query, &body).await))
+    Ok(to_http(
+        agent_share::scoped_handle(&scope, &method, &with_query, &body).await,
+    ))
 }
 
 fn is_websocket_upgrade(h: &hyper::HeaderMap) -> bool {
@@ -258,7 +271,7 @@ fn ws_accept(key: &str) -> String {
 /// Dispatch mux frames until the socket closes. Each frame is answered
 /// independently and concurrently — the whole point is to stop a slow request
 /// from blocking the ones behind it.
-async fn serve_mux<S>(ws: tokio_tungstenite::WebSocketStream<S>)
+async fn serve_mux<S>(ws: tokio_tungstenite::WebSocketStream<S>, scope: Arc<Scope>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -296,8 +309,9 @@ where
             _ => String::new(),
         };
         let out_tx = out_tx.clone();
+        let scope = scope.clone();
         tokio::spawn(async move {
-            let res = api::handle(&method, &path, &body).await;
+            let res = agent_share::scoped_handle(&scope, &method, &path, &body).await;
             // Streams can't ride a req/res frame — refuse instead of buffering
             // an endless SSE body (subscribe stays on EventSource client-side).
             let reply = if res.content_type.contains("text/event-stream") {
@@ -323,17 +337,41 @@ fn url_query_value(query: &str, key: &str) -> Option<String> {
     })
 }
 
+fn format_redacted_startup_line(port: u16, token_file_hint: Option<&Path>) -> String {
+    match token_file_hint {
+        Some(path) => format!(
+            "http://127.0.0.1:{port}/ (console token not logged; it is in {})",
+            path.display()
+        ),
+        None => format!("http://127.0.0.1:{port}/ (console token not logged)"),
+    }
+}
+
 /// Bind the listener and serve until the process exits. Returns the bound
 /// address (port 0 resolves to a real port, which the caller prints).
 /// `token` is the serve token the caller loaded once for every transport
 /// (`api::load_or_create_token`), so this server and the room host agree.
 pub async fn run(port: u16, token: String) -> Result<()> {
+    run_with_scope(port, token, Arc::new(Scope::Full), None).await
+}
+
+/// Scope-aware loopback HTTP listener. Only starts the host-wide resource
+/// sampler when `scope` is `Scope::Full`, and routes every `/api/*` request
+/// (including `/api/mux` WebSocket frames) through `agent_share::scoped_handle`.
+pub async fn run_with_scope(
+    port: u16,
+    token: String,
+    scope: Arc<Scope>,
+    token_file_hint: Option<PathBuf>,
+) -> Result<()> {
     let token = Arc::new(token);
-    // Prime + start the per-agent resource sampler so the console's left-panel
-    // heatmap has data on the first poll (probe blocks for one /proc or ps pass;
-    // the background thread then ticks at the adaptive bucket width).
-    let _ = crate::serve::sampler::probe_once();
-    crate::serve::sampler::start_sampler();
+    if scope.is_full() {
+        // Prime + start the per-agent resource sampler so the console's left-panel
+        // heatmap has data on the first poll (probe blocks for one /proc or ps pass;
+        // the background thread then ticks at the adaptive bucket width).
+        let _ = crate::serve::sampler::probe_once();
+        crate::serve::sampler::start_sampler();
+    }
     // Loopback only — see the module header.
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr)
@@ -343,11 +381,7 @@ pub async fn run(port: u16, token: String) -> Result<()> {
     // The first line starts `http://127.0.0.1:<port>/` either way: callers
     // read the bound port from it.
     let full = format!("http://127.0.0.1:{}/#k={}", local.port(), token);
-    let redacted = format!(
-        "http://127.0.0.1:{}/ (console token not logged; it is in {})",
-        local.port(),
-        api::token_path().display()
-    );
+    let redacted = format_redacted_startup_line(local.port(), token_file_hint.as_deref());
     println!(
         "{}",
         crate::serve::secret_line(&full, &redacted, crate::serve::stdout_is_terminal())
@@ -355,9 +389,11 @@ pub async fn run(port: u16, token: String) -> Result<()> {
     loop {
         let (stream, _) = listener.accept().await?;
         let token = token.clone();
+        let scope = scope.clone();
         tokio::spawn(async move {
             let io = hyper_util::rt::TokioIo::new(stream);
-            let svc = hyper::service::service_fn(move |req| handle(req, token.clone()));
+            let svc =
+                hyper::service::service_fn(move |req| handle(req, token.clone(), scope.clone()));
             // Keep-alive matters: the console holds several long-lived SSE
             // streams plus short API calls on the same origin.
             // .with_upgrades() is REQUIRED for hyper::upgrade::on to ever
@@ -453,5 +489,21 @@ mod tests {
             "application/json; charset=utf-8"
         );
         assert_eq!(content_type("icon.svg"), "image/svg+xml");
+    }
+
+    #[test]
+    fn redacted_startup_line_never_mentions_master_token_for_custom_sources() {
+        let custom = format_redacted_startup_line(8765, None);
+        assert!(custom.starts_with("http://127.0.0.1:8765/"));
+        assert!(!custom.contains(".serve-token"), "{custom}");
+
+        let hint = PathBuf::from("/workspace/acme/scoped.token");
+        let with_file = format_redacted_startup_line(8765, Some(&hint));
+        assert!(with_file.starts_with("http://127.0.0.1:8765/"));
+        assert!(
+            with_file.contains("/workspace/acme/scoped.token"),
+            "{with_file}"
+        );
+        assert!(!with_file.contains(".serve-token"), "{with_file}");
     }
 }

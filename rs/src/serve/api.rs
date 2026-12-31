@@ -47,7 +47,7 @@ pub struct ApiResponse {
     pub body: Body,
 }
 
-fn text(status: u16, s: impl Into<String>) -> ApiResponse {
+pub(crate) fn text(status: u16, s: impl Into<String>) -> ApiResponse {
     ApiResponse {
         status,
         content_type: "text/plain".into(),
@@ -55,7 +55,7 @@ fn text(status: u16, s: impl Into<String>) -> ApiResponse {
     }
 }
 
-fn json_res(status: u16, v: &Value) -> ApiResponse {
+pub(crate) fn json_res(status: u16, v: &Value) -> ApiResponse {
     ApiResponse {
         status,
         content_type: "application/json".into(),
@@ -636,15 +636,28 @@ fn status_json(r: &PidRecord) -> Value {
     })
 }
 
+pub(crate) fn size_json_for(r: &PidRecord) -> Value {
+    let size = crate::serve::nego::read_ptysize(r.pid);
+    json!({
+        "pid": r.pid,
+        "cols": size.map(|s| s.0),
+        "rows": size.map(|s| s.1),
+        "cwd": r.cwd,
+        "cli": r.cli,
+        "nego": true,
+    })
+}
+
+pub(crate) fn status_json_for(r: &PidRecord) -> Value {
+    status_json(r)
+}
+
 /// Byte window `/api/read` replays. The TS daemon renders the whole log; a
 /// bound keeps one read of a huge log from pinning the daemon.
 const READ_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-/// GET /api/read/<kw>?mode=cat|tail|head&n=N: the rendered screen text, sliced
-/// like ts/subcommands.ts renderRawLog. Replayed at the agent's real PTY size
-/// when known, so wrapped lines don't duplicate.
-fn read_text(kw: &str, mode: &str, n: usize) -> Result<String, String> {
-    let r = resolve_one(kw)?;
+/// Render and slice a specific agent's screen text without re-resolving `kw`.
+pub(crate) fn read_text_for(r: &PidRecord, mode: &str, n: usize) -> Result<String, String> {
     let log = r
         .log_file
         .clone()
@@ -654,6 +667,14 @@ fn read_text(kw: &str, mode: &str, n: usize) -> Result<String, String> {
     let (cols, rows) = crate::serve::nego::read_ptysize(r.pid).unwrap_or((200, 50));
     let lines = crate::terminal::render(&buf, rows as usize, cols as usize);
     Ok(slice_lines(&lines, mode, n))
+}
+
+/// GET /api/read/<kw>?mode=cat|tail|head&n=N: the rendered screen text, sliced
+/// like ts/subcommands.ts renderRawLog. Replayed at the agent's real PTY size
+/// when known, so wrapped lines don't duplicate.
+fn read_text(kw: &str, mode: &str, n: usize) -> Result<String, String> {
+    let r = resolve_one(kw)?;
+    read_text_for(&r, mode, n)
 }
 
 fn slice_lines<S: AsRef<str>>(rendered: &[S], mode: &str, n: usize) -> String {
@@ -718,6 +739,16 @@ fn matches_keyword(r: &PidRecord, kw: &str) -> bool {
 
 fn resolve_one(kw: &str) -> Result<PidRecord, String> {
     pick_one(read_records(), kw)
+}
+
+/// Filter `read_records()` by `keep` BEFORE calling `pick_one`, so out-of-scope
+/// agents never shadow in-scope matches or leak PIDs/cwds in errors.
+pub(crate) fn resolve_one_in(
+    kw: &str,
+    keep: impl Fn(&PidRecord) -> bool,
+) -> Result<PidRecord, String> {
+    let scoped: Vec<PidRecord> = read_records().into_iter().filter(keep).collect();
+    pick_one(scoped, kw)
 }
 
 /// The selection half of `resolve_one`, over an explicit record list.
@@ -847,11 +878,17 @@ pub fn mark_exited(pid: u32, reason: &str) {
 /// allelism`: the daemon is a background service, not the workload.
 const LS_META_THREADS: usize = 8;
 
-fn ls_json(all: bool, active: bool, keyword: &str) -> Vec<Value> {
+pub(crate) fn ls_json_filtered(
+    all: bool,
+    active: bool,
+    keyword: &str,
+    keep: impl Fn(&PidRecord) -> bool,
+) -> Vec<Value> {
     let mut recs = read_records();
     recs.sort_by_key(|r| -r.started_at);
     let selected: Vec<&PidRecord> = recs
         .iter()
+        .filter(|r| keep(r))
         .filter(|r| all || r.status != "exited")
         .filter(|r| !active || is_process_alive(r.pid))
         .filter(|r| matches_keyword(r, keyword))
@@ -875,6 +912,10 @@ fn ls_json(all: bool, active: bool, keyword: &str) -> Vec<Value> {
             .flat_map(|h| h.join().unwrap_or_default())
             .collect()
     })
+}
+
+fn ls_json(all: bool, active: bool, keyword: &str) -> Vec<Value> {
+    ls_json_filtered(all, active, keyword, |_| true)
 }
 
 // ---- SSE helpers ------------------------------------------------------------
@@ -925,7 +966,12 @@ fn refresh_git_in_rows(
     changed
 }
 
-fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receiver<Vec<u8>> {
+pub(crate) fn spawn_ls_subscribe_filtered(
+    all: bool,
+    active: bool,
+    keyword: String,
+    keep: std::sync::Arc<dyn Fn(&PidRecord) -> bool + Send + Sync>,
+) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
     tokio::spawn(async move {
         let mut known: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
@@ -935,9 +981,12 @@ fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receive
         let mut git_changes = GIT.changes();
         loop {
             let kw = keyword.clone();
-            let mut entries = tokio::task::spawn_blocking(move || ls_json(all, active, &kw))
-                .await
-                .unwrap_or_default();
+            let keep_tick = keep.clone();
+            let mut entries = tokio::task::spawn_blocking(move || {
+                ls_json_filtered(all, active, &kw, |r| keep_tick(r))
+            })
+            .await
+            .unwrap_or_default();
             let mut upsert: Vec<Value> = Vec::new();
             let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
             for e in &entries {
@@ -996,6 +1045,40 @@ fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receive
         }
     });
     rx
+}
+
+fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receiver<Vec<u8>> {
+    spawn_ls_subscribe_filtered(all, active, keyword, std::sync::Arc::new(|_| true))
+}
+
+pub(crate) fn events_for(r: &PidRecord) -> ApiResponse {
+    let path = crate::stream::state::event_file_for(r.log_file.as_deref(), &r.cwd, r.pid);
+    ApiResponse {
+        status: 200,
+        content_type: "text/event-stream".into(),
+        body: Body::Stream(spawn_events(path)),
+    }
+}
+
+pub(crate) fn tail_for(r: &PidRecord, raw: bool) -> ApiResponse {
+    match r.log_file.clone() {
+        Some(log) => ApiResponse {
+            status: 200,
+            content_type: "text/event-stream".into(),
+            body: Body::Stream(spawn_tail(r.pid, log, raw)),
+        },
+        None => text(404, format!("pid {}: no log_file", r.pid)),
+    }
+}
+
+pub(crate) async fn resize_for(r: &PidRecord, body: &str) -> ApiResponse {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return text(400, "invalid JSON body");
+    };
+    match crate::serve::nego::resize_post(r.pid, &v).await {
+        Ok(res) => json_res(200, &res),
+        Err((status, msg)) => text(status, msg),
+    }
 }
 
 /// SSE stream of normalized `AyEvent` JSON objects from `<base>.events.jsonl`.
@@ -1629,10 +1712,33 @@ fn recheck_guarded_target(
 }
 
 async fn handle_send(body: &str) -> ApiResponse {
+    handle_send_with(body, std::sync::Arc::new(|_| true), false).await
+}
+
+/// Scoped variant of `/api/send`: resolves `keyword` strictly within `keep`
+/// (off the Tokio async worker thread), skips host `remotes.yaml` alias
+/// expansion, returns uniform `403 "agent not shared"` on miss, and rechecks
+/// scope + target identity after the 200ms paste settle even for unguarded sends.
+pub(crate) async fn handle_send_scoped(
+    body: &str,
+    keep: impl Fn(&PidRecord) -> bool + Send + Sync + 'static,
+) -> ApiResponse {
+    handle_send_with(body, std::sync::Arc::new(keep), true).await
+}
+
+async fn handle_send_with(
+    body: &str,
+    keep: std::sync::Arc<dyn Fn(&PidRecord) -> bool + Send + Sync>,
+    scoped: bool,
+) -> ApiResponse {
     let Ok(req) = serde_json::from_str::<Value>(body) else {
         return text(400, "invalid JSON body");
     };
-    let kw = req.get("keyword").and_then(|v| v.as_str()).unwrap_or("");
+    let kw = match req.get("keyword") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) if scoped => n.to_string(),
+        _ => String::new(),
+    };
     if kw.is_empty() {
         return text(400, "missing keyword");
     }
@@ -1642,10 +1748,12 @@ async fn handle_send(body: &str) -> ApiResponse {
         .unwrap_or("")
         .to_string();
     // A message from a shared room names the room, not our alias for it, in
-    // its reply hint; fill ours in (serve/reply_alias.rs).
-    if regex::Regex::new(r"^<ay-(?:remote-)?msg(?:-[0-9a-f]{8})? ")
-        .unwrap()
-        .is_match(&msg)
+    // its reply hint; fill ours in (serve/reply_alias.rs). Never expand local
+    // remotes.yaml aliases for scoped callers so they cannot probe alias names.
+    if !scoped
+        && regex::Regex::new(r"^<ay-(?:remote-)?msg(?:-[0-9a-f]{8})? ")
+            .unwrap()
+            .is_match(&msg)
         && (msg.contains("<alias-for-room-") || msg.contains("&lt;alias-for-room-"))
     {
         let aliases = super::reply_alias::room_aliases();
@@ -1656,9 +1764,23 @@ async fn handle_send(body: &str) -> ApiResponse {
         .and_then(|v| v.as_str())
         .unwrap_or("enter")
         .to_lowercase();
-    let rec = match resolve_one(kw) {
-        Ok(r) => r,
-        Err(e) => return text(404, e),
+    let rec = {
+        let kw_resolve = kw.clone();
+        let keep_resolve = keep.clone();
+        let resolved =
+            tokio::task::spawn_blocking(move || resolve_one_in(&kw_resolve, |r| keep_resolve(r)))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+        match resolved {
+            Ok(r) => r,
+            Err(e) => {
+                return if scoped {
+                    text(403, "agent not shared")
+                } else {
+                    text(404, e)
+                };
+            }
+        }
     };
     if let Some(reason) = send_target_mismatch(&rec, &req) {
         return text(409, reason);
@@ -1736,9 +1858,32 @@ async fn handle_send(body: &str) -> ApiResponse {
         match write(msg.as_bytes()) {
             Ok(()) => {
                 tokio::time::sleep(Duration::from_millis(200)).await;
-                if is_guarded_send(&req) {
-                    if let Some(reason) = recheck_guarded_target(&rec, &req, resolve_one(kw)) {
-                        return text(409, reason);
+                if is_guarded_send(&req) || scoped {
+                    let fresh = {
+                        let kw_recheck = kw.clone();
+                        let keep_recheck = keep.clone();
+                        tokio::task::spawn_blocking(move || {
+                            resolve_one_in(&kw_recheck, |r| keep_recheck(r))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    };
+                    if is_guarded_send(&req) {
+                        if let Some(reason) = recheck_guarded_target(&rec, &req, fresh.clone()) {
+                            return text(409, reason);
+                        }
+                    }
+                    if scoped {
+                        let still_same_target = matches!(
+                            &fresh,
+                            Ok(f) if f.pid == rec.pid && f.fifo_file.as_deref() == Some(fifo.as_str())
+                        );
+                        if !still_same_target {
+                            return text(
+                                409,
+                                format!("pid {}: scoped target changed or left scope", rec.pid),
+                            );
+                        }
                     }
                 }
                 write(trailing.as_bytes())
@@ -1772,7 +1917,7 @@ async fn handle_send(body: &str) -> ApiResponse {
 
 // ---- misc endpoints ----------------------------------------------------------
 
-fn hostname() -> String {
+pub(crate) fn hostname() -> String {
     #[cfg(unix)]
     {
         // Keep the FULL hostname (e.g. "laptop.local") — the TS daemon reports
@@ -1872,7 +2017,7 @@ fn res_field(pid: u32) -> Value {
 
 // ---- router -------------------------------------------------------------------
 
-fn parse_query(query: &str) -> std::collections::HashMap<String, String> {
+pub(crate) fn parse_query(query: &str) -> std::collections::HashMap<String, String> {
     let mut values = std::collections::HashMap::new();
     for (key, value) in form_urlencoded::parse(query.as_bytes()) {
         values
@@ -2013,18 +2158,7 @@ pub async fn handle(method: &str, path_with_query: &str, body: &str) -> ApiRespo
         ("GET", p) if p.starts_with("/api/size/") => {
             let kw = url_decode(&p["/api/size/".len()..]);
             match resolve_one(&kw) {
-                Ok(r) => {
-                    let size = crate::serve::nego::read_ptysize(r.pid);
-                    json_res(
-                        200,
-                        &json!({
-                            "pid": r.pid,
-                            "cols": size.map(|s| s.0),
-                            "rows": size.map(|s| s.1),
-                            "cwd": r.cwd, "cli": r.cli, "nego": true,
-                        }),
-                    )
-                }
+                Ok(r) => json_res(200, &size_json_for(&r)),
                 Err(e) => text(404, e),
             }
         }
@@ -2040,14 +2174,8 @@ pub async fn handle(method: &str, path_with_query: &str, body: &str) -> ApiRespo
         }
         ("POST", p) if p.starts_with("/api/resize/") => {
             let kw = url_decode(&p["/api/resize/".len()..]);
-            let Ok(v) = serde_json::from_str::<Value>(body) else {
-                return text(400, "invalid JSON body");
-            };
             match resolve_one(&kw) {
-                Ok(r) => match crate::serve::nego::resize_post(r.pid, &v).await {
-                    Ok(res) => json_res(200, &res),
-                    Err((status, msg)) => text(status, msg),
-                },
+                Ok(r) => resize_for(&r, body).await,
                 Err(e) => text(404, e),
             }
         }
@@ -2056,7 +2184,7 @@ pub async fn handle(method: &str, path_with_query: &str, body: &str) -> ApiRespo
         // against a Rust `ay serve` failed with "not found".
         ("GET", p) if p.starts_with("/api/status/") => {
             let kw = url_decode(&p["/api/status/".len()..]);
-            match tokio::task::spawn_blocking(move || resolve_one(&kw).map(|r| status_json(&r)))
+            match tokio::task::spawn_blocking(move || resolve_one(&kw).map(|r| status_json_for(&r)))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
             {
@@ -2087,15 +2215,7 @@ pub async fn handle(method: &str, path_with_query: &str, body: &str) -> ApiRespo
         ("GET", p) if p.starts_with("/api/events/") => {
             let kw = url_decode(&p["/api/events/".len()..]);
             match resolve_one(&kw) {
-                Ok(r) => {
-                    let path =
-                        crate::stream::state::event_file_for(r.log_file.as_deref(), &r.cwd, r.pid);
-                    ApiResponse {
-                        status: 200,
-                        content_type: "text/event-stream".into(),
-                        body: Body::Stream(spawn_events(path)),
-                    }
-                }
+                Ok(r) => events_for(&r),
                 Err(e) => text(404, e),
             }
         }
@@ -2103,14 +2223,7 @@ pub async fn handle(method: &str, path_with_query: &str, body: &str) -> ApiRespo
             let kw = url_decode(&p["/api/tail/".len()..]);
             let raw = q.get("raw").map(|v| v == "1").unwrap_or(false);
             match resolve_one(&kw) {
-                Ok(r) => match r.log_file {
-                    Some(log) => ApiResponse {
-                        status: 200,
-                        content_type: "text/event-stream".into(),
-                        body: Body::Stream(spawn_tail(r.pid, log, raw)),
-                    },
-                    None => text(404, format!("pid {}: no log_file", r.pid)),
-                },
+                Ok(r) => tail_for(&r, raw),
                 Err(e) => text(404, e),
             }
         }
@@ -3030,5 +3143,105 @@ mod tests {
         assert_ne!(ls_row_change_key(&a), ls_row_change_key(&c));
         // The row itself is untouched, so the emitted payload still has it.
         assert_eq!(b["observed_at"], 2000);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scoped_send_skips_room_alias_expansion_and_rechecks_unguarded_settle() {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let _env_guard = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("AGENT_YES_HOME");
+        std::env::set_var("AGENT_YES_HOME", dir.path());
+
+        // Populate remotes.yaml with a secret room alias that scoped callers must never expand.
+        std::fs::write(
+            dir.path().join("remotes.yaml"),
+            "remotes:\n  secret-fleet-alias:\n    url: webrtc://r999999:e1.aa@s.example.com\n",
+        )
+        .unwrap();
+
+        let fifo_path = dir.path().join("agent.fifo");
+        let cpath = std::ffi::CString::new(fifo_path.to_str().unwrap()).unwrap();
+        // SAFETY: valid NUL-terminated path and mode bits.
+        assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+        let mut reader = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo_path)
+            .unwrap();
+
+        let pids_path = dir.path().join("pids.jsonl");
+        let rec = json!({
+            "pid": 905555u32,
+            "cli": "claude",
+            "cwd": "/workspace/acme/app/tree/wt1",
+            "fifo_file": fifo_path.to_string_lossy(),
+            "status": "active",
+            "started_at": 1_700_000_000_000i64,
+            "agent_id": "aaaa5555bbbb"
+        });
+        std::fs::write(&pids_path, format!("{rec}\n")).unwrap();
+
+        // 1. Scoped send must NOT expand `<alias-for-room-r999999>`.
+        let raw_msg =
+            r#"<ay-remote-msg from="alice">reply via <alias-for-room-r999999></ay-remote-msg>"#;
+        let body = json!({
+            "keyword": "905555",
+            "msg": raw_msg,
+            "code": "none"
+        })
+        .to_string();
+        let res = handle_send_scoped(&body, |r| r.pid == 905555).await;
+        assert_eq!(res.status, 200);
+        let mut buf = [0u8; 512];
+        let n = reader.read(&mut buf).unwrap();
+        let delivered = String::from_utf8_lossy(&buf[..n]).into_owned();
+        assert!(
+            delivered.contains("<alias-for-room-r999999>"),
+            "{delivered}"
+        );
+        assert!(!delivered.contains("secret-fleet-alias"), "{delivered}");
+
+        // 2. Unguarded scoped send with `code: "enter"` rechecks scope after the 200ms
+        // settle and aborts with 409 (skipping `\r`) if the record leaves scope mid-flight.
+        let pids_mut = pids_path.clone();
+        let remover = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let moved = json!({
+                "pid": 905555u32,
+                "cli": "claude",
+                "cwd": "/outside/secret",
+                "fifo_file": fifo_path.to_string_lossy(),
+                "status": "active",
+                "started_at": 1_700_000_000_000i64,
+                "agent_id": "aaaa5555bbbb"
+            });
+            std::fs::write(&pids_mut, format!("{moved}\n")).unwrap();
+        });
+        let settle_body = json!({
+            "keyword": "905555",
+            "msg": "draft-only",
+            "code": "enter"
+        })
+        .to_string();
+        let res2 = handle_send_scoped(&settle_body, |r| r.cwd.starts_with("/workspace/acme")).await;
+        remover.await.unwrap();
+        assert_eq!(res2.status, 409);
+        let n2 = reader.read(&mut buf).unwrap();
+        let delivered2 = String::from_utf8_lossy(&buf[..n2]).into_owned();
+        assert_eq!(
+            delivered2, "draft-only",
+            "trailing CR must not be written after scope loss"
+        );
+
+        match prev {
+            Some(v) => std::env::set_var("AGENT_YES_HOME", v),
+            None => std::env::remove_var("AGENT_YES_HOME"),
+        }
     }
 }
