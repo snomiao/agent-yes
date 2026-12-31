@@ -727,9 +727,10 @@ const READ_VALUES: [&str; 11] = [
 ///   `cat`/`read`/`tail`/`head`, `result`, `note`) and Tier 1 control/messaging
 ///   local subcommands (`stop`, `exit`, `restart`, `msgs`, `key`, `submit`,
 ///   `send`): native unless static remote, streaming, or unported flags/specs
-///   are present; `status` and `result` also wait and watch. Runtime remote
-///   aliases (from `remotes.yaml`), interactive TTY pickers, or complex
-///   delivery/composer flows still hand back cleanly via `CliOutcome::HandBack`.
+///   are present; `status` and `result` also wait and watch, and `ls` shows the
+///   last answer of each remote. The name of a remote (from `remotes.yaml`),
+///   interactive TTY pickers, or complex delivery/composer flows still hand back
+///   cleanly via `CliOutcome::HandBack`.
 pub fn is_native_subcommand(args: &[String]) -> bool {
     let Some(cmd) = args.first().map(String::as_str) else {
         return false;
@@ -741,7 +742,6 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
             matches!(
                 a.as_str(),
                 "--hosts"
-                    | "--all-remotes"
                     | "--all-hosts"
                     | "--waitFor"
                     | "--wait-for"
