@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -22,22 +22,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::cli_read::{
-    configured_remote_aliases, global_dir, is_remote_keyword, lexical_resolve, now_ms, resolve_one,
-    shorten_path, truncate_chars, write_note, write_stderr, write_stdout, CliOutcome, ListOpts,
-    ResolveError,
+    callers, configured_remote_aliases, global_dir, is_remote_keyword, lexical_resolve, now_ms,
+    resolve_one, shorten_path, truncate_chars, write_note, write_stderr, write_stdout, CliOutcome,
+    ListOpts, Native, OnlyJs, ResolveError,
 };
 use crate::config_loader;
 #[cfg(unix)]
 use crate::fifo::fifo_path;
+use crate::git_look;
 use crate::own_env::own_env;
-use crate::pid_store::{is_process_alive, PidRecord, PidStore};
+use crate::pid_store::{is_process_alive, PidRecord, PidStore, Undisturbed};
 use crate::reaper::ReapEntry;
 
 // ---------------------------------------------------------------------------
 // Constants (aligned with ts/subcommands.ts, ts/ipcLock.ts, ts/messageLog.ts)
 // ---------------------------------------------------------------------------
 
-const KEY_PACE_MS: u64 = 40;
+pub(crate) const KEY_PACE_MS: u64 = 40;
 #[cfg(unix)]
 const IPC_WRITE_TIMEOUT_MS: u64 = 10_000;
 const IPC_LOCK_ACQUIRE_BUDGET_MS: u64 = 12_000;
@@ -294,6 +295,8 @@ pub fn with_ipc_lock<T, E>(
             let _ = fs::remove_dir(&self.dir);
         }
     }
+    // Dropped after the guard: what has waited ends the program then.
+    let _undisturbed = Undisturbed::now();
     let _guard = LockGuard { pid, dir: lock_dir };
     f()
 }
@@ -388,7 +391,7 @@ pub fn write_to_ipc(ipc_path: &str, payload: &str) -> Result<(), String> {
         if n > 0 {
             off += n as usize;
             if off < bytes.len() {
-                if Instant::now() >= deadline {
+                if Instant::now() >= deadline || Undisturbed::is_overdue() {
                     return Err(format!(
                         "writeToIpc: {ipc_path} reader not draining — wrote {off}/{} bytes in {IPC_WRITE_TIMEOUT_MS}ms",
                         bytes.len()
@@ -400,7 +403,7 @@ pub fn write_to_ipc(ipc_path: &str, payload: &str) -> Result<(), String> {
             let err = std::io::Error::last_os_error();
             match err.raw_os_error() {
                 Some(libc::EAGAIN) | Some(libc::EINTR) => {
-                    if Instant::now() >= deadline {
+                    if Instant::now() >= deadline || Undisturbed::is_overdue() {
                         return Err(format!(
                             "writeToIpc: {ipc_path} reader not draining — wrote {off}/{} bytes in {IPC_WRITE_TIMEOUT_MS}ms",
                             bytes.len()
@@ -422,14 +425,23 @@ pub fn write_to_ipc(_ipc_path: &str, _payload: &str) -> Result<(), String> {
     Err("FIFO IPC write is not implemented natively on this platform".to_string())
 }
 
-fn write_keys_paced(fifo_path: &str, seqs: &[String], pace_ms: u64) -> Result<(), String> {
+pub(crate) fn write_keys_paced(
+    fifo_path: &str,
+    seqs: &[String],
+    pace_ms: u64,
+) -> Result<(), String> {
     for (i, seq) in seqs.iter().enumerate() {
         if seq.is_empty() {
             continue;
         }
         write_to_ipc(fifo_path, seq)?;
-        if i + 1 < seqs.len() && pace_ms > 0 {
-            thread::sleep(Duration::from_millis(pace_ms));
+        let next = Instant::now() + Duration::from_millis(pace_ms);
+        while i + 1 < seqs.len() && Instant::now() < next {
+            if Undisturbed::is_overdue() {
+                return Err("stopped".to_string());
+            }
+            let left = next.saturating_duration_since(Instant::now());
+            thread::sleep(left.min(Duration::from_millis(50)));
         }
     }
     Ok(())
@@ -605,95 +617,77 @@ pub fn pgid_for_wrapper(wrapper_pid: u32) -> Option<i32> {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-struct SenderContext {
+pub(crate) struct SenderContext {
     key: String,
     agent: Option<PidRecord>,
     via: &'static str,
 }
 
-fn resolve_sender_context() -> SenderContext {
-    let store = PidStore::new();
-    let records = store.read_all().unwrap_or_default();
-
-    let mut by_pid: HashMap<u32, PidRecord> = HashMap::new();
-    let mut by_wrapper: HashMap<u32, PidRecord> = HashMap::new();
-    // Only rows that name a real agent can be a sender: a recovered `unknown`
-    // row or a shell lane is a human terminal, whose message goes out plain.
-    // Mirrors computeSenderVia in ts/subcommands.ts.
-    for r in records
-        .into_iter()
-        .filter(|r| crate::pid_store::is_attributable_agent_cli(&r.cli))
-    {
-        if let Some(w) = r.wrapper_pid {
-            if r.status != "exited" {
-                by_wrapper.insert(w, r.clone());
-            }
-        }
-        by_pid.insert(r.pid, r);
-    }
-
-    let lookup = |pid: u32| -> Option<PidRecord> {
-        by_wrapper
-            .get(&pid)
-            .cloned()
-            .or_else(|| by_pid.get(&pid).cloned())
-    };
-
-    let declared = std::env::var("AGENT_YES_PID")
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .filter(|&p| p > 0)
-        .and_then(&lookup);
-
-    let table = read_ancestry_table();
-    let ancestors = table
-        .as_ref()
-        .map(|t| ancestor_pids_from_table(std::process::id(), t, 32))
-        .unwrap_or_default();
-
-    let inherited = ancestors.iter().find_map(|&anc| {
-        let rec = lookup(anc)?;
-        if rec.status == "exited" {
-            return None;
-        }
-        Some(rec)
-    });
-
+/// `computeSenderVia`
+fn resolve_sender_context() -> Native<SenderContext> {
+    let (declared, above) = callers()?;
+    let inherited = above();
     let (agent, via) = if let Some(decl) = declared {
-        let corroborated = ancestors.contains(&decl.pid)
-            || decl.wrapper_pid.is_some_and(|w| ancestors.contains(&w));
-        if corroborated {
-            (Some(decl), "env")
-        } else if table.is_none() {
-            (Some(decl), "env-unverified")
+        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let here = real(&std::env::current_dir().unwrap_or_default());
+        // Everything is inside of `/`, which says nothing.
+        let claimed = Some(decl.cwd.trim_end_matches('/')).filter(|cwd| !cwd.is_empty());
+        let claimed = claimed.map(Path::new);
+        let is_there =
+            |claimed: PathBuf| here.starts_with(&claimed) || share_a_repository(&here, &claimed);
+        let via = if inherited.is_some_and(|agent| agent.pid == decl.pid) {
+            "env"
+        } else if claimed.map(real).is_some_and(is_there) {
+            "env-unverified"
         } else {
-            let here = std::env::current_dir()
-                .ok()
-                .and_then(|p| fs::canonicalize(&p).ok().or(Some(p)))
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let claimed_root = fs::canonicalize(&decl.cwd)
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| decl.cwd.clone());
-            let inside = !claimed_root.is_empty()
-                && (here == claimed_root || here.starts_with(&format!("{claimed_root}/")));
-            if inside {
-                (Some(decl), "env-unverified")
-            } else {
-                (Some(decl), "env-uncorroborated")
-            }
-        }
+            "env-uncorroborated"
+        };
+        (Some(decl), via)
     } else if let Some(inh) = inherited {
         (Some(inh), "ancestry")
-    } else {
+    } else if has_terminal() {
         (None, "observed")
+    } else {
+        (None, "unattended")
     };
 
     let key = match &agent {
         Some(a) => format!("agent:{}", a.pid),
         None => "human".to_string(),
     };
-    SenderContext { key, agent, via }
+    Ok(SenderContext { key, agent, via })
+}
+
+/// `hasTerminal` in ts/senderTerminal.ts: whether somebody can be typing this.
+fn has_terminal() -> bool {
+    if io::stdin().is_terminal() || io::stdout().is_terminal() || io::stderr().is_terminal() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("SSH_CONNECTION").is_none_or(|it| it.is_empty())
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut look = OpenOptions::new();
+        look.read(true).custom_flags(libc::O_NONBLOCK);
+        look.open("/dev/tty").is_ok()
+    }
+}
+
+/// An agent often works in a linked work tree beside its own, or in one of a
+/// submodule, whose git directory is inside of the other.
+fn share_a_repository(a: &Path, b: &Path) -> bool {
+    let git_dir = |dir: &Path| {
+        let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        let printed = git_look::git(&args, dir, Some(Duration::from_secs(5)))?;
+        Some(PathBuf::from(printed.trim())).filter(|dir| dir.is_absolute())
+    };
+    let (Some(a), Some(b)) = (git_dir(a), git_dir(b)) else {
+        return false;
+    };
+    a.starts_with(&b) || b.starts_with(&a)
 }
 
 fn last_read_at(sender_key: &str, target_pid: u32) -> Option<i64> {
@@ -720,14 +714,17 @@ fn last_read_at(sender_key: &str, target_pid: u32) -> Option<i64> {
     latest
 }
 
-fn enforce_send_guards(record: &PidRecord, force: bool) -> Result<SenderContext, String> {
-    let sender = resolve_sender_context();
+pub(crate) fn enforce_send_guards(
+    record: &PidRecord,
+    force: bool,
+) -> Native<Result<SenderContext, String>> {
+    let sender = resolve_sender_context()?;
     if let Some(ref agent) = sender.agent {
         if agent.pid == record.pid && !force {
-            return Err(format!(
+            return Ok(Err(format!(
                 "refusing to send to yourself (pid {}) — pass --force if you really mean it.",
                 record.pid
-            ));
+            )));
         }
     }
 
@@ -751,17 +748,17 @@ fn enforce_send_guards(record: &PidRecord, force: bool) -> Result<SenderContext,
             READ_WINDOW_MS / 1000
         );
         if sender.agent.is_some() {
-            return Err(format!(
+            return Ok(Err(format!(
                 "{what}.\n  Confirm it's the right agent first:  ay tail {}\n  then resend, or pass --force to override.",
                 record.pid
-            ));
+            )));
         }
         write_stderr(&format!(
             "warning: {what} — make sure this is the agent you meant (ay tail {}).\n",
             record.pid
         ));
     }
-    Ok(sender)
+    Ok(Ok(sender))
 }
 
 // ---------------------------------------------------------------------------
@@ -938,7 +935,7 @@ fn current_hostname() -> String {
         .unwrap_or_else(|_| "localhost".to_string())
 }
 
-fn record_key_event(sender: &SenderContext, record: &PidRecord, kind: &str, body: &str) {
+pub(crate) fn record_key_event(sender: &SenderContext, record: &PidRecord, kind: &str, body: &str) {
     let rec = MessageRecord {
         at: now_ms(),
         nonce: None,
@@ -1299,7 +1296,9 @@ fn run_exit(args: &[String]) -> CliOutcome {
         return CliOutcome::HandBack;
     }
 
-    let sender = resolve_sender_context();
+    let Ok(sender) = resolve_sender_context() else {
+        return CliOutcome::HandBack;
+    };
     let reason = if !reason_arg.is_empty() {
         reason_arg
     } else if let Some(ref agent) = sender.agent {
@@ -1737,7 +1736,9 @@ fn run_msgs(args: &[String]) -> CliOutcome {
         let label = format!("pid {} ({})", r.pid, r.cli);
         (r.cwd, r.agent_id, Some(r.pid), label)
     } else {
-        let sender = resolve_sender_context();
+        let Ok(sender) = resolve_sender_context() else {
+            return CliOutcome::HandBack;
+        };
         if let Some(agent) = sender.agent {
             let label = format!("pid {} ({})", agent.pid, agent.cli);
             (agent.cwd, agent.agent_id, Some(agent.pid), label)
@@ -1967,11 +1968,12 @@ fn run_key(args: &[String]) -> CliOutcome {
 
     let force = force || std::env::var("AGENT_YES_FORCE_SEND").as_deref() == Ok("1");
     let sender = match enforce_send_guards(&record, force) {
-        Ok(s) => s,
-        Err(msg) => {
+        Ok(Ok(s)) => s,
+        Ok(Err(msg)) => {
             write_stderr(&format!("ay key: {msg}\n"));
             return CliOutcome::Exit(1);
         }
+        Err(OnlyJs) => return CliOutcome::HandBack,
     };
 
     let write_res = with_ipc_lock(

@@ -112,6 +112,9 @@ it("does not take the build number of a CI version or a limit for a pid", () => 
       },
     }) as Parameters<typeof compareRuns>[1];
   expect(compareRuns(layout, run("a", 1111), run("b", 2222))).toEqual([]);
+  const limited = run("b", 2222);
+  limited.r.probe!.limits.RLIMIT_NPROC = [1112, 1666];
+  expect(compareRuns(layout, run("a", 1111), limited).map((d) => d.item)).toContain("1 probe");
 });
 
 describe.skipIf(!runs)("front door: end to end, JavaScript against JavaScript", () => {

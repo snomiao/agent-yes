@@ -1,5 +1,5 @@
-//! A native command waits for its reader, also at the end of a pipe that is full
-//! and does not wait: a program that has it too, such as bun, can leave it so.
+//! A native command waits for its reader or its writer, also at the end of a pipe
+//! that does not wait: a program that has it too, such as bun, can leave it so.
 #![cfg(unix)]
 
 use std::io::{Read, Write};
@@ -44,6 +44,11 @@ fn installed() -> (Installed, impl Fn(&[&str]) -> Command) {
     ((dir, alone), ay)
 }
 
+fn never_waits(pipe: &impl AsRawFd) {
+    // SAFETY: the flags of a descriptor that `pipe` holds open.
+    unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+}
+
 #[test]
 fn everything_arrives_through_a_full_pipe_that_does_not_wait() {
     let (_installed, ay) = installed();
@@ -51,8 +56,7 @@ fn everything_arrives_through_a_full_pipe_that_does_not_wait() {
     let printed = |args: &[&str], is_full: bool, complains: bool| {
         let (mut reader, mut writer) = std::io::pipe().unwrap();
         if is_full {
-            // SAFETY: the flags of a descriptor that `writer` holds open.
-            unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+            never_waits(&writer);
             while writer.write(&[b'.'; 4096]).is_ok() {}
         }
         let mut ay = ay(args);
@@ -87,6 +91,26 @@ fn everything_arrives_through_a_full_pipe_that_does_not_wait() {
         assert!(!usual.1.is_empty(), "{args:?}");
         assert_eq!(printed(args, true, complains), usual, "{args:?}");
     }
+}
+
+#[test]
+fn a_result_is_read_from_a_pipe_that_does_not_wait() {
+    let ((dir, _alone), ay) = installed();
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    never_waits(&reader);
+    let mut running = ay(&["result", "set", "--pid", "1111"])
+        .stdin(reader)
+        .spawn()
+        .unwrap();
+    for part in ["{\"ok\":", "true}"] {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        writer.write_all(part.as_bytes()).unwrap();
+    }
+    drop(writer);
+    assert_eq!(running.wait().unwrap().code(), Some(0));
+    let stored = dir.path().join("home/.agent-yes/results/1111.json");
+    let stored = std::fs::read_to_string(stored).unwrap();
+    assert!(stored.ends_with("\"result\":{\"ok\":true}}\n"), "{stored}");
 }
 
 #[test]

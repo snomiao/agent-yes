@@ -261,7 +261,9 @@ pub fn run_whoami_with_env(
         return 0;
     }
 
-    let recs = PidStore::new().read_all().unwrap_or_default();
+    let mut recs = PidStore::new().read_all().unwrap_or_default();
+    // A shell, or a process that only a log names, is a person's.
+    recs.retain(|r| crate::pid_store::is_attributable_agent_cli(&r.cli));
     let now = now_ms();
     let table = read_process_table();
     let self_rec = resolve_sender_from(
