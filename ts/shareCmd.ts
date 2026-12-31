@@ -324,11 +324,16 @@ async function mintingShareRuntimeOf(args: string[] | null): Promise<"ts" | "rus
 // A member installed with `--webrtc --join` and no link reads its room from its
 // own AY_ROOM_URL / AY_ROOM env, which ay never sees: there is no link to
 // derive, and the room file (this machine's own minted room) would be wrong.
-export async function daemonShareLink(args: string[] | null): Promise<string | null> {
+export async function daemonShareLink(
+  args: string[] | null,
+  runtimeOverride?: "ts" | "rust",
+): Promise<string | null> {
   const { readShareRoom, shareLinkFromRoomUrl } = await import("./share.ts");
   const { explicitWebrtcUrl } = await import("./webrtcLink.ts");
   if (daemonRoomSource(args ?? []) === "env") return null;
-  const room = explicitWebrtcUrl(args ?? []) ?? (await readShareRoom(await shareRuntimeOf(args)));
+  const room =
+    explicitWebrtcUrl(args ?? []) ??
+    (await readShareRoom(runtimeOverride ?? (await shareRuntimeOf(args))));
   if (!room) return null;
   try {
     return shareLinkFromRoomUrl(room);
@@ -367,8 +372,12 @@ export async function foregroundAyrsShareLink(): Promise<string | null> {
 async function gatherShareFacts(mount: string): Promise<ShareFacts> {
   const { inspectServeDaemon } = await import("./serve.ts");
   const [d, ts] = await Promise.all([inspectServeDaemon(), detectTailscale()]);
+  const runtime =
+    d.args === null ? "ts" : d.manager === "native" ? "rust" : await shareRuntimeOf(d.args);
   const webrtcLink =
-    d.args !== null ? await daemonShareLink(d.args) : await foregroundAyrsShareLink();
+    d.args !== null
+      ? await daemonShareLink(d.args, d.manager === "native" ? "rust" : undefined)
+      : await foregroundAyrsShareLink();
   let tailscale: TailscaleFacts;
   if (!ts) tailscale = { kind: ownWhich("tailscale") ? "not-running" : "not-installed" };
   else {
@@ -384,7 +393,7 @@ async function gatherShareFacts(mount: string): Promise<ShareFacts> {
   }
   return {
     daemon: d,
-    runtime: d.args === null ? "ts" : await shareRuntimeOf(d.args),
+    runtime,
     lanIp: pickLanIp(networkInterfaces()),
     webrtcLink,
     foregroundWebrtc: d.args === null && webrtcLink !== null,
@@ -417,7 +426,7 @@ export async function cmdShare(rest: string[]): Promise<number> {
     const { cmdMcp } = await import("./mcpCli.ts");
     return cmdMcp(rest.slice(1));
   }
-  const { sub, opts } = parseShareArgs(rest, !!process.stdout.isTTY);
+  const { sub, opts } = parseShareArgs(rest, !!process.stdout.isTTY, process.env);
   switch (sub.kind) {
     case "help":
       process.stdout.write(HELP);
@@ -450,7 +459,10 @@ export async function cmdShare(rest: string[]): Promise<number> {
 async function ownRoomLink(): Promise<{ link: string } | { error: string }> {
   const { inspectServeDaemon } = await import("./serve.ts");
   const d = await inspectServeDaemon();
-  const link = d.args !== null ? await daemonShareLink(d.args) : await foregroundAyrsShareLink();
+  const link =
+    d.args !== null
+      ? await daemonShareLink(d.args, d.manager === "native" ? "rust" : undefined)
+      : await foregroundAyrsShareLink();
   if (link) return { link };
   if (d.args === null || webrtcRole(d.args) === null) return { error: NO_WEBRTC_ROOM };
   return {
@@ -780,7 +792,10 @@ async function cmdShareInvite(
     // Before the room file: a daemon without WebRTC hosts no room, whatever
     // an earlier one left on disk.
     if (webrtcRole(args) === null) return fail(NO_WEBRTC_ROOM);
-    link = d.args !== null ? await daemonShareLink(d.args) : foreground;
+    link =
+      d.args !== null
+        ? await daemonShareLink(d.args, d.manager === "native" ? "rust" : undefined)
+        : foreground;
     if (!link) {
       return fail(
         daemonRoomSource(args!) === "env"
@@ -795,14 +810,18 @@ async function cmdShareInvite(
     else {
       // Only ayrs hosts with a join secret: one minted for a --no-rust daemon
       // would never be presented.
-      if ((await shareRuntimeOf(args)) !== "rust")
+      if (d.manager !== "native" && (await shareRuntimeOf(args)) !== "rust")
         return fail("member invites need the Rust daemon (ayrs); this daemon runs --no-rust");
       if (!src.roomLink) {
         const { readShareRoom } = await import("./share.ts");
         if (!(await readShareRoom("rust")))
           return fail("the room is not minted yet — `ay share new webrtc` mints it");
       }
-      const room = parseWebrtcLink(src.roomLink ?? (await daemonShareLink(args)) ?? "")?.room;
+      const room = parseWebrtcLink(
+        src.roomLink ??
+          (await daemonShareLink(args, d.manager === "native" ? "rust" : undefined)) ??
+          "",
+      )?.room;
       // ayrs reuses the room's .share-join-<room> file (AY_JOIN_SECRET is
       // kept from it, see mintMemberLink); without one, it mints, which changes
       // what the room accepts. An empty file is no secret (ayrs reads it so),

@@ -59,7 +59,7 @@ import {
 } from "./subcommands.ts";
 import { answerAsk, listAsks } from "./askApi.ts";
 import { MASK, maskRemoteUrl } from "./remotes.ts";
-import { displayServeArgs, displayShareUrl, showFlag } from "./shareCore.ts";
+import { displayServeArgs, displayShareUrl, revealSecrets, showFlag } from "./shareCore.ts";
 import { importProvisionModule } from "./ws.ts";
 import { permissionBadge } from "./agentPermissions.ts";
 import { TYPING_BADGE } from "./badges.ts";
@@ -1877,32 +1877,322 @@ export async function resolveLocalServeUrl(): Promise<string | null> {
   return port ? `http://127.0.0.1:${port}` : null;
 }
 
+const NATIVE_OXMGR_NAME = "ayrs-serve";
+
+function unescapeXml(s: string): string {
+  return s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function splitPosixWords(line: string): string[] {
+  const words: string[] = [];
+  let cur = "";
+  let inWord = false;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === "\\" && i + 1 < line.length) cur += line[++i]!;
+      else cur += ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inWord) {
+        words.push(cur);
+        cur = "";
+        inWord = false;
+      }
+      continue;
+    }
+    inWord = true;
+    if (ch === "'" || ch === '"') quote = ch;
+    else if (ch === "\\" && i + 1 < line.length) cur += line[++i]!;
+    else cur += ch;
+  }
+  if (inWord) words.push(cur);
+  return words;
+}
+
+function splitCmdWords(line: string): string[] {
+  // Drop output redirection (`>> ...` / `2>> ...`) outside quotes.
+  const words: string[] = [];
+  let cur = "";
+  let inWord = false;
+  let inQuote = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (inQuote) {
+      if (ch === '"') inQuote = false;
+      else if (ch === "%" && line[i + 1] === "%") {
+        cur += "%";
+        i++;
+      } else cur += ch;
+      continue;
+    }
+    if (ch === ">" || (ch === "2" && line[i + 1] === ">")) break;
+    if (/\s/.test(ch)) {
+      if (inWord) {
+        words.push(cur);
+        cur = "";
+        inWord = false;
+      }
+      continue;
+    }
+    inWord = true;
+    if (ch === '"') inQuote = true;
+    else if (ch === "%" && line[i + 1] === "%") {
+      cur += "%";
+      i++;
+    } else cur += ch;
+  }
+  if (inWord) words.push(cur);
+  return words;
+}
+
+function normalizeNativeServeArgs(argv: string[], roomLink?: string): string[] | null {
+  const serveIdx = argv.indexOf("serve");
+  if (serveIdx === -1) return null;
+  const raw = argv.slice(serveIdx + 1).map((a) => (a === "--webrtc=" ? "--webrtc" : a));
+  const trimmedRoom = roomLink?.trim() || undefined;
+  return withRoomLink(raw, trimmedRoom);
+}
+
+/**
+ * Parse the serve arguments (plus any explicit `AY_WEBRTC_URL` room link) from a
+ * native `ayrs-serve` unit definition (macOS launchd plist, Linux systemd unit,
+ * or Windows Task Scheduler `.cmd` launcher). Pure so tests cover every OS format.
+ */
+export function parseNativeUnitArgs(
+  unit: string,
+  format: "plist" | "systemd" | "cmd",
+): string[] | null {
+  if (format === "plist") {
+    const arrMatch = /<key>\s*ProgramArguments\s*<\/key>\s*<array>([\s\S]*?)<\/array>/i.exec(unit);
+    if (!arrMatch) return null;
+    const argv: string[] = [];
+    for (const m of arrMatch[1]!.matchAll(/<string>([\s\S]*?)<\/string>/gi)) {
+      argv.push(unescapeXml(m[1]!));
+    }
+    const envRe = new RegExp(
+      `<key>\\s*${ROOM_LINK_ENV}\\s*<\\/key>\\s*<string>([\\s\\S]*?)<\\/string>`,
+      "i",
+    );
+    const roomMatch = envRe.exec(unit);
+    return normalizeNativeServeArgs(argv, roomMatch ? unescapeXml(roomMatch[1]!) : undefined);
+  }
+
+  if (format === "systemd") {
+    let execLine: string | null = null;
+    let roomLink: string | undefined;
+    const prefix = `${ROOM_LINK_ENV}=`;
+    for (const raw of unit.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (line.startsWith("ExecStart=")) {
+        execLine = line.slice("ExecStart=".length).trim();
+      } else if (line.startsWith('Environment="') && line.endsWith('"')) {
+        const kv = line.slice('Environment="'.length, -1);
+        if (kv.startsWith(prefix)) {
+          roomLink = kv
+            .slice(prefix.length)
+            .replace(/\\([\\"])/g, "$1")
+            .replace(/%%/g, "%");
+        }
+      } else if (line.startsWith(`Environment=${prefix}`)) {
+        roomLink = line.slice(`Environment=${prefix}`.length).replace(/%%/g, "%");
+      }
+    }
+    if (!execLine) return null;
+    return normalizeNativeServeArgs(splitPosixWords(execLine), roomLink);
+  }
+
+  // Windows `.cmd` launcher generated by `ayrs serve install`
+  let roomLink: string | undefined;
+  let cmdLine: string | null = null;
+  let afterRun = false;
+  const setRe = new RegExp(`^set\\s+"${ROOM_LINK_ENV}=(.*)"$`, "i");
+  for (const raw of unit.split(/\r?\n/)) {
+    const line = raw.trim();
+    const m = setRe.exec(line);
+    if (m) {
+      roomLink = m[1]!.replace(/%%/g, "%");
+      continue;
+    }
+    if (/^:run$/i.test(line)) {
+      afterRun = true;
+      continue;
+    }
+    if (afterRun && line && !/^rem\b/i.test(line) && !line.startsWith(":")) {
+      cmdLine = line;
+      break;
+    }
+  }
+  if (!cmdLine) return null;
+  return normalizeNativeServeArgs(splitCmdWords(cmdLine), roomLink);
+}
+
+async function readNativeReceiptRunning(
+  homeDir: string = agentYesHome(),
+  alive: (pid: number) => boolean = isPidAlive,
+): Promise<boolean> {
+  try {
+    const raw = JSON.parse(await readFile(path.join(homeDir, ".ayrs-serve.receipt"), "utf-8")) as {
+      pid?: unknown;
+    };
+    return Number.isSafeInteger(raw?.pid) && (raw.pid as number) > 0 && alive(raw.pid as number);
+  } catch {
+    return false;
+  }
+}
+
+async function readOxmgrEntryEnv(
+  name: string,
+  statePath: string = oxmgrStatePath(),
+): Promise<Record<string, string>> {
+  try {
+    const state = JSON.parse(await readFile(statePath, "utf-8")) as {
+      processes?: Array<{ name?: string; env?: Record<string, unknown> }>;
+    };
+    const entry = state.processes?.find((x) => x.name === name);
+    return Object.fromEntries(
+      Object.entries(entry?.env ?? {}).filter(
+        (e): e is [string, string] => typeof e[1] === "string",
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Inspect an installed native `ayrs-serve` OS service (launchd plist on macOS,
+ * systemd --user unit or oxmgr `ayrs-serve` entry on Linux, Task Scheduler
+ * `.cmd` launcher on Windows). Purely read-only: returns null immediately when
+ * no native unit or `ayrs-serve` oxmgr entry exists on disk.
+ */
+export async function inspectNativeServeService(opts?: {
+  platform?: NodeJS.Platform;
+  home?: string;
+  ayHome?: string;
+  statusOut?: () => Promise<string>;
+  pidAlive?: (pid: number) => boolean;
+}): Promise<{ args: string[]; running: boolean } | null> {
+  const plat = opts?.platform ?? process.platform;
+  const userHome = opts?.home ?? homedir();
+  const ayHome = opts?.ayHome ?? agentYesHome();
+  let args: string[] | null = null;
+
+  if (plat === "darwin") {
+    const plistPath = path.join(userHome, "Library", "LaunchAgents", `${LEGACY_AYRS_TASK}.plist`);
+    const unit = await readFile(plistPath, "utf-8").catch(() => null);
+    if (unit !== null) args = parseNativeUnitArgs(unit, "plist");
+  } else if (plat === "linux") {
+    const unitPath = path.join(
+      userHome,
+      ".config",
+      "systemd",
+      "user",
+      `${LEGACY_AYRS_TASK}.service`,
+    );
+    const unit = await readFile(unitPath, "utf-8").catch(() => null);
+    if (unit !== null) args = parseNativeUnitArgs(unit, "systemd");
+  } else if (plat === "win32") {
+    const cmdPath = path.join(ayHome, `${LEGACY_AYRS_TASK}.cmd`);
+    const script = await readFile(cmdPath, "utf-8").catch(() => null);
+    if (script !== null) args = parseNativeUnitArgs(script, "cmd");
+  }
+
+  // Linux containers without a systemd --user bus register `ayrs-serve` in oxmgr.
+  if (args === null && plat !== "win32") {
+    const statePath = oxmgrStatePath(ownEnv(), plat, userHome);
+    const entry = (await oxmgrStoredCommands(statePath)).find((e) => e.name === NATIVE_OXMGR_NAME);
+    if (entry) {
+      const env = await readOxmgrEntryEnv(NATIVE_OXMGR_NAME, statePath);
+      const savedRoom =
+        env[ROOM_LINK_ENV] ??
+        (await readFile(path.join(ayHome, ".serve-room-link"), "utf-8").catch(() => "")).trim();
+      args = normalizeNativeServeArgs(entry.words, savedRoom || undefined);
+    }
+  }
+
+  if (args === null) return null;
+
+  const statusOut = await (opts?.statusOut ? opts.statusOut() : ayrsOutput(["serve", "status"]));
+  let running: boolean;
+  if (statusOut.trim().length > 0) {
+    running = parseNativeRunning(statusOut);
+    // Localized Windows `schtasks` may not print English "Running"; fall back to
+    // receipt PID only when Windows did NOT report an explicit stopped state.
+    const explicitWindowsStopped =
+      /state\s*=\s*not registered/i.test(statusOut) ||
+      /^\s*Status:\s*(Ready|Disabled|Queued)\b/im.test(statusOut);
+    if (!running && plat === "win32" && !explicitWindowsStopped) {
+      running = await readNativeReceiptRunning(ayHome, opts?.pidAlive);
+    }
+  } else {
+    running = await readNativeReceiptRunning(ayHome, opts?.pidAlive);
+  }
+  return { args, running };
+}
+
 /**
  * What `ay share` needs to know about this host's daemon: the args it was
  * installed with (null = none installed), whether its HTTP API answers, and the token.
  * `port` is the loopback HTTP port (fixed --port, else the portless backend).
  * Read-only: the token is "" when this host has none yet, and the HTTP probe
  * is skipped then; manager discovery writes no node→bun shim either.
+ *
+ * Also recognizes a native `ayrs-serve` OS service (launchd/systemd/Task Scheduler
+ * or Linux oxmgr `ayrs-serve`), preferring whichever daemon is actually running
+ * when an older stopped `agent-yes` registration sits beside a running native one.
  */
 export async function inspectServeDaemon(): Promise<{
   args: string[] | null;
   port: number | null;
   httpUp: boolean; // answers /api/version on `port` (a webrtc-only daemon never does)
-  running: boolean; // the manager reports the daemon process online
+  running: boolean; // the manager or native OS supervisor reports the daemon online
   token: string;
   consoleUrl: string | null;
-  manager: DaemonManager["id"] | null;
+  manager: DaemonManager["id"] | "native" | null;
 }> {
   const mgr = await resolveActiveManager({ bootstrap: false });
-  const args = mgr ? await readDaemonLogicalArgs(mgr) : null;
+  const mgrArgs = mgr ? await readDaemonLogicalArgs(mgr) : null;
+  const mgrRunning = mgrArgs !== null && (await readDaemonRunning(mgr!));
+  const native = mgrRunning ? null : await inspectNativeServeService();
+
+  let args: string[] | null;
+  let running: boolean;
+  let manager: DaemonManager["id"] | "native" | null;
+  if (mgrArgs !== null && mgrRunning) {
+    args = mgrArgs;
+    running = true;
+    manager = mgr!.id;
+  } else if (native !== null && (native.running || mgrArgs === null)) {
+    args = native.args;
+    running = native.running;
+    manager = "native";
+  } else {
+    args = mgrArgs;
+    running = mgrRunning;
+    manager = mgr?.id ?? null;
+  }
+
   const token = (await loadTokenReadOnly()) ?? "";
   const portless = args !== null && argsUsePortless(args);
   const port = args === null ? null : portless ? await portlessAppPort() : portFromArgs(args);
   const httpUp =
     Boolean(token) && args !== null && (await fetchDaemonVersion(port, token)) !== null;
-  const running = args !== null && (await readDaemonRunning(mgr!));
   const consoleUrl = portless ? await resolvedPortlessConsoleUrl(token || undefined) : null;
-  return { args, port, httpUp, running, token, consoleUrl, manager: mgr?.id ?? null };
+  return { args, port, httpUp, running, token, consoleUrl, manager };
 }
 
 /**
@@ -2155,8 +2445,9 @@ export function receiptMasked(
   explicit: boolean | undefined,
   show: boolean,
   stdoutIsTTY: boolean,
+  env: Record<string, string | undefined> = {},
 ): boolean {
-  return explicit ?? !(show || stdoutIsTTY);
+  return explicit ?? !revealSecrets(show, stdoutIsTTY, env);
 }
 
 async function cmdServeDaemon(
@@ -2165,7 +2456,7 @@ async function cmdServeDaemon(
   opts: ServeCmdOptions = {},
 ): Promise<number> {
   const { args, show } = takeShowFlag(rawArgs);
-  const maskSecrets = receiptMasked(opts.maskSecrets, show, !!process.stdout.isTTY);
+  const maskSecrets = receiptMasked(opts.maskSecrets, show, !!process.stdout.isTTY, process.env);
   // Uninstall first, before any manager resolution/bootstrap: it must sweep
   // EVERY present manager, not just the currently-preferred one. After a
   // manager switch (pm2 → oxmgr via the --trust fix) the old manager still
@@ -2775,6 +3066,7 @@ export function parseNativeRunning(stdout: string): boolean {
   return (
     /^\s*state\s*=\s*running\b/m.test(stdout) ||
     /^\s*Active:\s*active\s*\(running\)/m.test(stdout) ||
+    /^\s*Status:\s*Running\b/im.test(stdout) ||
     /^.*\bayrs-serve\b.*\b(running|online)\b/im.test(stdout)
   );
 }
@@ -2784,17 +3076,24 @@ export function parseNativeRunning(stdout: string): boolean {
 // Read-only: never mints a token or disturbs the daemon. `--json` for scripts.
 async function cmdServeStatus(args: string[]): Promise<number> {
   const json = args.includes("--json");
-  // Secrets follow `ay share`'s rule: in full on a terminal, masked when stdout
-  // is not one (a pipe, a log, an agent's shell); --show prints them anyway.
+  // Secrets follow `ay share`'s rule: in full on a human terminal, masked when
+  // stdout is not one (a pipe, a log, an agent's shell, CI); --show prints them anyway.
   // The daemon args can hold a member's join secret: those only with --show.
   const show = showFlag(args);
-  const reveal = show || !!process.stdout.isTTY;
+  const reveal = revealSecrets(show, !!process.stdout.isTTY, process.env);
   const url = (u: string | null) => (u === null ? null : displayShareUrl(u, reveal));
   const mgr = await resolveActiveManager();
   const token = await loadTokenReadOnly();
 
   // A non-null arg list means the daemon is registered with the manager.
-  const daemonArgs = mgr ? await readDaemonLogicalArgs(mgr) : null;
+  // Align with inspectServeDaemon(): prefer a running native `ayrs-serve` unit
+  // over a stopped (or absent) oxmgr/pm2 registration so `ay serve status` and
+  // `ay share ls` always agree.
+  const mgrArgs = mgr ? await readDaemonLogicalArgs(mgr) : null;
+  const mgrRunning = mgrArgs !== null && (await readDaemonRunning(mgr!));
+  const nativeSvc = mgrRunning ? null : await inspectNativeServeService();
+  const useNativeSvc = nativeSvc !== null && (nativeSvc.running || mgrArgs === null);
+  const daemonArgs = useNativeSvc ? nativeSvc.args : mgrArgs;
   const installed = daemonArgs !== null;
   // The link of the room the registered daemon HOSTS: derived read-only from
   // the room file of its runtime (ayrs by default — a different file from the
@@ -2803,36 +3102,38 @@ async function cmdServeStatus(args: string[]): Promise<number> {
   // and for the uninstalled-but-left-over case shareLinkStatus flags.
   const { daemonShareLink, foregroundAyrsShareLink } = await import("./shareCmd.ts");
   // `--json --show` prefers the verified link of a native service's own unit.
-  const nativeLink = json && show && !installed ? await nativeRevealedLink() : null;
+  const nativeLink =
+    json && show && (!installed || useNativeSvc) ? await nativeRevealedLink() : null;
   // A native service (no TS-managed daemon) is a webrtc service: report it as
   // installed, with the mode and running state of that service, so a valid link
   // never sits next to `installed:false, mode:"http"`.
-  const native = nativeLink !== null;
-  const nativeRunning = native ? parseNativeRunning(await ayrsOutput(["serve", "status"])) : false;
+  const native = useNativeSvc || nativeLink !== null;
+  const nativeRunning = useNativeSvc
+    ? nativeSvc.running
+    : nativeLink !== null
+      ? parseNativeRunning(await ayrsOutput(["serve", "status"]))
+      : false;
   const shareLink =
     nativeLink ??
-    (installed ? await daemonShareLink(daemonArgs) : await foregroundAyrsShareLink()) ??
+    (installed
+      ? await daemonShareLink(daemonArgs, useNativeSvc ? "rust" : undefined)
+      : await foregroundAyrsShareLink()) ??
     (await readShareLink());
   // Manager-reported process state — the only up/down signal for webrtc daemons.
-  const running = installed ? await readDaemonRunning(mgr!) : nativeRunning;
+  const running = useNativeSvc ? nativeSvc.running : installed ? mgrRunning : nativeRunning;
   const a = daemonArgs ?? [];
-  const local = argsUsePortless(a);
+  const local = !native && argsUsePortless(a);
   const port = local ? await portlessAppPort() : portFromArgs(a);
   const localUrl = local ? await resolvedPortlessConsoleUrl(token ?? undefined) : null;
   // Mirror cmdServe/install mode resolution: webrtc when --webrtc/--share; http
   // when --http/--share OR no --webrtc at all (http is the implicit default).
-  const webrtcish = a.some((x) => x.startsWith("--webrtc") || x.startsWith("--share"));
-  const httpish =
-    !native &&
-    (a.some((x) => x.startsWith("--http") || x.startsWith("--share")) ||
-      !a.some((x) => x.startsWith("--webrtc")));
-  const mode = native
-    ? "webrtc"
-    : httpish && webrtcish
-      ? "http+webrtc"
-      : webrtcish
-        ? "webrtc"
-        : "http";
+  const webrtcish = native || a.some((x) => x.startsWith("--webrtc") || x.startsWith("--share"));
+  const httpish = useNativeSvc
+    ? a.some((x) => x.startsWith("--http") || x.startsWith("--share") || x.startsWith("--port"))
+    : !native &&
+      (a.some((x) => x.startsWith("--http") || x.startsWith("--share")) ||
+        !a.some((x) => x.startsWith("--webrtc")));
+  const mode = httpish && webrtcish ? "http+webrtc" : webrtcish ? "webrtc" : "http";
 
   // Probe the local HTTP API — catches both a daemon and a foreground `ay serve`.
   // Webrtc-only servers open no port, so a null probe there is expected, not down.
@@ -2855,7 +3156,7 @@ async function cmdServeStatus(args: string[]): Promise<number> {
     process.stdout.write(
       JSON.stringify(
         {
-          manager: mgr?.id ?? null,
+          manager: useNativeSvc ? "native" : (mgr?.id ?? null),
           installed: installed || native,
           running,
           mode,
@@ -2889,9 +3190,11 @@ async function cmdServeStatus(args: string[]): Promise<number> {
 
   const w = (s = "") => process.stdout.write(s + "\n");
   w(`daemon name:  ${DAEMON_NAME}`);
-  w(`manager:      ${mgr ? mgr.id : "none — install pm2 or oxmgr to daemonize"}`);
+  w(
+    `manager:      ${useNativeSvc ? "native" : mgr ? mgr.id : "none — install pm2 or oxmgr to daemonize"}`,
+  );
   if (installed) {
-    w(`installed:    yes (via ${mgr!.id})`);
+    w(`installed:    yes (via ${useNativeSvc ? "native" : mgr!.id})`);
     w(`running:      ${running ? "yes" : "no (stopped)"}`);
     w(`mode:         ${mode}${httpish ? (local ? `  (${shownLocal})` : `  (port ${port})`) : ""}`);
     if (a.length) w(`args:         ${shownArgs.join(" ")}`);
