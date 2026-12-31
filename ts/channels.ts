@@ -48,7 +48,7 @@ import {
 import { appendOps, channelFilePath, readOps } from "./channels/store.node.ts";
 import type { ChannelPeerStore } from "./channels/peer.ts";
 import type { Op } from "./channels/index.ts";
-import { stopOutput } from "./exitAfterOutput.ts";
+import { ensureEpipeExit, stopOutput } from "./exitAfterOutput.ts";
 
 const REG_SCHEMA = "ay-ch/v1";
 
@@ -400,6 +400,7 @@ async function cmdChRead(
  * traffic. Runs until SIGINT.
  */
 function followChannel(cwd: string, channelId: string, seen: Set<string>): Promise<void> {
+  ensureEpipeExit();
   return new Promise<void>((resolve) => {
     const timer = setInterval(async () => {
       const msgs = await readAndRender(cwd, channelId);

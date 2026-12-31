@@ -6,6 +6,33 @@ export function stopOutput(): void {
   stopped = true;
 }
 
+/** Whether a write failed because nobody reads: a pipe's, a socket's and Windows' word for it. */
+export function isReaderGone(error?: NodeJS.ErrnoException): boolean {
+  return ["EPIPE", "ECONNRESET", "EOF"].includes(error?.code ?? "");
+}
+
+/**
+ * Exit with `code` (by default the one of an earlier call, or 0) when stdout's
+ * downstream closes, and with an error when stdout takes nothing for another
+ * reason, such as a full disk. Node ignores SIGPIPE and surfaces a broken pipe as a stream
+ * 'error'; with no listener it throws, and in follow mode the watch loop would
+ * otherwise hang. Idempotent — one listener for the life of the process, tagged
+ * on stdout so repeated calls (and module reloads in tests) don't pile up
+ * listeners.
+ */
+export function ensureEpipeExit(code?: number): void {
+  const TAG = "__ayEpipeExit";
+  const out = process.stdout as unknown as Record<string, number | undefined>;
+  const listens = out[TAG] !== undefined;
+  out[TAG] = code ?? out[TAG] ?? 0;
+  if (listens) return;
+  process.stdout.on("error", (e: NodeJS.ErrnoException) => {
+    if (isReaderGone(e)) process.exit(out[TAG]);
+    process.stderr.write(`ay: cannot write: ${e?.message}\n`);
+    process.exit(out[TAG] || 1);
+  });
+}
+
 /** Not a terminal, which has everything already, nor a file: on a full disk the end never comes. */
 function isPiped(): boolean {
   try {

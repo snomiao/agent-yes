@@ -8,7 +8,8 @@
  * against the JavaScript leg and the hand-back matrix (`--native <binary>`).
  */
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -18,6 +19,7 @@ import {
   failuresOf,
   nativeFailuresOf,
   compareRuns,
+  runOnce,
 } from "../../tests/front-door/e2e.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -59,6 +61,26 @@ it("compares timestamped sessions without hiding missing archives or extra sessi
   b.r.workFiles[0] = ".agent-yes/20220202.020203.000Z.raw.log";
   expect(compareRuns(layout, a, b).map((d) => d.item)).toContain("4 work files");
 });
+
+it.skipIf(process.platform === "win32")(
+  "puts no file into a directory that the run removes",
+  async () => {
+    const T = mkdtempSync(path.join(tmpdir(), "e2e-removes-"));
+    const files = async (removesCwd: boolean) => {
+      const cwd = path.join(T, `removes-${removesCwd}`);
+      const argv = ["/bin/sh", "-c", "sleep 0.2; ls -A"];
+      const env = { PATH: "/usr/bin:/bin" };
+      return (await runOnce({ argv, env, cwd, home: T, tty: false, noAgent: true, removesCwd }))
+        .stdout;
+    };
+    try {
+      expect(await files(true)).toBe("");
+      expect(await files(false)).toBe("stop-pid\n");
+    } finally {
+      rmSync(T, { recursive: true, force: true });
+    }
+  },
+);
 
 it("does not take the build number of a CI version or a limit for a pid", () => {
   const layout = { T: "/tmp/fixture" } as Parameters<typeof compareRuns>[0];

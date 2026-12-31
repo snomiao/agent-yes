@@ -23,17 +23,10 @@ fn next(running: &Running) -> Value {
 
 /// The agent's turn runs, and the last time between two of them was this one.
 fn was_idle(agent: &Agent, start: u64, end: u64) {
-    let activity = agent.path("home/.agent-yes/activity");
-    std::fs::create_dir_all(&activity).unwrap();
-    let turn = serde_json::json!({
+    agent.has_turn(&serde_json::json!({
         "agent_id": "0123456789ab", "state": "working", "since": end,
         "idle_start": start, "idle_end": end,
-    });
-    std::fs::write(
-        activity.join(format!("{}.turn", agent.pid())),
-        turn.to_string(),
-    )
-    .unwrap();
+    }));
 }
 
 #[test]
@@ -103,7 +96,7 @@ fn a_watch_that_nobody_reads_ends() {
     agent.shows(QUESTION);
     std::thread::sleep(Duration::from_millis(1500));
     agent.shows("\x1b[2J\x1b[HDone.\r\n");
-    assert_eq!(watch.end().code, Some(1));
+    assert_eq!(watch.end().code, Some(0));
 }
 
 #[test]

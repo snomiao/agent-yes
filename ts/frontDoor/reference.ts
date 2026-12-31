@@ -419,8 +419,6 @@ export function isNativeSubcommand(args: string[]): boolean {
   if (cmd === "ls" || cmd === "list") {
     return !rest.some(
       (a) =>
-        a === "-w" ||
-        a === "--watch" ||
         a === "--hosts" ||
         a === "--all-remotes" ||
         a === "--all-hosts" ||
@@ -428,13 +426,11 @@ export function isNativeSubcommand(args: string[]): boolean {
         a === "--wait-for" ||
         a === "--remote" ||
         a === "--versions" ||
-        a === "--interval" ||
         a === "--timeout" ||
         a === "--grace" ||
         a.startsWith("--waitFor=") ||
         a.startsWith("--wait-for=") ||
         a.startsWith("--remote=") ||
-        a.startsWith("--interval=") ||
         a.startsWith("--timeout=") ||
         a.startsWith("--grace=") ||
         (!a.startsWith("-") && looksLikeRemoteToken(a)),
