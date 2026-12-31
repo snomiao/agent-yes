@@ -3,7 +3,7 @@
 //! in the background, for the next `ay ls`. (`runAllRemotesLs` in
 //! `ts/subcommands.ts`, `ts/remoteCache.ts` and `ts/remoteHealth.ts`.)
 
-use super::js::{self, Js, JsObj, Parsed};
+use super::js::{self, Js, JsObj};
 use super::*;
 
 pub(super) struct Asked<'a> {
@@ -74,22 +74,6 @@ fn encoded(alias: &str) -> String {
         false => format!("%{b:02X}"),
     };
     alias.bytes().map(byte).collect()
-}
-
-/// A JSON file's object. None when there is none that JavaScript could read.
-fn json_file(path: &Path) -> Native<Option<JsObj>> {
-    let Ok(raw) = fs::read(path) else {
-        return Ok(None);
-    };
-    match js::parse(&String::from_utf8_lossy(&raw)) {
-        Parsed::Value(Js::Obj(doc)) => Ok(Some(doc)),
-        Parsed::Value(_) | Parsed::Invalid => Ok(None),
-        Parsed::OnlyJs => Err(OnlyJs),
-    }
-}
-
-fn finite(doc: &JsObj, key: &str) -> Option<f64> {
-    doc.get(key).and_then(Js::as_f64).filter(|n| n.is_finite())
 }
 
 /// `readRemoteSnapshot`
@@ -572,7 +556,7 @@ pub(super) fn list(aliases: &[String], asked: &Asked) -> Native<i32> {
                 .into_iter()
                 .flat_map(|k| ["--keyword".to_string(), k.to_string()]),
         );
-        if !start(&refresh) {
+        if !start(&refresh, None) {
             return Err(OnlyJs);
         }
     }

@@ -5,7 +5,9 @@
 mod stand_in;
 
 use stand_in::Agent;
-use std::process::Stdio;
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn now() -> u64 {
@@ -63,11 +65,19 @@ fn a_remote_whose_answer_is_old_is_asked_in_the_background() {
 
     // A script that holds something open, such as its lock.
     knows(&agent, now() - 90 * 60_000);
-    let (ay, held, own_pid) = (agent.path("ay"), agent.path("held"), pid.to_string());
-    let [ay, held] = [&ay, &held].map(|path| path.to_str().unwrap());
-    let script = r#"exec "$@" 9> "$0""#;
-    let holds = ["sh", "-c", script, held, ay, "ls", &own_pid, "--all"];
-    let ended = agent.start_as(Stdio::piped(), &holds).end();
+    let held = std::fs::File::create(agent.path("held")).unwrap();
+    let held = held.as_raw_fd();
+    let holds = |ay: &mut Command| {
+        // SAFETY: dup2 is async-signal-safe.
+        unsafe {
+            ay.pre_exec(move || match libc::dup2(held, 9) {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            })
+        };
+    };
+    let args = ["ls", &pid.to_string(), "--all"];
+    let ended = agent.run_with(Stdio::piped(), &args, holds).end();
     assert_eq!(ended.code, Some(0));
     assert_eq!(ended.lines[0], "a/b  cached 1h ago, refreshing…");
     assert!(ended.lines[3].starts_with(&format!("local  {pid}  claude")));

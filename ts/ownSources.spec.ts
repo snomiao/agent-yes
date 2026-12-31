@@ -78,7 +78,7 @@ const PROGRAMS: Record<string, Record<string, string>> = {
   "rs/src/cli.rs": { "&self.target": SELF },
   "rs/src/cli_control.rs": { "&exe": "the Rust runner of an agent" },
   "rs/src/context.rs": { "&launcher": SELF },
-  "rs/src/front_door_os.rs": { "(exe)": SELF },
+  "rs/src/front_door_os.rs": { "(&self.program)": SELF, 'OsStr::new("ay")': SELF },
   "rs/src/hot_upgrade.rs": { exe: "the Rust runner of an agent, which goes on as it is" },
   "rs/src/js_fallback.rs": { program: "the JavaScript, for which hand_back holds all back" },
   "rs/src/serve/control.rs": { program: "ay itself: serve has held back what is not the user's" },
