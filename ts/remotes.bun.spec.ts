@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
+import { Readable } from "stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import {
   cmdRemote,
@@ -134,6 +135,125 @@ describe("ay remote ls", () => {
   it("rejects an unknown flag instead of ignoring it", async () => {
     expect(await cmdRemote(["ls", "--show-secret"])).toBe(1);
     expect(out).toBe("");
+  });
+});
+
+describe("ay remote add (--token-stdin, --token-file, --url-stdin)", () => {
+  let home: string;
+  let out: string;
+  let err: string;
+  let prevHome: string | undefined;
+
+  beforeEach(async () => {
+    home = await mkdtemp(path.join(tmpdir(), "ay-remote-add-"));
+    prevHome = process.env.AGENT_YES_HOME;
+    process.env.AGENT_YES_HOME = home;
+    out = "";
+    err = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((c: any) => ((out += String(c)), true));
+    vi.spyOn(process.stderr, "write").mockImplementation((c: any) => ((err += String(c)), true));
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (prevHome === undefined) delete process.env.AGENT_YES_HOME;
+    else process.env.AGENT_YES_HOME = prevHome;
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it("reads an HTTP token from stdin via --token-stdin, trimming whitespace and keeping 0600", async () => {
+    const stdin = Readable.from([`  ${TOKEN}\r\n`]);
+    expect(
+      await cmdRemote(["add", "work", "https://host.example.test/ay/", "--token-stdin"], { stdin }),
+    ).toBe(0);
+    expect(out).toBe("remote 'work' added → https://host.example.test/ay\n");
+    expect(out + err).not.toContain(TOKEN);
+    expect((await readRemotes()).get("work")).toEqual({
+      url: "https://host.example.test/ay",
+      token: TOKEN,
+    });
+    if (process.platform !== "win32") {
+      expect((await stat(path.join(home, "remotes.yaml"))).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it("reads an HTTP token from a file via --token-file", async () => {
+    const tokFile = path.join(home, "tok.txt");
+    await writeFile(tokFile, `${TOKEN}\n`, { mode: 0o600 });
+    expect(
+      await cmdRemote(["add", "work", "https://host.example.test/ay", "--token-file", tokFile]),
+    ).toBe(0);
+    expect((await readRemotes()).get("work")).toEqual({
+      url: "https://host.example.test/ay",
+      token: TOKEN,
+    });
+    expect(out + err).not.toContain(TOKEN);
+  });
+
+  it("supports WebRTC links via --url-stdin and rejects conflicting flags or embedded tokens", async () => {
+    const rtcUrl = `https://agent-yes.com/w/#room1:${SECRET}`;
+    expect(
+      await cmdRemote(["add", "rtc", "--url-stdin"], { stdin: Readable.from([`${rtcUrl}\n`]) }),
+    ).toBe(0);
+    expect(out).toBe(`remote 'rtc' added → https://agent-yes.com/w/#room1:${MASK} (webrtc)\n`);
+    expect(out + err).not.toContain(SECRET);
+
+    err = "";
+    expect(
+      await cmdRemote(["add", "bad", `https://host.example.test/ay/#k=${TOKEN}`, "--token-stdin"], {
+        stdin: Readable.from([TOKEN]),
+      }),
+    ).toBe(1);
+    expect(err).toContain("already contains a token");
+    expect(err).not.toContain(TOKEN);
+
+    err = "";
+    expect(
+      await cmdRemote([
+        "add",
+        "bad2",
+        "https://host.example.test/ay",
+        "--token-stdin",
+        "--token-file",
+        "/x/tok",
+      ]),
+    ).toBe(1);
+    expect(err).toContain("cannot combine --token-stdin and --token-file");
+
+    // Raw token to --url-stdin, scheme-less creds, uppercase WebRTC scheme, 64 KiB cap, and --token-file -
+    err = "";
+    expect(
+      await cmdRemote(["add", "raw", "--url-stdin"], { stdin: Readable.from([`${TOKEN}\n`]) }),
+    ).toBe(1);
+    expect(err).not.toContain(TOKEN);
+
+    err = "";
+    expect(await cmdRemote(["add", "direct", `${TOKEN}@host.example.test:7432`])).toBe(1);
+    expect(err).not.toContain(TOKEN);
+
+    err = "";
+    expect(
+      await cmdRemote(
+        ["add", "upper", `HTTPS://agent-yes.com/w/#room1:${SECRET}`, "--token-stdin"],
+        { stdin: Readable.from([TOKEN]) },
+      ),
+    ).toBe(1);
+    expect(err).toContain("--url-stdin");
+    expect(err).not.toContain(SECRET);
+
+    err = "";
+    expect(
+      await cmdRemote(["add", "dash", "https://host.example.test/ay", "--token-file", "-"]),
+    ).toBe(1);
+    expect(err).toContain("--token-stdin");
+
+    err = "";
+    expect(
+      await cmdRemote(["add", "huge", "https://host.example.test/ay", "--token-stdin"], {
+        stdin: Readable.from(["x".repeat(64 * 1024 + 5)]),
+      }),
+    ).toBe(1);
+    expect(err).toContain("exceeds 65536 bytes");
   });
 });
 
