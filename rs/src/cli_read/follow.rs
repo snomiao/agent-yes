@@ -181,12 +181,17 @@ fn quoted(text: &str) -> String {
 /// Prints for whoever reads. When nobody does any more, that is the end, and of
 /// a wait not the one it waited for, unless that has come already.
 pub(super) fn print(text: &str, until: Option<&Until>) {
-    let Err(error) = write_out(text.as_bytes()) else {
-        return;
-    };
-    if until.is_some_and(|until| until.decided.is_some()) {
-        return;
+    match (printed_in_vain(text), until) {
+        (Some(_), Some(until)) if until.decided.is_some() => {}
+        (Some(_), Some(_)) => std::process::exit(2),
+        (Some(code), None) => std::process::exit(code),
+        (None, _) => {}
     }
+}
+
+/// Prints, and gives the exit code when nobody can read it.
+pub(super) fn printed_in_vain(text: &str) -> Option<i32> {
+    let error = write_out(text.as_bytes()).err()?;
     let gone = matches!(
         error.kind(),
         ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
@@ -194,10 +199,7 @@ pub(super) fn print(text: &str, until: Option<&Until>) {
     if !gone {
         write_stderr(&format!("ay: cannot write: {error}\n"));
     }
-    std::process::exit(match until {
-        Some(_) => 2,
-        None => i32::from(!gone),
-    });
+    Some(i32::from(!gone))
 }
 
 /// A log, and how far it was read.
@@ -457,8 +459,9 @@ pub(super) fn was_stopped() -> bool {
 }
 
 /// Ctrl-C, SIGTERM and SIGHUP end a follower in good order, with `code` at the
-/// latest: it can be stuck where nobody reads what it prints.
-pub(super) fn end_on_signals(code: i32) {
+/// latest: it can be stuck where nobody reads what it prints. `before` is what
+/// there is to do even then.
+pub(super) fn end_on_signals(code: i32, before: impl FnOnce() + Send + 'static) {
     let mut runtime = tokio::runtime::Builder::new_current_thread();
     let Ok(runtime) = runtime.enable_all().build() else {
         return;
@@ -483,10 +486,13 @@ pub(super) fn end_on_signals(code: i32) {
         let _ = tokio::signal::ctrl_c().await;
     };
     drop(entered);
+    let caller = std::thread::current();
     std::thread::spawn(move || {
         runtime.block_on(stop);
         STOPPED.store(true, Ordering::Relaxed);
+        caller.unpark();
         std::thread::sleep(Duration::from_millis(500));
+        before();
         std::process::exit(code);
     });
 }
@@ -553,7 +559,7 @@ pub(super) fn follow(
     let mut follower = Follower { log, view, until };
     let waits = follower.until.is_some();
 
-    end_on_signals(if waits { 2 } else { 0 });
+    end_on_signals(if waits { 2 } else { 0 }, || {});
     write_stderr(header);
     if let Some(until) = follower.until.as_mut().filter(|until| until.backlog) {
         until.test_backlog(&lines);

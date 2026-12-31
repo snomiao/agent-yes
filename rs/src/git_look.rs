@@ -46,7 +46,7 @@ pub fn git(args: &[&str], dir: &Path, limit: Option<Duration>) -> Option<String>
 /// What a command prints, if it succeeds, and within `limit`. It has ended
 /// afterwards, or was killed; processes it started itself (git by a wrapper
 /// script, say) are left to end by themselves.
-fn printed(command: &mut Command, limit: Option<Duration>) -> Option<String> {
+pub(crate) fn printed(command: &mut Command, limit: Option<Duration>) -> Option<String> {
     let Some(limit) = limit else {
         let out = command.output().ok().filter(|out| out.status.success())?;
         return Some(String::from_utf8_lossy(&out.stdout).into_owned());

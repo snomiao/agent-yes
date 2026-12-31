@@ -7,8 +7,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import ts from "typescript";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { isReaderGone } from "./exitAfterOutput.ts";
+import { inboxPath } from "./notifyInbox.ts";
+import { hostId } from "./notifyStore.ts";
 
 // What a reader gets depends on how a process ends, so these start real ones.
 const posix = process.platform !== "win32";
@@ -52,6 +54,24 @@ beforeAll(() => {
     started_at: 1,
     updated_at: Date.now(),
   };
+  const event = {
+    seq: 1,
+    ts: 1,
+    host: "box",
+    edge: "idle",
+    state: "idle",
+    question: null,
+    parent_pid: process.pid,
+    parent_started_at: 1,
+    child_pid: 1111,
+    cli: "codex",
+    cwd: dir,
+  };
+  vi.stubEnv("AGENT_YES_HOME", dir);
+  const inbox = inboxPath(hostId(), process.pid);
+  vi.unstubAllEnvs();
+  fs.mkdirSync(path.dirname(inbox), { recursive: true });
+  fs.writeFileSync(inbox, JSON.stringify(event) + "\n");
   write(
     "pids.jsonl",
     [
@@ -204,7 +224,13 @@ describe.skipIf(!has("bun"))("ay", () => {
 
   it
     .skipIf(!fs.existsSync("/dev/full"))
-    .each([["ls --json"], ["ls --watch"], [`status ${ASKS} --watch`], [`tail -f ${LOG}`]])(
+    .each([
+      ["ls --json"],
+      ["ls --watch"],
+      [`status ${ASKS} --watch`],
+      [`tail -f ${LOG}`],
+      [`notify watch --parent ${LOG} --since 0 --no-ensure-daemon`],
+    ])(
     "%s says that the disk is full",
     async (words) => {
       const command = shell(`"$@" > /dev/full`, ay(...words.split(" ")));

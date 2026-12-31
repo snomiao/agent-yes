@@ -246,7 +246,7 @@ pub(super) fn watch(keyword: Option<&str>, opts: &ListOpts, argv: &Args) -> Nati
     };
 
     let mut lines = watch.look()?;
-    end_on_signals(0);
+    end_on_signals(0, || {});
     write_stderr("watching agents… (Ctrl-C to stop)\n");
     loop {
         for line in lines {

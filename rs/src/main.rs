@@ -223,7 +223,11 @@ fn main() -> Result<()> {
                     runner_main(Some(args))
                 }
                 Checked::NativeSubcommand(args) => {
-                    cli_read::set_background(front_door_os::start_in_background);
+                    if let Some(itself) = front_door_os::Itself::now() {
+                        cli_read::set_background(move |args, dir| {
+                            itself.start_in_background(args, dir)
+                        });
+                    }
                     let outcome = match args.first().map(String::as_str) {
                         Some("usage") => {
                             // Where the agents of a project keep their files.

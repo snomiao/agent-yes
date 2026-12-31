@@ -12232,25 +12232,29 @@ type WatchedState = Pick<StatusSnapshot, "state" | "activity" | "question" | "ex
  * (`or_hand_over` in rs/src/cli_read.rs.)
  */
 export function takeWaited(): { pid: number; ms: number; printed?: WatchedState } | null {
-  const text = process.env.AGENT_YES_WAITED;
-  delete process.env.AGENT_YES_WAITED;
-  try {
-    const { pid, ms, printed } = JSON.parse(text ?? "");
-    return pid > 0 && ms >= 0 ? { pid, ms, printed } : null;
-  } catch {
-    return null;
-  }
+  const { pid, ms, printed } = handedOver();
+  return pid > 0 && ms >= 0 ? { pid, ms, printed } : null;
 }
 
 /** The same for `ay ls --watch`: the agents as it printed them. (rs/src/cli_read/watch.rs) */
 export function takeWatched(): Map<number, LsAgentState> {
+  const agents: LsAgentState[] = handedOver().agents ?? [];
+  return new Map(agents.map((agent) => [agent.pid, agent]));
+}
+
+/** The same for `ay notify watch`: the last event it printed. (rs/src/cli_read/notify.rs) */
+export function takeNotified(): number | null {
+  const { seq } = handedOver();
+  return seq >= 0 ? seq : null;
+}
+
+function handedOver(): any {
   const text = process.env.AGENT_YES_WAITED;
   delete process.env.AGENT_YES_WAITED;
   try {
-    const { agents } = JSON.parse(text ?? "") as { agents: LsAgentState[] };
-    return new Map(agents.map((agent) => [agent.pid, agent]));
+    return JSON.parse(text ?? "") ?? {};
   } catch {
-    return new Map();
+    return {};
   }
 }
 
@@ -12664,42 +12668,38 @@ function printNotifyEvents(events: NotifyEvent[], json: boolean): void {
 /** Full usage for `ay notify --help` / `ay notify watch --help`. Every verb and
  *  option is listed so the caller never needs to enter the watch loop to find
  *  out what the subcommand does. */
-function notifyHelp(): number {
-  process.stdout.write(
-    `ay notify — read sub-agent status-transition notifications (see docs/subagent-notify.md)\n\n` +
-      `A parent runs ONE command in its Monitor loop to get every child's\n` +
-      `needs_input / idle / exited edge, each with a payload (question / tail /\n` +
-      `git head) so it can act without tailing the child:\n\n` +
-      `  ay notify watch --unread          # tail your inbox; ensures the daemon is up\n\n` +
-      `Usage:\n` +
-      `  ay notify watch [--parent <pid>] [--since <seq>] [--since-ts <ms>] [--unread]\n` +
-      `                   [--ack] [--json] [--consumer <name>] [--interval <s>]\n` +
-      `                   [--no-ensure-daemon]\n` +
-      `  ay notify read  [--parent <pid>] [--since <seq>] [--since-ts <ms>] [--unread]\n` +
-      `                   [--ack] [--json] [--consumer <name>] [--postmortem]\n` +
-      `                   [--started-at <ms>]\n` +
-      `  ay notify cursor get|set <seq> [--parent <pid>] [--consumer <name>]\n\n` +
-      `Verbs:\n` +
-      `  watch    tail -f the inbox (at-least-once by default; --ack advances the cursor)\n` +
-      `  read     one-shot drain of the inbox\n` +
-      `  cursor   get/set the persisted unread cursor (multiple readers via --consumer)\n\n` +
-      `Options:\n` +
-      `  --parent <pid>      parent pid whose inbox to drain (default: $AGENT_YES_PID)\n` +
-      `  --since <seq>       only edges with seq greater than this\n` +
-      `  --since-ts <ms>     only edges at/after this epoch-ms\n` +
-      `  --unread            only edges past the saved cursor\n` +
-      `  --ack               advance the cursor past what's shown (at-least-once: off by default)\n` +
-      `  --json              emit raw NDJSON events\n` +
-      `  --consumer <name>   cursor identity (for multiple readers, default: parent)\n` +
-      `  --interval <s>      poll interval in seconds (watch, default: 2)\n` +
-      `  --no-ensure-daemon  don't start the notifyd singleton if not running (watch)\n` +
-      `  --postmortem        read-only: inspect an inbox whose parent has exited (read)\n` +
-      `  --started-at <ms>   disambiguate which incarnation to show (--postmortem)\n\n` +
-      `Daemon (ay notifyd):\n` +
-      `  ay notifyd run|start|status|stop    the detection engine (auto-started by watch)\n`,
-  );
-  return 0;
-}
+export const NOTIFY_HELP =
+  `ay notify — read sub-agent status-transition notifications (see docs/subagent-notify.md)\n\n` +
+  `A parent runs ONE command in its Monitor loop to get every child's\n` +
+  `needs_input / idle / exited edge, each with a payload (question / tail /\n` +
+  `git head) so it can act without tailing the child:\n\n` +
+  `  ay notify watch --unread          # tail your inbox; ensures the daemon is up\n\n` +
+  `Usage:\n` +
+  `  ay notify watch [--parent <pid>] [--since <seq>] [--since-ts <ms>] [--unread]\n` +
+  `                   [--ack] [--json] [--consumer <name>] [--interval <s>]\n` +
+  `                   [--no-ensure-daemon]\n` +
+  `  ay notify read  [--parent <pid>] [--since <seq>] [--since-ts <ms>] [--unread]\n` +
+  `                   [--ack] [--json] [--consumer <name>] [--postmortem]\n` +
+  `                   [--started-at <ms>]\n` +
+  `  ay notify cursor get|set <seq> [--parent <pid>] [--consumer <name>]\n\n` +
+  `Verbs:\n` +
+  `  watch    tail -f the inbox (at-least-once by default; --ack advances the cursor)\n` +
+  `  read     one-shot drain of the inbox\n` +
+  `  cursor   get/set the persisted unread cursor (multiple readers via --consumer)\n\n` +
+  `Options:\n` +
+  `  --parent <pid>      parent pid whose inbox to drain (default: $AGENT_YES_PID)\n` +
+  `  --since <seq>       only edges with seq greater than this\n` +
+  `  --since-ts <ms>     only edges at/after this epoch-ms\n` +
+  `  --unread            only edges past the saved cursor\n` +
+  `  --ack               advance the cursor past what's shown (at-least-once: off by default)\n` +
+  `  --json              emit raw NDJSON events\n` +
+  `  --consumer <name>   cursor identity (for multiple readers, default: parent)\n` +
+  `  --interval <s>      poll interval in seconds (watch, default: 2)\n` +
+  `  --no-ensure-daemon  don't start the notifyd singleton if not running (watch)\n` +
+  `  --postmortem        read-only: inspect an inbox whose parent has exited (read)\n` +
+  `  --started-at <ms>   disambiguate which incarnation to show (--postmortem)\n\n` +
+  `Daemon (ay notifyd):\n` +
+  `  ay notifyd run|start|status|stop    the detection engine (auto-started by watch)\n`;
 
 async function cmdNotify(rest: string[]): Promise<number> {
   const verb = rest[0];
@@ -12713,7 +12713,8 @@ async function cmdNotify(rest: string[]): Promise<number> {
     args.includes("--help") ||
     args.includes("-h")
   ) {
-    return notifyHelp();
+    process.stdout.write(NOTIFY_HELP);
+    return 0;
   }
 
   if (verb === "cursor") return cmdNotifyCursor(args);
@@ -12859,22 +12860,35 @@ async function cmdNotify(rest: string[]): Promise<number> {
   const intervalMs = Math.max(500, (Number.isFinite(argv.interval) ? argv.interval : 2) * 1000);
   // Baseline: from the cursor (unread) or the caller's --since, else from now
   // (only new edges). Track high-water seq in-memory between polls.
-  let lastSeq = argv.unread
-    ? await getCursor(host, parent, consumer)
-    : Number.isFinite(argv.since)
-      ? (argv.since as number)
-      : maxSeq(await readInbox(host, parent));
+  let lastSeq =
+    takeNotified() ??
+    (argv.unread
+      ? await getCursor(host, parent, consumer)
+      : Number.isFinite(argv.since)
+        ? (argv.since as number)
+        : maxSeq(await readInbox(host, parent)));
   let acked = lastSeq; // high-water already persisted to the cursor
   let stop = false;
-  // On signal: drop our heartbeat and exit promptly. (Even if this is missed on
-  // a hard kill, the watcher's TTL makes the stale heartbeat non-live, so the
-  // daemon's scope/self-exit stays correct — this is just prompt cleanup.)
+  let code = 0;
+  // On signal, or when stdout takes no more: drop our heartbeat and exit
+  // promptly. (Even if this is missed on a hard kill, the watcher's TTL makes
+  // the stale heartbeat non-live, so the daemon's scope/self-exit stays correct
+  // — this is just prompt cleanup.)
   const onSig = () => {
     stop = true;
-    void clearWatcher(parent).finally(() => process.exit(0));
+    void clearWatcher(parent).finally(() => process.exit(code));
   };
   process.on("SIGINT", onSig);
   process.on("SIGTERM", onSig);
+  process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+    if (stop) return;
+    if (!isReaderGone(error)) {
+      process.stderr.on("error", () => {}); // it can be the same file
+      process.stderr.write(`ay: cannot write: ${error.message}\n`);
+      code = 1;
+    }
+    onSig();
+  });
   try {
     while (!stop) {
       // Refresh our heartbeat and keep the daemon alive every tick — it self-
@@ -12896,7 +12910,7 @@ async function cmdNotify(rest: string[]): Promise<number> {
   } finally {
     await clearWatcher(parent);
   }
-  return 0;
+  return code;
 }
 
 /**

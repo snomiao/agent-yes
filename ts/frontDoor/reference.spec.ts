@@ -22,11 +22,10 @@ import { CLI_INFO_FLAGS } from "../forkNested.ts";
 import { installLabel } from "../globalInstaller.ts";
 import { readGlobalPids } from "../globalPidIndex.ts";
 import { spawnGateEnabled } from "../spawnGate.ts";
-import { helpText } from "../subcommands.ts";
 import { compareVersions } from "../versionChecker.ts";
 import {
   FIXTURE_DIR,
-  HELP_FILE,
+  HELP_FILES,
   LIVE_PID,
   MIRRORED_SOURCES,
   PROBE_VALUES,
@@ -94,11 +93,11 @@ describe("front door: the decisions fixture", () => {
     }
   }, 120_000);
 
-  it("goes with the help that ts/subcommands.ts has", () => {
+  it.each(Object.entries(HELP_FILES))("goes with the help that is in %s", (file, text) => {
     expect(
-      readFileSync(HELP_FILE, "utf8"),
-      "rs/src/ay-help.txt is out of date. Run: bun ts/frontDoor/corpus.ts --write",
-    ).toBe(helpText());
+      readFileSync(path.join(REPO_ROOT, file), "utf8"),
+      `${file} is out of date. Run: bun ts/frontDoor/corpus.ts --write`,
+    ).toBe(text());
   });
 
   it("holds at least 6,000 cases, each id once, and its header counts them", () => {
