@@ -1194,13 +1194,12 @@ fn log_recently_written(r: &PidRecord, now_ms: i64) -> bool {
 /// and it runs as a TRUNCATING rewrite of the shared registry on every agent
 /// startup — so one starting agent adjudicates every other agent's existence.
 ///
-/// `is_process_alive` is `kill(pid, 0) == 0`, which reports "dead" for cases
-/// that are not death: EPERM on a process this user cannot signal (the same
-/// caveat `serve::share` documents for pid 1), or a transient failure on a
-/// heavily loaded box. One such reading permanently unregistered a LIVE agent,
-/// because nothing re-registers after spawn — observed as agents that kept
-/// running and logging for days while absent from `ay ls`, unreachable by
-/// `ay send`, and invisible to the reaper.
+/// `is_process_alive` treats `EPERM` as alive (the process exists even if we
+/// lack permission to signal it), but a transient probe failure or unreadable
+/// handle on a loaded box can still report "dead". One such reading used to
+/// permanently unregister a LIVE agent, because nothing re-registers after
+/// spawn — observed as agents that kept running and logging for days while
+/// absent from `ay ls`, unreachable by `ay send`, and invisible to the reaper.
 ///
 /// A still-growing raw log vetoes eviction of a non-exited record. Explicit exit
 /// history is handled separately during compaction.
@@ -1211,6 +1210,27 @@ fn keep_record(r: &PidRecord) -> bool {
     log_recently_written(r, chrono::Utc::now().timestamp_millis())
 }
 
+/// Interpret a POSIX `kill(pid, 0)` return value and `errno`.
+///
+/// `0` means the process exists and can be signaled; `-1` with `EPERM` means
+/// the process exists but the caller lacks permission to signal it (e.g. inside
+/// a macOS Seatbelt sandbox or across user boundaries); `ESRCH` and any other
+/// error mean the process is gone or unconfirmed.
+#[cfg(unix)]
+fn kill_zero_is_alive(rc: libc::c_int, errno: Option<i32>) -> bool {
+    rc == 0 || errno == Some(libc::EPERM)
+}
+
+const WIN_ERROR_ACCESS_DENIED: u32 = 5;
+
+/// Interpret a Windows `OpenProcess` failure code: `ERROR_ACCESS_DENIED` means
+/// the process exists but cannot be opened by this token; `ERROR_INVALID_PARAMETER`
+/// (87) means no such process.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn open_process_failure_is_alive(last_error: u32) -> bool {
+    last_error == WIN_ERROR_ACCESS_DENIED
+}
+
 pub fn is_process_alive(pid: u32) -> bool {
     // pid 0 is no single process (on Unix `kill(0, 0)` asks about our own
     // group, which always "exists"); a u32 above i32::MAX would wrap negative.
@@ -1219,26 +1239,34 @@ pub fn is_process_alive(pid: u32) -> bool {
         let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0) else {
             return false;
         };
-        unsafe { libc::kill(pid, 0) == 0 }
+        // SAFETY: signal 0 probes existence without delivering a signal;
+        // `pid > 0` names a single process, never our process group or all pids.
+        let rc = unsafe { libc::kill(pid, 0) };
+        let errno = if rc == 0 {
+            None
+        } else {
+            std::io::Error::last_os_error().raw_os_error()
+        };
+        kill_zero_is_alive(rc, errno)
     }
     #[cfg(windows)]
     unsafe {
         if pid == 0 {
             return false;
         }
-        use windows_sys::Win32::Foundation::{CloseHandle, FALSE, STILL_ACTIVE};
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, FALSE, STILL_ACTIVE};
         use windows_sys::Win32::System::Threading::{
             GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         };
         // `PROCESS_QUERY_LIMITED_INFORMATION` is the smallest access right
         // that lets `GetExitCodeProcess` succeed and works against processes
         // we don't own (anything in `pids.jsonl` may have been spawned by
-        // any account on the box). If the pid isn't a live process, OpenProcess
-        // returns NULL (ERROR_INVALID_PARAMETER for a pid that never existed,
-        // or no permission); both cases mean "treat as dead" for stale eviction.
+        // any account on the box). If `OpenProcess` fails with
+        // `ERROR_ACCESS_DENIED`, the process exists; `ERROR_INVALID_PARAMETER`
+        // means no such process.
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
         if h.is_null() {
-            return false;
+            return open_process_failure_is_alive(GetLastError());
         }
         // The pid handle may belong to a process that already exited but is
         // still in the kernel table; STILL_ACTIVE distinguishes the two.
@@ -1265,6 +1293,24 @@ mod tests {
         #[cfg(unix)]
         assert!(!is_process_alive(1 << 31));
         assert!(is_process_alive(std::process::id()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_zero_treats_ok_and_eperm_as_alive_and_esrch_as_dead() {
+        assert!(kill_zero_is_alive(0, None));
+        assert!(kill_zero_is_alive(0, Some(libc::ESRCH)));
+        assert!(kill_zero_is_alive(-1, Some(libc::EPERM)));
+        assert!(!kill_zero_is_alive(-1, Some(libc::ESRCH)));
+        assert!(!kill_zero_is_alive(-1, Some(libc::EINVAL)));
+        assert!(!kill_zero_is_alive(-1, None));
+    }
+
+    #[test]
+    fn windows_open_process_failure_treats_access_denied_as_alive() {
+        assert!(open_process_failure_is_alive(WIN_ERROR_ACCESS_DENIED));
+        assert!(!open_process_failure_is_alive(87)); // ERROR_INVALID_PARAMETER
+        assert!(!open_process_failure_is_alive(0));
     }
 
     #[test]

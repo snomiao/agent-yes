@@ -1947,8 +1947,10 @@ export function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    // EPERM means the process exists, caller just lacks permission to signal it
+    // (e.g. inside a sandbox or across user boundaries); only ESRCH means gone.
+    return (e as NodeJS.ErrnoException)?.code === "EPERM";
   }
 }
 

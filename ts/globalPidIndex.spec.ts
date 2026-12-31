@@ -563,4 +563,36 @@ describe("globalPidIndex", () => {
     expect(records).toHaveLength(1);
     expect(records[0]?.pid).toBe(5555);
   });
+
+  it("readGlobalPids({ liveOnly: true }) treats EPERM as alive and non-EPERM or nullish throws as dead", async () => {
+    const mod = await loadModule();
+    for (const pid of [1111, 2222, 3333, 4444]) {
+      await mod.appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: null,
+        cwd: "/repo/alpha",
+        log_file: null,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: 1,
+      });
+    }
+    const spy = vi.spyOn(process, "kill").mockImplementation((pid, sig) => {
+      if (sig === 0) {
+        if (pid === 1111) return true;
+        if (pid === 2222) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+        if (pid === 3333) throw new Error("plain error without code");
+        if (pid === 4444) throw null;
+      }
+      return true;
+    });
+    try {
+      const live = await mod.readGlobalPids({ liveOnly: true });
+      expect(live.map((r) => r.pid)).toEqual([1111, 2222]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

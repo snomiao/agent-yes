@@ -46,11 +46,12 @@ const POLL_INTERVAL = 2000; // 2 seconds
  */
 function isProcessRunning(pid: number): boolean {
   try {
-    // Sending signal 0 checks if process exists without killing it
+    // Sending signal 0 checks if process exists without killing it;
+    // EPERM means the process exists but we lack permission to signal it.
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException)?.code === "EPERM";
   }
 }
 

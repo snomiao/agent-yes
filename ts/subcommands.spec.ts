@@ -3735,7 +3735,7 @@ describe("subcommands.cmdLs --all / --active / keyword filter / aliases", () => 
     const mod = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
     await appendGlobalPid({
-      pid: 1, // pid 1 is almost never the test process, so isPidAlive returns false
+      pid: 1, // status: "exited" marks this row exited regardless of pid liveness
       cli: "claude",
       prompt: "exited agent",
       cwd: process.cwd(),
@@ -3757,6 +3757,32 @@ describe("subcommands.cmdLs --all / --active / keyword filter / aliases", () => 
     const parsed = JSON.parse(cap.stdout);
     expect(Array.isArray(parsed)).toBe(true);
     expect(parsed.some((r: any) => r.prompt === "exited agent")).toBe(true);
+  });
+
+  it("isPidAlive treats EPERM as alive and ESRCH as dead", async () => {
+    const { isPidAlive } = await loadModule();
+    const spy = vi.spyOn(process, "kill");
+    try {
+      spy.mockImplementationOnce(() => true);
+      expect(isPidAlive(1111)).toBe(true);
+
+      spy.mockImplementationOnce(() => {
+        throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      });
+      expect(isPidAlive(1111)).toBe(true);
+
+      spy.mockImplementationOnce(() => {
+        throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+      });
+      expect(isPidAlive(1111)).toBe(false);
+
+      spy.mockImplementationOnce(() => {
+        throw new Error("unexpected");
+      });
+      expect(isPidAlive(1111)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("--json surfaces the Rust unresponsive flag as state 'stuck'", async () => {

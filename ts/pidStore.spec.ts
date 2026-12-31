@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { PidStore } from "./pidStore";
 import { rm, readFile } from "fs/promises";
 import path from "path";
@@ -278,6 +278,29 @@ describe("PidStore", () => {
       const rec = all.find((r) => r.pid === 9999999);
       expect(rec?.status).toBe("exited");
       expect(rec?.exitReason).toBe("stale-cleanup");
+    });
+
+    it("should keep processes whose kill(pid, 0) fails with EPERM and evict other errors", async () => {
+      await store.registerProcess({ pid: 2222, cli: "claude", args: [], cwd: "/repo/alpha" });
+      await store.registerProcess({ pid: 3333, cli: "codex", args: [], cwd: "/repo/alpha" });
+      await store.registerProcess({ pid: 4444, cli: "claude", args: [], cwd: "/repo/alpha" });
+      const spy = vi.spyOn(process, "kill").mockImplementation((pid, sig) => {
+        if (sig === 0) {
+          if (pid === 2222) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+          if (pid === 3333) throw new Error("plain error without code");
+          if (pid === 4444) throw null;
+        }
+        return true;
+      });
+      try {
+        await store.cleanStaleRecords();
+      } finally {
+        spy.mockRestore();
+      }
+      const byPid = new Map(store.getAllRecords().map((r) => [r.pid, r.status]));
+      expect(byPid.get(2222)).toBe("active");
+      expect(byPid.get(3333)).toBe("exited");
+      expect(byPid.get(4444)).toBe("exited");
     });
   });
 
