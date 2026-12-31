@@ -1,5 +1,8 @@
 import { spawn, spawnSync, type StdioOptions } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -205,6 +208,47 @@ describe.skipIf(!has("bun"))("ay", () => {
   });
 
   const channel = `"$@" ch mk alpha; "$@" ch send alpha "$(head -c 99999 /dev/zero | tr '\\0' x)"`;
+  it.skipIf(!posix).each([
+    ["tail -f", "log", 0],
+    ["tail --until never", "log", 2],
+    ["tail --until more", "log", 0],
+    ["tail --until more", "asks", 0],
+    ["tail --until more", "one on another machine", 0],
+  ])(
+    "%s (%s) ends with its reader, and only a wait that found nothing says so",
+    async (words, agent, code) => {
+      const machine = http.createServer((_, response) => {
+        const more = `data: ${JSON.stringify("more\n")}\n\n`;
+        const writes = setInterval(() => response.write(more), 300);
+        response.on("close", () => clearInterval(writes));
+      });
+      await once(machine.listen(0, "127.0.0.1"), "listening");
+      const { port } = machine.address() as AddressInfo;
+      const local: Record<string, string> = { log: LOG, asks: ASKS };
+      const name = local[agent] ?? `token@127.0.0.1:${port}:beta`;
+      const script = `("$@"; echo "code $?" >&2) | head -n 1`;
+      const { read } = start(shell(script, ay(...words.split(" "), name, "-n", "2")));
+      const writes = setInterval(() => {
+        if (agent in local) fs.appendFileSync(path.join(dir, `${agent}.raw.log`), "more\r\n");
+      }, 300);
+      const { stderr } = await read().finally(() => {
+        clearInterval(writes);
+        machine.closeAllConnections();
+        machine.close();
+      });
+      expect(stderr).toContain(`code ${code}\n`);
+    },
+    30_000,
+  );
+
+  it("waits longer than a timer can", async () => {
+    const { read } = start(ay("tail", "--until", "never", "--timeout", "30d", LOG, "-n", "1"));
+    await sleep(1500);
+    const late = path.join(dir, "log.raw.log");
+    fs.appendFileSync(late, "never\r\nsay never\r\n");
+    expect((await read()).stderr).toContain("[until] matched: never");
+  }, 30_000);
+
   it.skipIf(!posix).each([
     ["tail -f", ay("tail", "-f", LOG, "-n", `${LINES}`)],
     ["ch tail -f", shell(`(${channel}) > /dev/null 2>&1; exec "$@" ch tail alpha -f`, ay())],

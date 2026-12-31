@@ -445,6 +445,11 @@ pub fn trim(s: &str) -> &str {
     s.trim_matches(is_space)
 }
 
+/// `s.trimStart()`
+pub fn trim_start(s: &str) -> &str {
+    s.trim_start_matches(is_space)
+}
+
 /// `s.trimEnd()`
 pub fn trim_end(s: &str) -> &str {
     s.trim_end_matches(is_space)

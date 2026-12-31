@@ -149,7 +149,7 @@ impl Line {
 }
 
 /// How many of the rows that scrolled off the screen are kept.
-const SCROLLBACK: usize = 50_000;
+pub(crate) const SCROLLBACK: usize = 50_000;
 
 /// The rows a terminal of `rows` by `cols` shows after `log`, with those that
 /// scrolled off it. (`renderRawLogLines` in ts/subcommands.ts.)
@@ -289,6 +289,8 @@ pub struct Terminal {
     printing: bool,
     screens: [Screen; 2],
     active: usize,
+    /// How many rows a full history has lost since `take_lost`.
+    lost: usize,
     charset: Charset,
     charsets: [Charset; 4],
     level: usize,
@@ -320,6 +322,7 @@ impl Terminal {
             printing: false,
             screens: [Screen::new(rows, cols), Screen::new(0, cols)],
             active: NORMAL,
+            lost: 0,
             charset: None,
             charsets: [None; 4],
             level: 0,
@@ -341,6 +344,42 @@ impl Terminal {
             lines.pop();
         }
         lines
+    }
+
+    /// The row the cursor is in, counted from the oldest one there is.
+    pub(crate) fn cursor_row(&self) -> usize {
+        self.cursor_rows()[self.active]
+    }
+
+    /// Of the normal screen, and of the alternate one.
+    pub(crate) fn cursor_rows(&self) -> [usize; 2] {
+        [NORMAL, ALTERNATE].map(|screen| {
+            let screen = &self.screens[screen];
+            screen.history.len() + screen.y
+        })
+    }
+
+    /// The text of a row, counted in the same way.
+    pub(crate) fn row(&self, at: usize) -> String {
+        let screen = &self.screens[self.active];
+        let on_screen = || screen.lines.get(at - screen.history.len()).map(Line::text);
+        let row = screen.history.get(at).cloned().or_else(on_screen);
+        row.unwrap_or_default()
+    }
+
+    pub(crate) fn is_alternate(&self) -> bool {
+        self.active == ALTERNATE
+    }
+
+    /// How many rows the history was too full for since this was asked last: the
+    /// others moved up by as many.
+    pub(crate) fn take_lost(&mut self) -> usize {
+        std::mem::take(&mut self.lost)
+    }
+
+    /// The same, and it is not forgotten yet.
+    pub(crate) fn lost(&self) -> usize {
+        self.lost
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
@@ -575,15 +614,18 @@ impl Terminal {
             NORMAL => self.scrollback,
             _ => 0,
         };
+        let mut is_full = false;
         let screen = self.screen();
         if screen.top == 0 && keeps > 0 {
             let row = screen.lines[0].text();
             screen.history.push_back(row);
-            if screen.history.len() > keeps {
+            is_full = screen.history.len() > keeps;
+            if is_full {
                 screen.history.pop_front();
             }
         }
         screen.shift(screen.top, 1, false);
+        self.lost += usize::from(is_full);
     }
 
     /// The control character `c`.
