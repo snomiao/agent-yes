@@ -5263,6 +5263,27 @@
       ]
     },
     {
+      "name": "tail: --range as two words",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "--range",
+        "10:12"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
       "name": "tail: --range backwards",
       "args": [
         "tail",
@@ -5405,25 +5426,6 @@
       "after": [
         "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
       ]
-    },
-    {
-      "name": "tail: --range as two words",
-      "args": [
-        "tail",
-        "{{pid:a}}",
-        "--range",
-        "10:12"
-      ],
-      "files": {
-        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
-        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
-        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
-        "../home/logs/gone.raw.log": "its last words\r\n"
-      },
-      "setup": [
-        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
-      ],
-      "handback": "rs/src/front_door.rs takes host:port shapes for another machine"
     },
     {
       "name": "tail: no log recorded",
@@ -7080,6 +7082,810 @@
           "\"log_mtime_ms\":[\\d.]+",
           "\"log_mtime_ms\":<T>"
         ]
+      ]
+    },
+    {
+      "name": "tail -f: rows once they are complete, and the last one as it is",
+      "args": [
+        "tail",
+        "-f",
+        "{{pid:a}}",
+        "-n",
+        "3"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; printf '✻ Baking… 1s\\r✻ Baking… 2s' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 4; printf '\\r\\033[2K● Done ✅\\r\\n\\r\\nnext' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 6; pkill -INT -f '[t]ail -f {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail -f: a full screen, and back from it",
+      "args": [
+        "tail",
+        "-f",
+        "{{pid:a}}",
+        "-n",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; printf 'before\\r\\n\\033[?1049h\\033[H\\033[2Jtitle\\033[3;5HDo you want to proceed?\\033[5;5H❯ 1. Yes\\033[6;7H2. No\\033[7;1f👩‍💻 ✅\\033[7;9f|' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 4; printf '\\033[?1049lafter it\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 6; pkill -INT -f '[t]ail -f {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail -f: from a full screen on, and back from it",
+      "args": [
+        "tail",
+        "-f",
+        "{{pid:a}}",
+        "-n",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\nbefore\r\n\u001b[?1049h\u001b[H\u001b[2Jtitle\u001b[3;5HDo you want to proceed?\u001b[5;5H❯ 1. Yes\u001b[6;7H2. No\u001b[7;1f👩‍💻 ✅\u001b[7;9f|"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}",
+        "{ sleep 3; printf '\\033[?1049lafter it\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 5; pkill -INT -f '[t]ail -f {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail -f: a history that is cleared and drawn again",
+      "args": [
+        "tail",
+        "-f",
+        "{{pid:a}}",
+        "-n",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; printf '\\033[2J\\033[3J\\033[Hrow 1\\r\\nrow 2\\r\\nrow 3\\r\\nrow 4\\r\\nrow 5\\r\\nrow 6\\r\\nrow 7\\r\\nrow 8\\r\\nrow 9\\r\\nrow 10\\r\\nrow 11\\r\\nrow 12\\r\\nrow 13\\r\\nrow 14\\r\\nrow 15\\r\\nrow 16\\r\\nrow 17\\r\\nrow 18\\r\\nrow 19\\r\\nrow 20\\r\\nrow 21\\r\\nrow 22\\r\\nrow 23\\r\\nrow 24\\r\\nrow 25\\r\\nrow 26\\r\\nrow 27\\r\\nrow 28\\r\\nrow 29\\r\\nrow 30\\r\\nrow 31\\r\\nrow 32\\r\\nrow 33\\r\\nrow 34\\r\\nrow 35\\r\\nrow 36\\r\\nrow 37\\r\\nrow 38\\r\\nrow 39\\r\\nrow 40\\r\\nrow 41\\r\\nrow 42\\r\\nrow 43\\r\\nrow 44\\r\\nrow 45\\r\\nrow 46\\r\\nrow 47\\r\\nrow 48\\r\\nrow 49\\r\\nrow 50\\r\\nrow 51\\r\\nrow 52\\r\\nrow 53\\r\\nrow 54\\r\\nrow 55\\r\\nrow 56\\r\\nrow 57\\r\\nrow 58\\r\\nrow 59\\r\\nrow 60\\r\\nrow 61\\r\\nrow 62\\r\\nrow 63\\r\\nrow 64\\r\\nrow 65\\r\\nrow 66\\r\\nrow 67\\r\\nrow 68\\r\\nrow 69\\r\\nrow 70\\r\\nrow 71\\r\\nrow 72\\r\\nrow 73\\r\\nrow 74\\r\\nrow 75\\r\\nrow 76\\r\\nrow 77\\r\\nrow 78\\r\\nrow 79\\r\\nrow 80\\r\\nrow 81\\r\\nrow 82\\r\\nrow 83\\r\\nrow 84\\r\\nrow 85\\r\\nrow 86\\r\\nrow 87\\r\\nrow 88\\r\\nrow 89\\r\\nrow 90\\r\\nrow 91\\r\\nrow 92\\r\\nrow 93\\r\\nrow 94\\r\\nrow 95\\r\\nrow 96\\r\\nrow 97\\r\\nrow 98\\r\\nrow 99\\r\\nrow 100\\r\\nrow 101\\r\\nrow 102\\r\\nrow 103\\r\\nrow 104\\r\\nrow 105\\r\\nrow 106\\r\\nrow 107\\r\\nrow 108\\r\\nrow 109\\r\\nrow 110\\r\\nrow 111\\r\\nrow 112\\r\\nrow 113\\r\\nrow 114\\r\\nrow 115\\r\\nrow 116\\r\\nrow 117\\r\\nrow 118\\r\\nrow 119\\r\\nrow 120\\r\\nrow 121\\r\\nrow 122\\r\\nrow 123\\r\\nrow 124\\r\\nrow 125\\r\\nrow 126\\r\\nrow 127\\r\\nrow 128\\r\\nrow 129\\r\\nrow 130\\r\\nand more\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 5; pkill -INT -f '[t]ail -f {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail -f: rows pushed up in a scroll region",
+      "args": [
+        "tail",
+        "-f",
+        "{{pid:a}}",
+        "-n",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 0 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 1 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 2 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 3 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 4 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 5 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 6 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 7 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 8 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 9 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 10 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 11 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 12 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 13 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 14 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 15 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 16 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 17 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 18 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 19 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 20 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 21 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 22 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 23 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 24 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 25 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 26 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 27 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 28 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 29 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 30 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 31 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 32 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 33 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 34 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 35 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 36 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 37 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 38 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 39 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 40 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 41 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 42 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 43 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 44 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 45 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 46 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 47 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 48 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 49 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 50 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 51 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 52 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 53 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 54 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 55 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 56 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 57 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 58 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 59 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}",
+        "{ sleep 3; printf '\\033[1;44r\\033[44;1H\\r\\n\\033[K● finished row 0 ✅\\033[r\\033[47;1H\\033[K› Ask\\033[49;1H\\033[K  ? for shortcuts\\033[47;3H\\033[1;44r\\033[44;1H\\r\\n\\033[K● finished row 1 ✅\\033[r\\033[47;1H\\033[K› Ask\\033[49;1H\\033[K  ? for shortcuts\\033[47;3H\\033[1;44r\\033[44;1H\\r\\n\\033[K● finished row 2 ✅\\033[r\\033[47;1H\\033[K› Ask\\033[49;1H\\033[K  ? for shortcuts\\033[47;3H' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 5; pkill -INT -f '[t]ail -f {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail -f: a stream session",
+      "args": [
+        "tail",
+        "-f",
+        "{{pid:a}}",
+        "-n",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"mode\":\"stream\"}\n",
+        "../home/logs/a.raw.log": "you: hi\nagent: hello\n\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}",
+        "{ sleep 3; printf 'agent: it is\\nyou: th' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 4; printf 'anks\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "{ sleep 6; pkill -INT -f '[t]ail -f {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail -f: on a terminal, as it comes",
+      "args": [
+        "tail",
+        "-f",
+        "{{pid:a}}",
+        "-n",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; printf '\\033[31mred\\033[m\\u0007 \\r\\033[3C!\\r\\n  last words\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ],
+      "tty": true,
+      "stdin": [
+        [
+          "last words",
+          "\u0003"
+        ]
+      ]
+    },
+    {
+      "name": "tail --until: a row that comes",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "tests passed"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; printf '2 FAILED\\r\\nall tests passed\\r\\nand' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: -q",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until=tests passed",
+        "-q",
+        "--timeout",
+        "1h"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; printf '2 FAILED\\r\\nall tests passed\\r\\nand' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: --fail-on",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "tests passed",
+        "--fail-on",
+        "FAILED"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; printf '2 FAILED\\r\\nall tests passed\\r\\nand' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: --count",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "ROW 1",
+        "-i",
+        "--count",
+        "3",
+        "--match-backlog"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 3; printf 'row 131\\r\\nrow 132\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: a row that is not complete",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "Continue?",
+        "--timeout",
+        "8s"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "{ sleep 5; printf 'Continue? ' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: a cursor that was saved in a long log",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "DONE",
+        "--timeout",
+        "4s"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "seq 21000 | sed 's/^/old /; s/$/\\r/' >> <HOME>/logs/a.raw.log",
+        "printf '\\033[2J\\033[Hprompt:\\r\\nlast job: DONE\\r\\nfooter\\033[1;8H\\033[?1049h' >> <HOME>/logs/a.raw.log",
+        "{ sleep 3; printf '\\033[?1049l' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: a long log that is cleared and drawn again",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "old 7000",
+        "--timeout",
+        "4s"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "seq 8000 | sed 's/^/old /; s/$/\\r/' >> <HOME>/logs/a.raw.log",
+        "{ printf '\\033[2J\\033[3J\\033[H'; cat <HOME>/logs/a.raw.log; } > <HOME>/again",
+        "{ sleep 3; cat <HOME>/again >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: until the time is over",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "row",
+        "--count",
+        "2",
+        "--timeout",
+        "1s"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: the rows before it do not count",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "row 130",
+        "--timeout",
+        "1s"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: --match-backlog",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "row 130",
+        "--match-backlog"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: --match-backlog -q",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "row 1",
+        "--match-backlog",
+        "-q"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: --fail-on in the backlog",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "row",
+        "--fail-on",
+        "130",
+        "--match-backlog",
+        "-q"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: a row of a stream session",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "is"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"mode\":\"stream\"}\n",
+        "../home/logs/a.raw.log": "you: hi\nagent: this is it\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}",
+        "{ sleep 3; printf 'agent: it is\\r\\nyou: thanks' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: --regex",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "row 1.0",
+        "--regex",
+        "--match-backlog"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ],
+      "handback": "JavaScript's regular expressions"
+    },
+    {
+      "name": "tail --until: no time",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "x",
+        "--timeout",
+        "soon"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ],
+      "handback": "no time"
+    },
+    {
+      "name": "head --until: --match-backlog",
+      "args": [
+        "head",
+        "{{pid:a}}",
+        "-n",
+        "2",
+        "--until",
+        "row",
+        "--match-backlog"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "cat --until: an agent that is gone",
+      "args": [
+        "cat",
+        "4194501",
+        "--all",
+        "--until",
+        "row"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail --until: the last words of an agent that ends",
+      "args": [
+        "tail",
+        "demo/a",
+        "-n",
+        "2",
+        "--until",
+        "Bye."
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":4194403,\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}",
+        "sleep 100 >/dev/null 2>&1 & pid=$!; sed \"s/4194403/$pid/\" <HOME>/.agent-yes/pids.jsonl > <HOME>/new; mv <HOME>/new <HOME>/.agent-yes/pids.jsonl; { sleep 3; printf 'row 129\nrow 130\nso far\nGood Bye.\n' > <HOME>/logs/a.log; rm <HOME>/logs/a.raw.log; kill $pid; } >/dev/null 2>&1 &"
+      ],
+      "after": [],
+      "normalize": [
+        [
+          "\\[pid \\d+",
+          "[pid <N>"
+        ]
+      ]
+    },
+    {
+      "name": "tail --until: a row that only the final log completes",
+      "args": [
+        "tail",
+        "demo/a",
+        "-n",
+        "2",
+        "--until",
+        "Bye."
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":4194403,\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}",
+        "{ sleep 2; printf 'so far\\r\\nGood Bye' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &",
+        "sleep 100 >/dev/null 2>&1 & pid=$!; sed \"s/4194403/$pid/\" <HOME>/.agent-yes/pids.jsonl > <HOME>/new; mv <HOME>/new <HOME>/.agent-yes/pids.jsonl; { sleep 3; printf 'row 129\nrow 130\nso far\nGood Bye.\n' > <HOME>/logs/a.log; rm <HOME>/logs/a.raw.log; kill $pid; } >/dev/null 2>&1 &"
+      ],
+      "after": [],
+      "normalize": [
+        [
+          "\\[pid \\d+",
+          "[pid <N>"
+        ]
+      ]
+    },
+    {
+      "name": "tail: -i without --until",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "-i"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "tail: --match-backlog without --until",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "--match-backlog"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "tail: --timeout without --until",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "--timeout",
+        "5s"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "tail: --fail-on without --until",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "--fail-on",
+        "x"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "tail: --count without --until",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "--count",
+        "2",
+        "-f"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "tail: --count 0",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "--until",
+        "x",
+        "--count",
+        "0"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "tail: --until nothing",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "--until",
+        ""
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "tail: --fail-on nothing",
+      "args": [
+        "tail",
+        "{{pid:a}}",
+        "--until",
+        "x",
+        "--fail-on="
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":null,\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"/srv/demo/c\",\"log_file\":\"<HOME>/logs\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"a note\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "row 1\r\nrow 2\r\nrow 3\r\nrow 4\r\nrow 5\r\nrow 6\r\nrow 7\r\nrow 8\r\nrow 9\r\nrow 10\r\nrow 11\r\nrow 12\r\nrow 13\r\nrow 14\r\nrow 15\r\nrow 16\r\nrow 17\r\nrow 18\r\nrow 19\r\nrow 20\r\nrow 21\r\nrow 22\r\nrow 23\r\nrow 24\r\nrow 25\r\nrow 26\r\nrow 27\r\nrow 28\r\nrow 29\r\nrow 30\r\nrow 31\r\nrow 32\r\nrow 33\r\nrow 34\r\nrow 35\r\nrow 36\r\nrow 37\r\nrow 38\r\nrow 39\r\nrow 40\r\nrow 41\r\nrow 42\r\nrow 43\r\nrow 44\r\nrow 45\r\nrow 46\r\nrow 47\r\nrow 48\r\nrow 49\r\nrow 50\r\nrow 51\r\nrow 52\r\nrow 53\r\nrow 54\r\nrow 55\r\nrow 56\r\nrow 57\r\nrow 58\r\nrow 59\r\nrow 60\r\nrow 61\r\nrow 62\r\nrow 63\r\nrow 64\r\nrow 65\r\nrow 66\r\nrow 67\r\nrow 68\r\nrow 69\r\nrow 70\r\nrow 71\r\nrow 72\r\nrow 73\r\nrow 74\r\nrow 75\r\nrow 76\r\nrow 77\r\nrow 78\r\nrow 79\r\nrow 80\r\nrow 81\r\nrow 82\r\nrow 83\r\nrow 84\r\nrow 85\r\nrow 86\r\nrow 87\r\nrow 88\r\nrow 89\r\nrow 90\r\nrow 91\r\nrow 92\r\nrow 93\r\nrow 94\r\nrow 95\r\nrow 96\r\nrow 97\r\nrow 98\r\nrow 99\r\nrow 100\r\nrow 101\r\nrow 102\r\nrow 103\r\nrow 104\r\nrow 105\r\nrow 106\r\nrow 107\r\nrow 108\r\nrow 109\r\nrow 110\r\nrow 111\r\nrow 112\r\nrow 113\r\nrow 114\r\nrow 115\r\nrow 116\r\nrow 117\r\nrow 118\r\nrow 119\r\nrow 120\r\nrow 121\r\nrow 122\r\nrow 123\r\nrow 124\r\nrow 125\r\nrow 126\r\nrow 127\r\nrow 128\r\nrow 129\r\nrow 130\r\n",
+        "../home/logs/gone.raw.log": "its last words\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
       ]
     },
     {

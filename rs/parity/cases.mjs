@@ -622,6 +622,7 @@ for (const [name, ...args] of [
   ["--last", "--last", "3"],
   ["--head", "--head=3"],
   ["--range", "--range=10:12"],
+  ["--range as two words", "--range", "10:12"],
   ["--range backwards", "--range=12:10"],
   ["--range past the end", "--range=129:500"],
   ["--range outside", "--range=500:600"],
@@ -631,10 +632,6 @@ for (const [name, ...args] of [
   ["--plain", "--plain"],
 ])
   read("tail", name, ["{{pid:a}}", ...args]);
-add("tail: --range as two words", ["tail", "{{pid:a}}", "--range", "10:12"], {
-  ...book,
-  handback: "rs/src/front_door.rs takes host:port shapes for another machine",
-});
 read("tail", "no log recorded", ["{{pid:b}}"]);
 read("cat", "the log is a directory", ["{{pid:c}}"]);
 read("tail", "an exited agent", [String(GONE[0])]);
@@ -774,8 +771,12 @@ const waits = (name, args, during = [], more = {}) =>
     ...more,
   });
 const LOG = "<HOME>/logs/a.raw.log";
+const quoted = (text) =>
+  JSON.stringify(text).slice(1, -1).replaceAll("\\u001b", "\\033").replaceAll("'", "'\\''");
+/** The agent prints `text`. */
+const prints = (text) => `printf '${quoted(text)}' >> ${LOG}`;
 /** On a screen of its own: "esc to interrupt" above it would say that it works. */
-const asks = `printf '\\033[2J\\033[H${MENU.replaceAll("\r\n", "\\r\\n")}' >> ${LOG}`;
+const asks = prints(csi("2J", "H") + MENU);
 const quiet = `touch -d '2 hours ago' ${LOG} || touch -t 202001010000 ${LOG}`;
 const oddNote = `echo '{"pid":{{pid:a}},"note":5}' > <HOME>/.agent-yes/notes.jsonl`;
 const deposits = `mkdir <HOME>/.agent-yes/results && echo '{"written_at":1,"result":{"ok":true}}' > <HOME>/.agent-yes/results/{{pid:a}}.json`;
@@ -843,6 +844,160 @@ waits("result --wait: until the time is over", [
   "1s",
 ]);
 waits("result --wait: an envelope", ["result", "{{pid:a}}", "--wait"], [later(3, deposits)]);
+
+// ── following ────────────────────────────────────────────────────────────────
+
+const follows = (name, args, during = [], { where = book, ...more } = {}) =>
+  add(name, args, { ...where, setup: [...where.setup, ...during], after: [reads], ...more });
+// The brackets keep the shell that runs this line out of it.
+const ctrlC = "pkill -INT -f '[t]ail -f {{pid:a}}'";
+follows(
+  "tail -f: rows once they are complete, and the last one as it is",
+  ["tail", "-f", "{{pid:a}}", "-n", "3"],
+  [
+    later(3, prints("✻ Baking… 1s\r✻ Baking… 2s")),
+    later(4, prints(`\r${csi("2K")}● Done ✅\r\n\r\nnext`)),
+    later(6, ctrlC),
+  ],
+);
+follows(
+  "tail -f: a full screen, and back from it",
+  ["tail", "-f", "{{pid:a}}", "-n", "1"],
+  [later(3, prints(FULLSCREEN)), later(4, prints(`${csi("?1049l")}after it\r\n`)), later(6, ctrlC)],
+);
+follows(
+  "tail -f: from a full screen on, and back from it",
+  ["tail", "-f", "{{pid:a}}", "-n", "1"],
+  [later(3, prints(`${csi("?1049l")}after it\r\n`)), later(5, ctrlC)],
+  { where: oneLog(crlf(...long) + FULLSCREEN) },
+);
+follows(
+  "tail -f: a history that is cleared and drawn again",
+  ["tail", "-f", "{{pid:a}}", "-n", "1"],
+  [
+    later(3, prints(`${csi("2J")}${csi("3J")}${csi("H")}${crlf(...long)}and more\r\n`)),
+    later(5, ctrlC),
+  ],
+);
+follows(
+  "tail -f: rows pushed up in a scroll region",
+  ["tail", "-f", "{{pid:a}}", "-n", "1"],
+  [later(3, prints(inserted(3))), later(5, ctrlC)],
+  { where: oneLog(inserted(60)) },
+);
+follows(
+  "tail -f: a stream session",
+  ["tail", "-f", "{{pid:a}}", "-n", "1"],
+  [later(3, prints("agent: it is\nyou: th")), later(4, prints("anks\n")), later(6, ctrlC)],
+  { where: oneLog("you: hi\nagent: hello\n\n", { mode: "stream" }) },
+);
+follows(
+  "tail -f: on a terminal, as it comes",
+  ["tail", "-f", "{{pid:a}}", "-n", "1"],
+  [later(3, prints(`${csi("31m")}red${csi("m")}\x07 \r${csi("3C")}!\r\n  last words\r\n`))],
+  { tty: true, stdin: [["last words", "\x03"]] },
+);
+
+const until = (name, options, ...more) =>
+  follows(`tail --until: ${name}`, ["tail", "{{pid:a}}", "-n", "2", ...options], ...more);
+const passes = later(3, prints("2 FAILED\r\nall tests passed\r\nand"));
+until("a row that comes", ["--until", "tests passed"], [passes]);
+until("-q", ["--until=tests passed", "-q", "--timeout", "1h"], [passes]);
+until("--fail-on", ["--until", "tests passed", "--fail-on", "FAILED"], [passes]);
+until(
+  "--count",
+  ["--until", "ROW 1", "-i", "--count", "3", "--match-backlog"],
+  [later(3, prints("row 131\r\nrow 132\r\n"))],
+);
+until(
+  "a row that is not complete",
+  ["--until", "Continue?", "--timeout", "8s"],
+  [later(5, prints("Continue? "))],
+);
+// Logs that are too long to be written here.
+const oldRows = (count) => `seq ${count} | sed 's/^/old /; s/$/\\r/' >> ${LOG}`;
+until(
+  "a cursor that was saved in a long log",
+  ["--until", "DONE", "--timeout", "4s"],
+  [
+    oldRows(21_000),
+    prints(`${csi("2J", "H")}prompt:\r\nlast job: DONE\r\nfooter${csi("1;8H", "?1049h")}`),
+    later(3, prints(csi("?1049l"))),
+  ],
+);
+until(
+  "a long log that is cleared and drawn again",
+  ["--until", "old 7000", "--timeout", "4s"],
+  [
+    oldRows(8_000),
+    `{ printf '${quoted(csi("2J", "3J", "H"))}'; cat ${LOG}; } > <HOME>/again`,
+    later(3, `cat <HOME>/again >> ${LOG}`),
+  ],
+);
+until("until the time is over", ["--until", "row", "--count", "2", "--timeout", "1s"]);
+until("the rows before it do not count", ["--until", "row 130", "--timeout", "1s"]);
+until("--match-backlog", ["--until", "row 130", "--match-backlog"]);
+until("--match-backlog -q", ["--until", "row 1", "--match-backlog", "-q"]);
+until("--fail-on in the backlog", ["--until", "row", "--fail-on", "130", "--match-backlog", "-q"]);
+until(
+  "a row of a stream session",
+  ["--until", "is"],
+  [later(3, prints("agent: it is\r\nyou: thanks"))],
+  { where: oneLog("you: hi\nagent: this is it\n", { mode: "stream" }) },
+);
+until("--regex", ["--until", "row 1.0", "--regex", "--match-backlog"], [], {
+  handback: "JavaScript's regular expressions",
+});
+until("no time", ["--until", "x", "--timeout", "soon"], [], { handback: "no time" });
+follows("head --until: --match-backlog", [
+  "head",
+  "{{pid:a}}",
+  "-n",
+  "2",
+  "--until",
+  "row",
+  "--match-backlog",
+]);
+follows("cat --until: an agent that is gone", ["cat", String(GONE[0]), "--all", "--until", "row"]);
+// It leaves the rows as text at another path, the last ones too.
+const ending = world({
+  agents: [agent("a", { pid: 4194403 })],
+  logs: { "a.raw.log": crlf(...long) },
+});
+const REGISTRY = "<HOME>/.agent-yes/pids.jsonl";
+for (const [name, ...before] of [
+  ["the last words of an agent that ends"],
+  ["a row that only the final log completes", later(2, prints("so far\r\nGood Bye"))],
+])
+  follows(
+    `tail --until: ${name}`,
+    ["tail", "demo/a", "-n", "2", "--until", "Bye."],
+    [
+      ...before,
+      `sleep 100 >/dev/null 2>&1 & pid=$!; sed "s/4194403/$pid/" ${REGISTRY} > <HOME>/new; mv <HOME>/new ${REGISTRY}; ` +
+        later(
+          3,
+          `printf 'row 129\nrow 130\nso far\nGood Bye.\n' > <HOME>/logs/a.log; rm ${LOG}; kill $pid`,
+        ),
+    ],
+    {
+      where: ending,
+      after: [],
+      normalize: [["\\[pid \\d+", "[pid <N>"]],
+    },
+  );
+
+for (const [name, ...options] of [
+  ["-i without --until", "-i"],
+  ["--match-backlog without --until", "--match-backlog"],
+  ["--timeout without --until", "--timeout", "5s"],
+  ["--fail-on without --until", "--fail-on", "x"],
+  ["--count without --until", "--count", "2", "-f"],
+  ["--count 0", "--until", "x", "--count", "0"],
+  ["--until nothing", "--until", ""],
+  ["--fail-on nothing", "--until", "x", "--fail-on="],
+])
+  add(`tail: ${name}`, ["tail", "{{pid:a}}", ...options], book);
 
 const noted = (state = {}) => world({ agents: [agent("a")], logs: { "a.raw.log": DONE }, state });
 const store = `sed 's/"updated_at":[0-9]*/"updated_at":<T>/' <HOME>/.agent-yes/notes.jsonl`;

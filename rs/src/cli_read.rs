@@ -3,8 +3,8 @@
 //! `hist`, and `ay help`.
 //!
 //! Executes local invocations directly in Rust (zero Bun startup) while cleanly
-//! returning [`CliOutcome::HandBack`] whenever a remote flag, remote alias,
-//! streaming mode, or interactive TTY picker is needed.
+//! returning [`CliOutcome::HandBack`] whenever a remote flag, remote alias, or
+//! interactive TTY picker is needed.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -32,6 +32,7 @@ use crate::serve::nego::read_ptysize;
 use crate::serve::procstats::{build_child_index, descendants_of, snapshot_procs, ProcSample};
 use crate::terminal;
 
+mod follow;
 mod hist;
 pub(crate) mod js;
 mod screen;
@@ -1422,15 +1423,19 @@ pub fn parse_idle_over(value: &str) -> Option<i64> {
 // Screen rendering & live state derivation
 // ---------------------------------------------------------------------------
 
-fn read_file_tail(path: &str, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+/// The last `max_bytes` of a log, and where in the file they end.
+fn read_log_tail(path: &str, max_bytes: u64) -> std::io::Result<(Vec<u8>, u64)> {
     let mut f = fs::File::open(path)?;
-    let size = f.metadata()?.len();
-    if size > max_bytes {
-        f.seek(SeekFrom::Start(size - max_bytes))?;
-    }
+    let start = f.metadata()?.len().saturating_sub(max_bytes);
+    f.seek(SeekFrom::Start(start))?;
     let mut buf = Vec::new();
     f.read_to_end(&mut buf)?;
-    Ok(buf)
+    let end = start + buf.len() as u64;
+    Ok((buf, end))
+}
+
+fn read_file_tail(path: &str, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    Ok(read_log_tail(path, max_bytes)?.0)
 }
 
 /// The last `tail` rows of the screen that the end of a log leaves.
@@ -3086,13 +3091,19 @@ Pagination (static read; render the log once, window the rendered lines):
   --range A:B                 lines A..B (1-indexed, inclusive)
   --before-line L [--limit N] the page of N lines ending just above line L
 
+Wait for output (exit 0 matched / 1 agent exited / 2 no match / 3 --fail-on hit):
+  --until TEXT [--timeout 10m] follow, and return as soon as TEXT is printed
+  --fail-on TEXT              give up early if TEXT shows up first
+  --count N                   require N lines with the --until text (default 1)
+  --match-backlog             look at the lines before the wait as well
+  --regex | -i | -q           regex / case-insensitive / only print the match
+
 Options:
+  -f, --follow       Follow log output (Ctrl-C to stop)
       --plain        Line-buffered plain text for pipes/scripts
       --all          Include exited agents
       --latest       Use most recent match when multiple match
       --cwd <dir>    Restrict to agents under this dir
-  -f, --follow       Follow log output (Ctrl-C to stop)
-      --until TEXT   Follow until TEXT appears in output
   -h, --help         Show this help
 ";
 
@@ -3296,10 +3307,47 @@ pub fn resolve_read_window(opts: &WindowOpts<'_>) -> ReadWindow {
 }
 
 const READ: Shape = Shape {
-    flags: &["-h", "--help", "--plain", "--all", "--latest"],
-    texts: &["--range", "--cwd"],
-    counts: &["-n", "--last", "--head", "--before-line", "--limit"],
+    flags: &[
+        "-h",
+        "--help",
+        "--plain",
+        "--all",
+        "--latest",
+        "-f",
+        "--follow",
+        "--match-backlog",
+        "-i",
+        "--ignore-case",
+        "-q",
+        "--quiet",
+    ],
+    texts: &["--range", "--cwd", "--until", "--fail-on", "--timeout"],
+    counts: &[
+        "-n",
+        "--last",
+        "--head",
+        "--before-line",
+        "--limit",
+        "--count",
+    ],
 };
+
+/// The size of the terminal an agent draws on, or a wide one: rows and columns.
+fn terminal_size(record: &EnrichedRecord) -> (usize, usize) {
+    let of_wrapper = || record.record.wrapper_pid.and_then(read_ptysize);
+    let size = read_ptysize(record.record.pid).or_else(of_wrapper);
+    let (cols, rows) = size.unwrap_or((200, 50));
+    (rows as usize, cols as usize)
+}
+
+/// Whose output it is: `[pid 1111  ~/alpha  * a note]`.
+fn header(record: &EnrichedRecord) -> Native<String> {
+    let pid = record.record.pid;
+    let note = read_notes()?.remove(&pid);
+    let note = note.map_or_else(String::new, |note| format!("  * {note}"));
+    let cwd = shorten_path(&record.record.cwd);
+    Ok(format!("[pid {pid}  {cwd}{note}]\n"))
+}
 
 /// `sub` is the name the command was typed as: errors carry it.
 fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
@@ -3312,6 +3360,10 @@ fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
     if mode == ReadMode::Tail && argv.has("--all") {
         return Err(OnlyJs);
     }
+    let until = match follow::Until::read(sub, &argv)? {
+        Ok(until) => until,
+        Err(code) => return Ok(code),
+    };
     let keyword = argv.keyword();
     stay_local(keyword.as_deref(), &configured_remote_aliases())?;
     let opts = ListOpts {
@@ -3330,6 +3382,8 @@ fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
     };
 
     let reader = reader_key()?;
+    // The JavaScript records the read too, so nothing may be left to it after that.
+    let header = header(&record)?;
     let missing = match fs::metadata(log_path) {
         Ok(meta) if meta.is_file() => None,
         Ok(_) => Some(format!("pid {pid}: log path is not a file: {log_path}")),
@@ -3340,7 +3394,12 @@ fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
         return fail(sub, &problem);
     }
 
-    let buf = read_file_tail(log_path, MAX_RENDER_BYTES).map_err(|_| OnlyJs)?;
+    let (buf, end) = read_log_tail(log_path, MAX_RENDER_BYTES).map_err(|_| OnlyJs)?;
+    record_read(&reader, pid);
+    if until.is_some() || argv.has("-f") || argv.has("--follow") {
+        let log = follow::Log::new(log_path, end);
+        return follow::follow(&record, &header, log, buf, mode, &argv, &reader, until);
+    }
     let all_lines: Vec<String> = if record.is_stream() {
         let text = String::from_utf8_lossy(&buf);
         js::trim_end(&text)
@@ -3348,14 +3407,9 @@ fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
             .map(str::to_string)
             .collect()
     } else {
-        let (cols, rows) = read_ptysize(pid)
-            .or_else(|| record.record.wrapper_pid.and_then(read_ptysize))
-            .unwrap_or((200, 50));
-        terminal::render(&buf, rows as usize, cols as usize)
+        let (rows, cols) = terminal_size(&record);
+        terminal::render(&buf, rows, cols)
     };
-    // First, as it can be one that only the JavaScript can read, which records the read too.
-    let note = read_notes()?.remove(&pid);
-    record_read(&reader, pid);
 
     let total = all_lines.len();
     let win = resolve_read_window(&WindowOpts {
@@ -3370,9 +3424,7 @@ fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
         limit: argv.count("--limit"),
     });
 
-    let note = note.map_or_else(String::new, |n| format!("  * {n}"));
-    let cwd = shorten_path(&record.record.cwd);
-    write_stderr(&format!("[pid {pid}  {cwd}{note}]\n"));
+    write_stderr(&header);
 
     // `slice` of an empty window is an empty text.
     let shown = win.end.saturating_sub(win.start);
@@ -4291,18 +4343,8 @@ mod tests {
                 Ok(0)
             );
             assert_eq!(read_log("head", ReadMode::Head, &["--help".into()]), Ok(0));
-            assert_eq!(
-                read_log("tail", ReadMode::Tail, &[pid.to_string(), "-f".into()]),
-                Err(OnlyJs)
-            );
-            assert_eq!(
-                read_log(
-                    "tail",
-                    ReadMode::Tail,
-                    &[pid.to_string(), "--until".into(), "done".into()]
-                ),
-                Err(OnlyJs)
-            );
+            let regex = words(&format!("{pid} --until done --regex"));
+            assert_eq!(read_log("tail", ReadMode::Tail, &regex), Err(OnlyJs));
 
             // note set and clear
             assert_eq!(
@@ -4368,9 +4410,11 @@ mod tests {
             fs::write(notes_path(), odd).unwrap();
             let notes = || fs::read_to_string(notes_path()).unwrap();
 
-            let cat = read_log("cat", ReadMode::Cat, &words("1111 --all"));
-            assert_eq!(cat, Err(OnlyJs));
-            assert!(!home.join("reads.jsonl").exists());
+            for read in ["1111 --all", "1111 --all --until x --timeout 1s"] {
+                let cat = read_log("cat", ReadMode::Cat, &words(read));
+                assert_eq!(cat, Err(OnlyJs));
+                assert!(!home.join("reads.jsonl").exists());
+            }
             for clear in ["1111", "1111 --clear"] {
                 assert_eq!(run_note(&words(clear)), CliOutcome::HandBack);
                 assert_eq!(notes(), odd);

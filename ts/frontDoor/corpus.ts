@@ -189,16 +189,24 @@ function subcommandWords(): string[] {
   });
 }
 
+/** Where an option decides who answers, or its value looks like another machine. */
+const READS = [
+  ["tail", "-f", "x"],
+  ["tail", "x", "--until", "a: b", "--fail-on", "a@b", "--timeout", "5m", "--count", "2"],
+  ["tail", "x", "--until=a:b", "-i", "-q", "--match-backlog"],
+  ["tail", "x", "--until", "a", "--regex"],
+  ["cat", "--range", "1:5", "x"],
+  ["cat", "--range", "1:5", "h:x"],
+  ["head", "-n", "5", "a@b"],
+  ["read", "x", "--remote", "h"],
+  ["read", "x", "--reconnect-timeout=5"],
+];
+
 function groupB(): Case[] {
-  const cases = subcommandWords().flatMap((w) =>
-    [[w], [w, "x"], ["-y", w], ["--timeout", "5s", w]].map((args) => ({
-      group: "B",
-      args,
-      probes: {},
-    })),
-  );
-  cases.push({ group: "B", args: ["mod", "run", "sample", "--version", "--"], probes: {} });
-  return cases;
+  return subcommandWords()
+    .flatMap((w) => [[w], [w, "x"], ["-y", w], ["--timeout", "5s", w]])
+    .concat(READS, [["mod", "run", "sample", "--version", "--"]])
+    .map((args) => ({ group: "B", args, probes: {} }));
 }
 
 function groupC(): Case[] {

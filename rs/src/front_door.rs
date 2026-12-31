@@ -704,6 +704,21 @@ fn first_positional<'a>(rest: &'a [String], value_flags: &[&str]) -> Option<&'a 
     None
 }
 
+/// The options of `cat`, `read`, `tail` and `head` that take a value.
+const READ_VALUES: [&str; 11] = [
+    "-n",
+    "--last",
+    "--head",
+    "--range",
+    "--before-line",
+    "--limit",
+    "--cwd",
+    "--until",
+    "--fail-on",
+    "--count",
+    "--timeout",
+];
+
 /// Whether `args` is a subcommand invocation handled natively by Rust.
 ///
 /// Mirrors `isNativeSubcommand` in `ts/frontDoor/reference.ts`:
@@ -747,30 +762,13 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
         "ps" => !rest
             .iter()
             .any(|a| matches!(a.as_str(), "--procs" | "--remote") || a.starts_with("--remote=")),
-        "cat" | "read" | "tail" | "head" => !rest.iter().any(|a| {
-            matches!(
-                a.as_str(),
-                "-f" | "--follow"
-                    | "--until"
-                    | "--fail-on"
-                    | "--count"
-                    | "--regex"
-                    | "-i"
-                    | "--ignore-case"
-                    | "--timeout"
-                    | "--match-backlog"
-                    | "-q"
-                    | "--quiet"
-                    | "--reconnect-timeout"
-                    | "--remote"
-            ) || a.starts_with("--until=")
-                || a.starts_with("--fail-on=")
-                || a.starts_with("--count=")
-                || a.starts_with("--timeout=")
-                || a.starts_with("--reconnect-timeout=")
-                || a.starts_with("--remote=")
-                || (!a.starts_with('-') && looks_like_remote_token(a))
-        }),
+        "cat" | "read" | "tail" | "head" => {
+            !rest.iter().any(|a| {
+                matches!(a.as_str(), "--regex" | "--reconnect-timeout" | "--remote")
+                    || a.starts_with("--reconnect-timeout=")
+                    || a.starts_with("--remote=")
+            }) && !first_positional(rest, &READ_VALUES).is_some_and(looks_like_remote_token)
+        }
         "result" if rest.first().is_some_and(|a| a == "set") => true,
         "status" | "result" | "note" => !rest.iter().any(|a| {
             a == "--remote"
@@ -2495,6 +2493,9 @@ not json
             &["status", "alpha", "--watch", "--interval=1"][..],
             &["result", "alpha", "--wait"][..],
             &["result", "set", "https://example.com"][..],
+            &["tail", "-f", "alpha", "--plain"][..],
+            &["tail", "alpha", "--until", "url: http://x", "--fail-on=a@b"][..],
+            &["cat", "--range", "10:12", "alpha"][..],
         ] {
             assert!(
                 is_native_subcommand(&s(args)),
@@ -2523,6 +2524,9 @@ not json
             &["serve", "status", "--json"][..],
             &["status", "alpha", "--wait", "--remote", "host-a"][..],
             &["result", "https://example.com", "--wait"][..],
+            &["tail", "alpha", "--until", "a.b", "--regex"][..],
+            &["tail", "-n", "5", "host:alpha", "-f"][..],
+            &["cat", "--", "a@b"][..],
         ] {
             assert!(
                 !is_native_subcommand(&s(args)),
