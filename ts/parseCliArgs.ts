@@ -144,7 +144,7 @@ export function buildParser(argv: string[], supportedClis?: readonly string[]) {
     .option("profile", {
       type: "string",
       requiresArg: true,
-      description: "Match one registered Codex alias or email (case-insensitive substring)",
+      description: "Select a Claude or agy profile name, or a registered Codex alias or email",
     })
     .option("auto", {
       type: "string",

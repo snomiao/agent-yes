@@ -1671,6 +1671,8 @@ export function helpText(managerCommands = true): string {
   return (
     `ay - agent-yes CLI: a meta-harness for agent harnesses\n` +
     `\n` +
+    `  ay --profile=NAME claude|agy|codex   local login with shared conversation history\n` +
+    `  ay mod run profile --help            login and profile module controls\n` +
     `  ay [--profile=QUERY] codex-cloud     live Codex Cloud terminal (codex for local)\n` +
     `  ay auth profiles codex --help        register, select and inspect Codex logins\n` +
     `Management:\n` +

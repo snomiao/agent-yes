@@ -209,8 +209,11 @@ if (
   console.error("Use a single nonempty --profile selector");
   process.exit(1);
 }
-if (config.profile !== undefined && !["codex", "codex-cloud"].includes(config.cli)) {
-  console.error("--profile requires codex or codex-cloud");
+if (
+  config.profile !== undefined &&
+  !["codex", "codex-cloud", "claude", "agy"].includes(config.cli)
+) {
+  console.error("--profile requires claude, agy, codex or codex-cloud");
   process.exit(1);
 }
 const { loadCascadingConfig } = await import("./configLoader.ts");
@@ -344,6 +347,7 @@ if (config.useRust) {
     const rustArgs =
       streamLaunch && needsStreamSep
         ? [
+            ...(config.profile ? [`--profile=${config.profile}`] : []),
             `--cli=${config.cli}`,
             ...(config.skipPermissions ? ["-y"] : []),
             ...(config.resume ? ["-c"] : []),
@@ -542,6 +546,11 @@ if (config.useRust) {
 
     await new Promise(() => {}); // Never resolves, exits via child.on("exit")
   }
+}
+
+if (config.profile !== undefined && config.cli !== "codex-cloud") {
+  console.error("Local --profile requires the native Rust runner.");
+  process.exit(1);
 }
 
 // TypeScript stream fallback (when --no-rust is set or Rust binary is unavailable).

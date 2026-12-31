@@ -13,7 +13,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const HELP: &str = "ay mod add codex-cloud       restore the bundled command
+const HELP: &str = "ay mod run profile --help   local login profiles (bundled)
+ay mod add|rm profile       enable or disable local profile selection
+ay mod add|rm profile-claude|profile-agy|profile-codex
+ay mod add codex-cloud       restore the bundled command
 ay mod rm codex-cloud        disable it until restored
 ay mod add weblm             install the experimental read-only Claude Cloud reader
 ay mod update weblm          install this release's reader snapshot
@@ -113,6 +116,58 @@ pub(crate) fn require_cloud() -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn require_profile(name: &str) -> Result<()> {
+    ensure!(
+        crate::profile::MODS.contains(&name),
+        "Unknown profile module"
+    );
+    ensure!(
+        !store()?.join(format!("{name}.disabled")).try_exists()?,
+        "{name} is disabled. Restore it with ay mod add {name}"
+    );
+    Ok(())
+}
+
+fn profile_command(dir: &Path, args: &[OsString]) -> Result<Option<i32>> {
+    if args == ["ls"] {
+        for name in crate::profile::MODS {
+            if !dir.join(format!("{name}.disabled")).try_exists()? {
+                println!("{name}  bundled");
+            }
+        }
+    }
+    let Some(name) = args
+        .get(1)
+        .and_then(|v| v.to_str())
+        .filter(|s| crate::profile::MODS.contains(s))
+    else {
+        return Ok(None);
+    };
+    let marker = dir.join(format!("{name}.disabled"));
+    match (args[0].to_str(), &args[2..]) {
+        (Some("run"), rest) => return crate::profile::run(name, rest).map(Some),
+        (Some("rm"), []) => {
+            std::fs::create_dir_all(dir)?;
+            if let Err(e) = std::fs::File::create_new(marker) {
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(e.into());
+                }
+            }
+            println!("disabled {name}");
+        }
+        (Some("add"), []) => {
+            if let Err(e) = std::fs::remove_file(marker) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(e.into());
+                }
+            }
+            println!("enabled {name}");
+        }
+        _ => bail!("Use ay mod add, rm or run with bundled profile modules"),
+    }
+    Ok(Some(0))
+}
+
 fn shortcut(name: &str) -> bool {
     if name == "codex-cloud" {
         // Even when disabled, never let a command become a prompt.
@@ -199,6 +254,9 @@ pub fn dispatch(role: &Role) -> Result<Option<i32>> {
         return Ok(Some(0));
     }
     let dir = store()?;
+    if let Some(code) = profile_command(&dir, &args)? {
+        return Ok(Some(code));
+    }
     if args == ["ls"] && !disabled(&dir)? && !entry(&dir, "codex-cloud").try_exists()? {
         println!("codex-cloud  bundled");
     }

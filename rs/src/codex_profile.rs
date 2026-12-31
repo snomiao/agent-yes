@@ -100,7 +100,10 @@ async fn verify(account: &Profile) -> Result<()> {
 
 pub async fn select(cli: &str, query: Option<&str>, config: &CliConfig) -> Result<Option<Profile>> {
     if !matches!(cli, "codex" | "codex-cloud") {
-        ensure!(query.is_none(), "--profile requires codex or codex-cloud");
+        ensure!(
+            query.is_none(),
+            "--profile requires claude, agy, codex or codex-cloud"
+        );
         return Ok(None);
     }
     let file = dirs::home_dir()
@@ -114,6 +117,9 @@ pub async fn select(cli: &str, query: Option<&str>, config: &CliConfig) -> Resul
     let Some(account) = resolve(registry, query)? else {
         return Ok(None);
     };
+    if cli == "codex" {
+        crate::profile::require(cli)?;
+    }
     ensure!(
         cli != "codex-cloud" || account.kind == Kind::ChatGpt,
         "Codex Cloud requires a ChatGPT profile. API keys are local only"

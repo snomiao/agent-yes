@@ -90,6 +90,7 @@ export async function runModuleCommand(args: string[], replaceCli = false): Prom
       process.platform !== "darwin" &&
       process.platform !== "linux" &&
       args[1] !== "codex-cloud" &&
+      !["profile", "profile-claude", "profile-agy", "profile-codex"].includes(args[1] ?? "") &&
       args[0] !== "ls"
     ) {
       throw new Error("native commands require macOS or a dynamically linked Linux runner");

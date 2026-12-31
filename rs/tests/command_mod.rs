@@ -158,11 +158,11 @@ impl Lab<'_> {
         self.check_weblm(v1);
         assert_eq!(
             self.call(&["mod", "ls"], 0).stdout,
-            b"codex-cloud  bundled\n"
+            b"profile  bundled\nprofile-codex  bundled\nprofile-claude  bundled\nprofile-agy  bundled\ncodex-cloud  bundled\n"
         );
         self.call(&["codex-cloud", "--help"], 0);
         self.call(&["mod", "rm", "codex-cloud"], 0);
-        assert!(self.call(&["mod", "ls"], 0).stdout.is_empty());
+        assert_eq!(self.call(&["mod", "ls"], 0).stdout,b"profile  bundled\nprofile-codex  bundled\nprofile-claude  bundled\nprofile-agy  bundled\n");
         self.call(&["codex-cloud", "ls"], 1);
         self.call(&["mod", "run", "codex-cloud", "--help"], 1);
         self.call(&["mod", "add", "codex-cloud"], 0);
@@ -246,7 +246,7 @@ impl Lab<'_> {
         self.call(&["mod", "run", "sample"], 1);
         assert_eq!(
             self.call(&["mod", "ls"], 0).stdout,
-            b"codex-cloud  bundled\n"
+            b"profile  bundled\nprofile-codex  bundled\nprofile-claude  bundled\nprofile-agy  bundled\ncodex-cloud  bundled\n"
         );
     }
 }
@@ -346,4 +346,25 @@ fn catalog_cannot_redirect_to_another_file() {
     .unwrap();
     let bad = lab.call(&["mod", "run", "sample"], 1);
     assert!(String::from_utf8_lossy(&bad.stderr).contains("unsafe snapshot"));
+}
+
+#[test]
+fn profile_dependencies_are_checked_on_each_invocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let lab = Lab {
+        home: dir.path(),
+        program: BIN.into(),
+    };
+    lab.call(&["mod", "run", "profile", "--help"], 0);
+    lab.call(&["mod", "rm", "profile-agy"], 0);
+    lab.call(&["mod", "run", "profile", "status", "agy", "example"], 1);
+    let listing = String::from_utf8(lab.call(&["mod", "ls"], 0).stdout).unwrap();
+    assert!(!listing.contains("profile-agy"));
+    assert!(listing.contains("profile-claude"));
+    lab.call(&["mod", "add", "profile-agy"], 0);
+    lab.call(&["mod", "run", "profile-agy", "--help"], 0);
+    lab.call(&["mod", "rm", "profile"], 0);
+    lab.call(&["mod", "run", "profile", "--help"], 1);
+    lab.call(&["mod", "add", "profile"], 0);
+    lab.call(&["mod", "run", "profile", "--help"], 0);
 }
