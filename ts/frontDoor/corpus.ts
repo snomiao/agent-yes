@@ -191,6 +191,8 @@ function subcommandWords(): string[] {
 
 /** Where an option decides who answers, or its value looks like another machine. */
 const READS = [
+  ["ls", "-w", "x"],
+  ["ls", "--watch", "--interval=1", "--hosts"],
   ["tail", "-f", "x"],
   ["tail", "x", "--until", "a: b", "--fail-on", "a@b", "--timeout", "5m", "--count", "2"],
   ["tail", "x", "--until=a:b", "-i", "-q", "--match-backlog"],

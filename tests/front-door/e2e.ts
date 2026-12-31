@@ -238,6 +238,8 @@ export interface RunOptions {
   rawVariable?: boolean;
   /** Stop waiting for a probe: for runs that start no agent. */
   noAgent?: boolean;
+  /** The command removes `cwd`: no file is put there, as it could arrive while `rm` is at work. */
+  removesCwd?: boolean;
   timeoutMs?: number;
   /**
    * The banner measurement: give the command a FIFO as stdout (`… | cat`)
@@ -342,15 +344,8 @@ export async function runOnce(o: RunOptions): Promise<RunResult> {
   const probeFile = path.join(o.cwd, "probe.json");
   for (;;) {
     if (!started && existsSync(pidFile)) started = Number(readFileSync(pidFile, "utf8")) || 0;
-    // (A run may remove its own working directory: the hand-back matrix's cwd-gone
-    // row. It can go between the check and the write; macOS then fails the open
-    // with EINVAL.)
-    if (started && existsSync(o.cwd) && !existsSync(path.join(o.cwd, "stop-pid")))
-      try {
-        writeFileSync(path.join(o.cwd, "stop-pid"), String(started));
-      } catch (e) {
-        if (existsSync(o.cwd)) throw e;
-      }
+    if (started && !o.removesCwd && !existsSync(path.join(o.cwd, "stop-pid")))
+      writeFileSync(path.join(o.cwd, "stop-pid"), String(started));
     if (done) break;
     if (
       !o.noAgent &&
@@ -1480,6 +1475,7 @@ export async function handBackMatrix(
         rawArgs: row.raw === "args",
         rawVariable: row.raw === "variable",
         noAgent: expected !== null,
+        removesCwd: row.removeCwd,
         timeoutMs: 60_000,
       });
     } finally {

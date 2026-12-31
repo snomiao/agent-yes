@@ -6,6 +6,7 @@
 //! returning [`CliOutcome::HandBack`] whenever a remote flag, remote alias, or
 //! interactive TTY picker is needed.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
@@ -36,6 +37,7 @@ mod follow;
 mod hist;
 pub(crate) mod js;
 mod screen;
+mod watch;
 
 use js::{Js, JsObj};
 
@@ -147,8 +149,11 @@ pub(crate) fn now_ms() -> i64 {
 
 /// `(await stat(path)).mtimeMs`: milliseconds, with the fraction.
 fn file_mtime_ms(path: &str) -> Option<f64> {
-    let modified = fs::metadata(path).ok()?.modified().ok()?;
-    let at = modified.duration_since(UNIX_EPOCH).ok()?;
+    mtime_ms(&fs::metadata(path).ok()?)
+}
+
+fn mtime_ms(file: &fs::Metadata) -> Option<f64> {
+    let at = file.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some(at.as_secs() as f64 * 1000.0 + f64::from(at.subsec_nanos()) / 1e6)
 }
 
@@ -1650,10 +1655,13 @@ fn stuck_threshold_ms() -> f64 {
         .unwrap_or(STUCK_THRESHOLD_MS)
 }
 
+fn was_quiet_long(mtime: Option<f64>) -> bool {
+    mtime.is_some_and(|at| now_ms() as f64 - at >= stuck_threshold_ms())
+}
+
 /// `isAgentStuck`: long silent, with a busy marker still on screen.
 fn is_stuck(rec: &EnrichedRecord, screen: Option<&[String]>, mtime: Option<f64>) -> bool {
-    let quiet = mtime.is_some_and(|at| now_ms() as f64 - at >= stuck_threshold_ms());
-    quiet
+    was_quiet_long(mtime)
         && screen.is_some_and(|lines| {
             screen::patterns(&rec.record.cli).is_some_and(|p| screen::is_working(lines, &p.working))
         })
@@ -1663,8 +1671,30 @@ fn pending_question(rec: &EnrichedRecord, screen: Option<&[String]>) -> Option<V
     screen::needs_input(screen?, &screen::patterns(&rec.record.cli)?)
 }
 
+type Drawn = (Option<f64>, u64, Option<Vec<String>>);
+
+/// Drawn once for each state of the log: a watch or a wait asks again and again.
 fn read_screen(rec: &EnrichedRecord) -> Option<Vec<String>> {
-    render_tail_lines(rec.log_file()?, SCREEN_TAIL_BYTES, SCREEN_TAIL_ROWS)
+    thread_local! {
+        static DRAWN: RefCell<HashMap<String, Drawn>> = RefCell::default();
+    }
+    let log = rec.log_file()?;
+    let file = fs::metadata(log).ok()?;
+    let (mtime, len) = (mtime_ms(&file), file.len());
+    DRAWN.with(|drawn| {
+        let mut drawn = drawn.borrow_mut();
+        if let Some((at, of, screen)) = drawn.get(log) {
+            if (*at, *of) == (mtime, len) {
+                return screen.clone();
+            }
+        }
+        let screen = render_tail_lines(log, SCREEN_TAIL_BYTES, SCREEN_TAIL_ROWS);
+        if drawn.len() > 1000 {
+            drawn.clear(); // Most of them are of agents that are gone.
+        }
+        drawn.insert(log.to_string(), (mtime, len, screen.clone()));
+        screen
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -1983,8 +2013,10 @@ fn terminal_width() -> Native<usize> {
 // ---------------------------------------------------------------------------
 
 const LS: Shape = Shape {
-    flags: &["--all", "--active", "--json", "--latest", "--local"],
-    texts: &["--idle-over", "--cwd"],
+    flags: &[
+        "--all", "--active", "--json", "--latest", "--local", "--watch", "-w",
+    ],
+    texts: &["--idle-over", "--cwd", "--interval"],
     counts: &[],
 };
 
@@ -2065,23 +2097,30 @@ fn list(args: &[String]) -> Native<i32> {
         }
     };
 
+    let watches = argv.has("--watch") || argv.has("-w");
+    if idle_over_ms.is_some() && watches {
+        write_stderr("ay ls: --idle-over does not combine with --hosts or --watch\n");
+        return Ok(2);
+    }
+
     let keyword = argv.keyword();
     let aliases = configured_remote_aliases();
     stay_local(keyword.as_deref(), &aliases)?;
+    let opts = ListOpts {
+        all: argv.has("--all"),
+        active: argv.has("--active"),
+        latest,
+        cwd_scope: argv.cwd_scope(),
+    };
+    if watches {
+        return watch::watch(keyword.as_deref(), &opts, &argv);
+    }
     if !argv.has("--local") && !latest && !json_out && !aliases.is_empty() {
         return Err(OnlyJs);
     }
 
     let now = now_ms();
-    let mut records = list_records(
-        keyword.as_deref(),
-        &ListOpts {
-            all: argv.has("--all"),
-            active: argv.has("--active"),
-            latest,
-            cwd_scope: argv.cwd_scope(),
-        },
-    )?;
+    let mut records = list_records(keyword.as_deref(), &opts)?;
     let last_active: HashMap<u32, f64> = records
         .iter()
         .map(|r| (r.record.pid, derive_last_active_at(&r.record)))
@@ -3066,10 +3105,7 @@ fn status(args: &[String]) -> Native<i32> {
             printed = Some(view);
             let mut line = JsObj::new().with("ts", now_ms());
             line.spread(snapshot);
-            let line = format!("{}\n", Js::Obj(line).stringify());
-            if write_out(line.as_bytes()).is_err() {
-                return Ok(1); // Nobody reads it any more.
-            }
+            follow::print(&format!("{}\n", Js::Obj(line).stringify()), None);
         }
         if std::mem::take(&mut first) {
             end_on_ctrl_c();
@@ -4091,7 +4127,10 @@ mod tests {
             assert_eq!(run_ls(&["--help".into()]), CliOutcome::HandBack);
 
             // Remote / streaming flags hand back
-            assert_eq!(run_ls(&["--watch".into()]), CliOutcome::HandBack);
+            assert_eq!(
+                run_ls(&["--watch".into(), "--interval=soon".into()]),
+                CliOutcome::HandBack
+            );
             assert_eq!(run_ls(&["--hosts".into()]), CliOutcome::HandBack);
             assert_eq!(run_ls(&["--all-remotes".into()]), CliOutcome::HandBack);
             assert_eq!(run_ls(&["--all-hosts".into()]), CliOutcome::HandBack);
@@ -4131,7 +4170,7 @@ mod tests {
             );
             assert_eq!(
                 run_ls(&["--idle-over".into(), "1h".into(), "--watch".into()]),
-                CliOutcome::HandBack
+                CliOutcome::Exit(2)
             );
         });
     }

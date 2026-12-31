@@ -180,7 +180,7 @@ fn quoted(text: &str) -> String {
 
 /// Prints for whoever reads. When nobody does any more, that is the end, and of
 /// a wait not the one it waited for, unless that has come already.
-fn print(text: &str, until: Option<&Until>) {
+pub(super) fn print(text: &str, until: Option<&Until>) {
     let Err(error) = write_out(text.as_bytes()) else {
         return;
     };
@@ -452,9 +452,13 @@ fn without_controls(text: &str) -> String {
 
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
+pub(super) fn was_stopped() -> bool {
+    STOPPED.load(Ordering::Relaxed)
+}
+
 /// Ctrl-C, SIGTERM and SIGHUP end a follower in good order, with `code` at the
 /// latest: it can be stuck where nobody reads what it prints.
-fn end_on_signals(code: i32) {
+pub(super) fn end_on_signals(code: i32) {
     let mut runtime = tokio::runtime::Builder::new_current_thread();
     let Ok(runtime) = runtime.enable_all().build() else {
         return;
@@ -584,7 +588,7 @@ pub(super) fn follow(
         if wait_ms.is_some_and(|ms| began.elapsed().as_secs_f64() * 1000.0 >= ms) {
             ended = Some(Outcome::TimedOut);
         }
-        if STOPPED.load(Ordering::Relaxed) {
+        if was_stopped() {
             ended = Some(Outcome::Stopped);
         }
         let is_there = follower.go_on();

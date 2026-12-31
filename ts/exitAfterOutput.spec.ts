@@ -8,6 +8,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { isReaderGone } from "./exitAfterOutput.ts";
 
 // What a reader gets depends on how a process ends, so these start real ones.
 const posix = process.platform !== "win32";
@@ -115,6 +116,12 @@ async function stalled(command: string[], signal?: NodeJS.Signals) {
 /** For sh: `script`, in which "$@" is the command. */
 const shell = (script: string, command: string[]) => ["sh", "-c", script, "sh", ...command];
 
+it("knows a reader that is gone from a disk that is full", () => {
+  const codes = ["EPIPE", "ECONNRESET", "EOF", "ENOSPC"];
+  const errors = codes.map((code) => Object.assign(new Error(code), { code }));
+  expect(errors.map(isReaderGone)).toEqual([true, true, true, false]);
+});
+
 describe.each(["bun", "node"])("a program that ends with exitAfterOutput, in %s", (runtime) => {
   const program = (...args: string[]) => [runtime, "writes.mjs", ...args];
   const there = it.skipIf(!has(runtime));
@@ -195,9 +202,24 @@ describe.skipIf(!has("bun"))("ay", () => {
     30_000,
   );
 
-  it.skipIf(!fs.existsSync("/dev/full"))("ls --json says that the disk is full", async () => {
-    const { code, stderr } = await start(shell(`"$@" > /dev/full`, ay("ls", "--json"))).read();
-    expect([code, stderr]).toEqual([1, expect.stringContaining("ENOSPC")]);
+  it
+    .skipIf(!fs.existsSync("/dev/full"))
+    .each([["ls --json"], ["ls --watch"], [`status ${ASKS} --watch`], [`tail -f ${LOG}`]])(
+    "%s says that the disk is full",
+    async (words) => {
+      const command = shell(`"$@" > /dev/full`, ay(...words.split(" ")));
+      const { code, stderr } = await start(command).read();
+      expect([code, stderr]).toEqual([1, expect.stringMatching(/ENOSPC|No space left/i)]);
+    },
+    30_000,
+  );
+
+  it.skipIf(!posix)("goes on with a watch that the binary began, and does not say so", async () => {
+    const script = `AGENT_YES_WAITED='{"agents":[]}' exec "$@"`;
+    const { child, read } = start(shell(script, ay("ls", "--watch")));
+    child.stdout!.once("data", () => child.kill("SIGINT"));
+    const { code, stderr } = await read();
+    expect([code, stderr]).toEqual([0, ""]);
   });
 
   it.skipIf(!posix)("does not say that it found what it did not, when nobody reads", async () => {
@@ -207,36 +229,56 @@ describe.skipIf(!has("bun"))("ay", () => {
     expect((await start(shell(script, until)).read()).stderr).toContain("code 2\n");
   });
 
+  // Now it works, and now it asks.
+  const SCREENS = ["(esc to interrupt)", "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No"].map(
+    (screen) => `\x1b[2J\x1b[H${screen}`,
+  );
   const channel = `"$@" ch mk alpha; "$@" ch send alpha "$(head -c 99999 /dev/zero | tr '\\0' x)"`;
   it.skipIf(!posix).each([
-    ["tail -f", "log", 0],
-    ["tail --until never", "log", 2],
-    ["tail --until more", "log", 0],
-    ["tail --until more", "asks", 0],
-    ["tail --until more", "one on another machine", 0],
+    [`tail -f ${LOG} -n 2`, 0, ["more"]],
+    [`tail --until never ${LOG} -n 2`, 2, ["more"]],
+    [`tail --until more ${LOG} -n 2`, 0, ["more"]],
+    [`tail --until more ${ASKS} -n 2`, 0, ["more"]],
+    ["tail --until more REMOTE -n 2", 0, ["more"]],
+    [`status ${LOG} --watch --interval 0.5`, 0, SCREENS],
+    [`ls ${LOG} --watch`, 0, SCREENS],
   ])(
-    "%s (%s) ends with its reader, and only a wait that found nothing says so",
-    async (words, agent, code) => {
+    "%s ends with its reader, and only a wait that found nothing says so",
+    async (words, code, texts) => {
+      let i = 0;
+      const next = () => `${texts[i++ % texts.length]}\r\n`;
+      const writes = setInterval(() => {
+        const text = next();
+        for (const log of ["log", "asks"])
+          fs.appendFileSync(path.join(dir, `${log}.raw.log`), text);
+      }, 700);
       const machine = http.createServer((_, response) => {
-        const more = `data: ${JSON.stringify("more\n")}\n\n`;
-        const writes = setInterval(() => response.write(more), 300);
-        response.on("close", () => clearInterval(writes));
+        const more = setInterval(() => response.write(`data: ${JSON.stringify(next())}\n\n`), 300);
+        response.on("close", () => clearInterval(more));
       });
       await once(machine.listen(0, "127.0.0.1"), "listening");
       const { port } = machine.address() as AddressInfo;
-      const local: Record<string, string> = { log: LOG, asks: ASKS };
-      const name = local[agent] ?? `token@127.0.0.1:${port}:beta`;
+      const args = words.replace("REMOTE", `token@127.0.0.1:${port}:beta`).split(" ");
       const script = `("$@"; echo "code $?" >&2) | head -n 1`;
-      const { read } = start(shell(script, ay(...words.split(" "), name, "-n", "2")));
-      const writes = setInterval(() => {
-        if (agent in local) fs.appendFileSync(path.join(dir, `${agent}.raw.log`), "more\r\n");
-      }, 300);
-      const { stderr } = await read().finally(() => {
-        clearInterval(writes);
-        machine.closeAllConnections();
-        machine.close();
-      });
+      const { stderr } = await start(shell(script, ay(...args)))
+        .read()
+        .finally(() => {
+          clearInterval(writes);
+          machine.closeAllConnections();
+          machine.close();
+        });
       expect(stderr).toContain(`code ${code}\n`);
+    },
+    30_000,
+  );
+
+  it.skipIf(!posix)(
+    "ch tail -f ends with its reader",
+    async () => {
+      const sends = `for i in 1 2 3 4 5 6; do sleep 1; "$@" ch send alpha "$i"; done`;
+      const reads = `("$@" ch tail alpha -f; echo "code $?" >&2) | head -n 1`;
+      const script = `"$@" ch mk alpha >&2; (${sends}) > /dev/null 2>&1 & ${reads}`;
+      expect((await start(shell(script, ay())).read()).stderr).toContain("code 0\n");
     },
     30_000,
   );
