@@ -7,6 +7,7 @@ import {
   DEFAULT_PACE,
   paceDecision,
   publishUsagePace,
+  readActiveUsagePace,
   readPacePolicy,
   setPacePolicy,
   usageRetryAllowed,
@@ -210,6 +211,76 @@ describe("workspace admission pacing", () => {
       await publishUsagePace(cwd);
       expect(usageRetryAllowed(cwd, "codex", 0)).toBe(true);
       await waitForUsagePace(cwd, "codex");
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("readActiveUsagePace returns remaining wait only when validUntil and notBefore are in the future", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "ay-pace-active-"));
+    try {
+      const now = 1_700_000_000_000;
+      expect(readActiveUsagePace("", "codex", now)).toBeNull();
+      expect(readActiveUsagePace(cwd, "codex", now)).toBeNull();
+      expect(readActiveUsagePace(cwd, "bash", now)).toBeNull();
+
+      const usagePath = path.join(cwd, ".agent-yes", "usage");
+      await mkdir(usagePath, { recursive: true });
+      const file = path.join(usagePath, "runtime-codex.json");
+
+      // Active hold: validUntil > now && notBefore > now
+      await writeFile(
+        file,
+        JSON.stringify({ validUntil: now + 60_000, notBefore: now + 42_000, minIntervalMs: 5000 }),
+      );
+      expect(readActiveUsagePace(cwd, "codex", now)).toEqual({
+        waitMs: 42_000,
+        notBefore: now + 42_000,
+      });
+
+      // Default `now` parameter (Date.now()) works for a live hold
+      const liveNow = Date.now();
+      await writeFile(
+        file,
+        JSON.stringify({
+          validUntil: liveNow + 60_000,
+          notBefore: liveNow + 30_000,
+          minIntervalMs: 5000,
+        }),
+      );
+      const liveHold = readActiveUsagePace(cwd, "codex");
+      expect(liveHold).not.toBeNull();
+      expect(liveHold!.waitMs).toBeGreaterThan(0);
+
+      // JSON null payload
+      await writeFile(file, "null");
+      expect(readActiveUsagePace(cwd, "codex", now)).toBeNull();
+
+      // Missing / non-finite validUntil
+      await writeFile(file, JSON.stringify({ notBefore: now + 42_000, minIntervalMs: 5000 }));
+      expect(readActiveUsagePace(cwd, "codex", now)).toBeNull();
+
+      // Missing / non-finite notBefore
+      await writeFile(file, JSON.stringify({ validUntil: now + 60_000, minIntervalMs: 5000 }));
+      expect(readActiveUsagePace(cwd, "codex", now)).toBeNull();
+
+      // Expired validUntil -> inactive
+      await writeFile(
+        file,
+        JSON.stringify({ validUntil: now - 1, notBefore: now + 42_000, minIntervalMs: 5000 }),
+      );
+      expect(readActiveUsagePace(cwd, "codex", now)).toBeNull();
+
+      // Elapsed notBefore -> inactive
+      await writeFile(
+        file,
+        JSON.stringify({ validUntil: now + 60_000, notBefore: now - 1, minIntervalMs: 5000 }),
+      );
+      expect(readActiveUsagePace(cwd, "codex", now)).toBeNull();
+
+      // Corrupt JSON -> never throws
+      await writeFile(file, "{bad");
+      expect(readActiveUsagePace(cwd, "codex", now)).toBeNull();
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

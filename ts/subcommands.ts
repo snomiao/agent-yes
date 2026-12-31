@@ -7554,6 +7554,79 @@ export function blockedPromptHint(pid: number, numberedMenu = true): string {
   );
 }
 
+function formatCompactQueueDuration(ms: number, ceilSeconds = false): string {
+  const secs = ceilSeconds ? Math.max(1, Math.ceil(ms / 1000)) : Math.max(0, Math.floor(ms / 1000));
+  if (secs < 60) return `${secs}s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)}m`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)}h`;
+  return `${Math.floor(secs / 86400)}d`;
+}
+
+/**
+ * Format the `ay send` park reason when a send queues behind already-pending
+ * items so the caller immediately sees queue depth, head age, and any active
+ * blocker (usage pacing or target prompt).
+ */
+export function formatQueuedBehindReason(
+  info: {
+    count: number;
+    headQueuedAt?: number | null;
+    usagePace?: { waitMs: number; notBefore: number } | null;
+    parkedAtPrompt?: boolean;
+  },
+  now = Date.now(),
+): string {
+  const countPart = `${info.count} ${info.count === 1 ? "message" : "messages"} queued ahead`;
+  const agePart =
+    typeof info.headQueuedAt === "number" && Number.isFinite(info.headQueuedAt)
+      ? `, oldest ${formatCompactQueueDuration(Math.max(0, now - info.headQueuedAt))} ago`
+      : "";
+  const blockers: string[] = [];
+  if (info.usagePace && info.usagePace.waitMs > 0) {
+    blockers.push(
+      `usage-paced for ${formatCompactQueueDuration(info.usagePace.waitMs, true)} (until ${new Date(info.usagePace.notBefore).toISOString()})`,
+    );
+  }
+  if (info.parkedAtPrompt) {
+    blockers.push("waiting on target prompt");
+  }
+  const blockerPart = blockers.length ? `; ${blockers.join("; ")}` : "";
+  return `earlier messages to this agent are still queued (${countPart}${agePart}${blockerPart})`;
+}
+
+/**
+ * Best-effort, non-blocking enrichment of the queued-behind park reason.
+ * Never throws or blocks a send if pending metadata or runtime usage state is unreadable.
+ */
+export async function describeQueuedBehind(
+  record: { pid: number; cli: string; cwd?: string },
+  pendingNames: string[],
+  parkedAtPrompt: boolean,
+  now = Date.now(),
+): Promise<string> {
+  const head = pendingNames[0]
+    ? await readPending(record.pid, pendingNames[0]).catch(() => null)
+    : null;
+  let usagePace: { waitMs: number; notBefore: number } | null = null;
+  if (record.cwd) {
+    try {
+      const { readActiveUsagePace } = await import("./usagePace.ts");
+      usagePace = readActiveUsagePace(record.cwd, record.cli, now);
+    } catch {
+      usagePace = null;
+    }
+  }
+  return formatQueuedBehindReason(
+    {
+      count: pendingNames.length,
+      headQueuedAt: head?.queuedAt ?? null,
+      usagePace,
+      parkedAtPrompt: parkedAtPrompt || Boolean(head?.parkedAtPrompt),
+    },
+    now,
+  );
+}
+
 /**
  * `ay send` exit status when the body was written to the target's input but
  * there is no readable screen to confirm it was submitted (no log recorded,
@@ -9237,13 +9310,19 @@ async function cmdSend(
             }
             // Behind a prompt-parked message: drain on the same terms once it clears. Decided
             // independently of parkReason (the typing guard may already have set one).
-            const queuedBehind = (await listPending(record.pid)).length > 0;
+            const pendingNames = await listPending(record.pid);
+            const queuedBehind = pendingNames.length > 0;
             if (queuedBehind && (await pendingParkedAtPrompt(record.pid))) inheritPromptPark = true;
             // This send parks at a prompt behind an earlier head that parked for another
             // reason: the head waits for the prompt too, or it would drain into it.
             if (queuedBehind && blockedAtPrompt) await markPendingParkedAtPrompt(record.pid);
-            if (!parkReason && queuedBehind)
-              parkReason = "earlier messages to this agent are still queued";
+            if (!parkReason && queuedBehind) {
+              parkReason = await describeQueuedBehind(
+                record,
+                pendingNames,
+                inheritPromptPark,
+              ).catch(() => "earlier messages to this agent are still queued");
+            }
             if (!parkReason) {
               if (record.cli === "agy") await ensureAgyComposerFocus(record, fifoPath);
               const composer = await readComposerState(record);
