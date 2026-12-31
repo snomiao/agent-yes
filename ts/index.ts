@@ -13,7 +13,7 @@ import {
 import { homedir as codexUserHome } from "node:os";
 import { CodexRestart, RestartKeys } from "./resume/codexRestart.ts";
 import { ConptyModeFilter } from "./conptyModeFilter.ts";
-import { codexSubcommandIndex } from "./codexFlags.ts";
+import { codexSubcommandIndex, localCodexTui } from "./codexFlags.ts";
 import { randomBytes } from "node:crypto";
 import { QueuedImmediate } from "./queuedImmediate.ts";
 import { writeMarker } from "./stdinActivity.ts";
@@ -530,6 +530,8 @@ export default async function agentYes({
   }
 
   // Capture launch flags before adding a task, --continue or any injected text.
+  const checkCodexSocket =
+    cli === "codex" && (cliConf.binary ?? cli) === "codex" && localCodexTui(cliArgs, prompt);
   const restartBase = [...cliArgs];
 
   // The AGENT_YES_PID we INHERITED is the wrapper pid of the agent that spawned
@@ -709,34 +711,6 @@ export default async function agentYes({
       );
   }
 
-  let registryCliArgs = [...cliArgs];
-  // If possible pass prompt via cli args, its usually faster than stdin
-  if (prompt && cliConf.promptArg) {
-    const registryPrompt = pipeComposed ? originalPrompt : prompt;
-    if (cliConf.promptArg === "first-arg") {
-      // Codex subcommands (`exec`, `resume`) take the prompt AFTER them: `codex exec … <prompt>`,
-      // never `codex <prompt> exec …`.
-      cliArgs = withFirstArgPrompt(cli, cliArgs, prompt);
-      if (registryPrompt)
-        registryCliArgs = withFirstArgPrompt(cli, registryCliArgs, registryPrompt);
-      prompt = undefined; // clear prompt to avoid sending later
-    } else if (cliConf.promptArg === "last-arg") {
-      cliArgs = [...cliArgs, prompt];
-      if (registryPrompt) registryCliArgs = [...registryCliArgs, registryPrompt];
-      prompt = undefined; // clear prompt to avoid sending later
-    } else if (cliConf.promptArg.startsWith("--")) {
-      cliArgs = [cliConf.promptArg, prompt, ...cliArgs];
-      if (registryPrompt) registryCliArgs = [cliConf.promptArg, registryPrompt, ...registryCliArgs];
-      prompt = undefined; // clear prompt to avoid sending later
-    } else if (cliConf.promptArg === "typed") {
-      // Shell mode (bash/cmd/powershell): don't pass an argv (that would
-      // run-and-exit). Leave `prompt` set so it's typed into the interactive
-      // session at onStart, keeping the shell alive afterwards.
-    } else {
-      logger.warn(`Unknown promptArg format: ${cliConf.promptArg}`);
-    }
-  }
-
   // Opportunistic sweep: reap any process group leaked by an agent whose wrapper
   // died without cleanup, before we start a new one. See ts/reaper.ts.
   reaper.sweep().catch(() => {});
@@ -787,6 +761,54 @@ export default async function agentYes({
     }
   }
   if (selected) ptyEnv.CODEX_HOME = selected.home;
+  // A shared daemon breaks process ancestry for ay send. Keep restart
+  // arguments in sync and use the final profile home, including overrides.
+  if (checkCodexSocket && ptyEnv.AY_CODEX_SHARED_DAEMON !== "1" && process.platform !== "win32") {
+    const socket = path.resolve(
+      workingDir,
+      ptyEnv.CODEX_HOME || path.join(ptyEnv.HOME || codexUserHome(), ".codex"),
+      "app-server-control",
+      "app-server-control.sock",
+    );
+    if (
+      await stat(socket).then(
+        (s) => s.isSocket(),
+        () => false,
+      )
+    ) {
+      cliArgs = ["--no-daemon", ...cliArgs];
+      restartBase.unshift("--no-daemon");
+    }
+  }
+
+  let registryCliArgs = [...cliArgs];
+  // If possible pass prompt via cli args, its usually faster than stdin
+  if (prompt && cliConf.promptArg) {
+    const registryPrompt = pipeComposed ? originalPrompt : prompt;
+    if (cliConf.promptArg === "first-arg") {
+      // Codex subcommands (`exec`, `resume`) take the prompt AFTER them: `codex exec … <prompt>`,
+      // never `codex <prompt> exec …`.
+      cliArgs = withFirstArgPrompt(cli, cliArgs, prompt);
+      if (registryPrompt)
+        registryCliArgs = withFirstArgPrompt(cli, registryCliArgs, registryPrompt);
+      prompt = undefined; // clear prompt to avoid sending later
+    } else if (cliConf.promptArg === "last-arg") {
+      cliArgs = [...cliArgs, prompt];
+      if (registryPrompt) registryCliArgs = [...registryCliArgs, registryPrompt];
+      prompt = undefined; // clear prompt to avoid sending later
+    } else if (cliConf.promptArg.startsWith("--")) {
+      cliArgs = [cliConf.promptArg, prompt, ...cliArgs];
+      if (registryPrompt) registryCliArgs = [cliConf.promptArg, registryPrompt, ...registryCliArgs];
+      prompt = undefined; // clear prompt to avoid sending later
+    } else if (cliConf.promptArg === "typed") {
+      // Shell mode (bash/cmd/powershell): don't pass an argv (that would
+      // run-and-exit). Leave `prompt` set so it's typed into the interactive
+      // session at onStart, keeping the shell alive afterwards.
+    } else {
+      logger.warn(`Unknown promptArg format: ${cliConf.promptArg}`);
+    }
+  }
+
   // The agent runs in a PTY (a real terminal), so advertise terminal
   // capabilities. A console/daemon-spawned agent inherits an env with no TERM/
   // COLORTERM: neither the daemon (no controlling terminal) nor the recovered

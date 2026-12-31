@@ -2245,6 +2245,7 @@ pub const CODEX_BOOLEAN_FLAGS: &[&str] = &[
     "--last",
     "--all",
     "--no-alt-screen",
+    "--no-daemon",
     // `codex exec review`: review the working tree's uncommitted changes.
     "--uncommitted",
 ];
