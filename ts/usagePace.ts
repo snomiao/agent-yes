@@ -36,6 +36,33 @@ export function usageRetryAllowed(
     return true;
   }
 }
+
+/**
+ * Active runtime usage-pacing hold for `cli` in `cwd`, if any.
+ * Read-only and best-effort: returns null when pacing is inactive, expired,
+ * unsupported for `cli`, or unreadable.
+ */
+export function readActiveUsagePace(
+  cwd: string,
+  cli: string,
+  now = Date.now(),
+): { waitMs: number; notBefore: number } | null {
+  if (!cwd || !usageProvider(cli)) return null;
+  try {
+    const state = JSON.parse(readFileSync(path.join(usageDir(cwd), `runtime-${cli}.json`), "utf8"));
+    if (
+      !Number.isFinite(state?.validUntil) ||
+      state.validUntil <= now ||
+      !Number.isFinite(state?.notBefore) ||
+      state.notBefore <= now
+    ) {
+      return null;
+    }
+    return { waitMs: state.notBefore - now, notBefore: state.notBefore };
+  } catch {
+    return null;
+  }
+}
 export function usageProvider(cli: string): UsageProvider | null {
   return PROVIDERS.includes(cli as UsageProvider) ? (cli as UsageProvider) : null;
 }
