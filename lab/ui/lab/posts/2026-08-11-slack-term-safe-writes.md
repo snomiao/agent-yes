@@ -7,7 +7,7 @@ summary: slack-term is the agent-yes fleet's human-comms surface. Its confirm ga
 <p class="lede">An agent that can only read is a curiosity. An agent that can write into the
 channel where your colleagues work is either infrastructure or a hazard, and which one it is
 comes down to a handful of design decisions. <a
-href="https://github.com/snomiao/slack-term">slack-term</a> is the Slack CLI the agent-yes fleet
+href="https://github.com/snomiao/slack-hub">slack-term</a> is the Slack CLI the agent-yes fleet
 uses to talk to humans, and it is worth reading for one idea in particular: a confirmation code
 that <b>goes stale when the conversation moves</b>.</p>
 
