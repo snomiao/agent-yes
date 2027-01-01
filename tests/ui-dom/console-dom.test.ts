@@ -203,6 +203,85 @@ describe("console DOM behaviour", () => {
     }
   });
 
+  it("keeps rows and charts across live title changes, sorting and resource updates", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.addInitScript(() => {
+        // Drive the real list subscriber synchronously, without a polling race.
+        window.EventSource = class extends EventSource {
+          constructor(url: string | URL) {
+            super(url);
+            if (!String(url).includes("/api/ls/subscribe")) return;
+            this.close();
+            window.addEventListener("test-list", (ev) => {
+              this.dispatchEvent(new MessageEvent("message", { data: (ev as CustomEvent).detail }));
+            });
+          }
+        };
+      });
+      await page.goto(url);
+      await page.waitForSelector("#list .row");
+      const result = await page.evaluate(() => {
+        const list = document.querySelector("#list")!;
+        const send = (upsert: unknown[], full = false, remove: number[] = []) => {
+          const detail = JSON.stringify({ full, upsert, remove });
+          window.dispatchEvent(new CustomEvent("test-list", { detail }));
+        };
+        const agents = Array.from({ length: 64 }, (_, i) => ({
+          pid: 1000 + i,
+          cli: "codex",
+          cwd: "/repo/project-" + i,
+          title: "Work " + i,
+          status: i % 2 ? "idle" : "active",
+          started_at: 1700000000000 + i,
+          res: { bucket_secs: 60, cpu_seconds: Array(60).fill(1), rss: Array(60).fill(1000000) },
+        }));
+        send(agents, true);
+        const rows = [...list.querySelectorAll(".row")];
+        const changed = list.querySelector('[data-key="local#1000"]')!;
+        const sibling = list.querySelector('[data-key="local#1001"] .ctitle')!;
+        const chart = changed.querySelector<HTMLCanvasElement>("canvas.ioheat");
+        const before = chart?.toDataURL();
+        const renamed = { ...agents[0], title: "New <topic>" };
+        send([renamed]);
+        const title = changed.querySelector(".ctitle")?.textContent;
+        const sameChart = chart && changed.querySelector(".ioheat") === chart;
+        const firstOrder = [...list.querySelectorAll(".row")];
+        document.getElementById("sortbtn")!.click();
+        const reordered = [...list.querySelectorAll(".row")].some((e, i) => firstOrder[i] !== e);
+        const retained = rows.filter((row) => row.isConnected).length;
+        send([{ ...renamed, res: { ...agents[0]!.res, cpu_seconds: Array(60).fill(0) } }]);
+        const repainted = chart?.isConnected && chart.toDataURL() !== before;
+        const unchanged = sibling.isConnected;
+        send([{ ...renamed, res: null }], false, [1001]);
+        return {
+          title,
+          sameChart,
+          reordered,
+          retained,
+          repainted,
+          unchanged,
+          chartGone: !changed.querySelector(".ioheat"),
+          removed: !sibling.isConnected,
+          remaining: list.querySelectorAll(".row").length,
+        };
+      });
+      expect(result).toEqual({
+        title: "New <topic>",
+        sameChart: true,
+        reordered: true,
+        retained: 64,
+        repainted: true,
+        unchanged: true,
+        chartGone: true,
+        removed: true,
+        remaining: 63,
+      });
+    } finally {
+      await page.close();
+    }
+  });
+
   it("filters the list as you type (key:value and bare tokens)", async () => {
     const { ctx, page } = await openConsole(browser, url);
     try {
