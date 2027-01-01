@@ -1363,6 +1363,9 @@
       .ioheat {
         position: absolute;
         inset: 0;
+        width: 100%;
+        height: 100%;
+        image-rendering: pixelated;
         pointer-events: none;
         z-index: 0;
       }
@@ -2695,7 +2698,6 @@
         cliLabel,
         repoBranch,
         ident,
-        tagsFor,
         gitLabel,
         age,
         matches,
@@ -2704,7 +2706,6 @@
         rowTitle,
         isTransientTitle,
         fullIdent,
-        deviceCount,
         layeredRows,
         foldSummaries,
         sortEntries,
@@ -4256,9 +4257,15 @@
           }),
         );
         const sum = focusSummary(recs);
+        if (
+          peerTotal === sum.total &&
+          focusByKey.size === sum.byKey.size &&
+          [...sum.byKey].every(([k, n]) => focusByKey.get(k) === n)
+        ) {
+          return;
+        }
         focusByKey = sum.byKey;
         peerTotal = sum.total;
-        updateSummary();
         renderList();
       }
       // The ONE consolidated fleet summary in the header, replacing the separate
@@ -6121,10 +6128,6 @@ my.translate = async (text, lang) => {
         s.streaming = false;
       }
 
-      // Compact list is now the ONLY list view (one line per agent: dot + cli +
-      // title). The toggle button was removed — compact is always on.
-      const compactList = true;
-
       // Fold subagent trees: hide nested (sub)agent rows and roll each root's
       // hidden descendants into a summary chip. Folded BY DEFAULT (only "0" opts
       // out) so a busy fleet reads as a flat list of top-level agents at a glance.
@@ -6350,8 +6353,7 @@ my.translate = async (text, lang) => {
         const now = Date.now();
         const peers = focusByKey.get(e._key) || 0;
         const flash = e._key !== sel && (flashUntil.get(e._key) || 0) > now;
-        // Re-emit the message pulses too: renderList replaces rows wholesale, so a
-        // class the fast loop toggled on would be lost on the next render otherwise.
+        // Keep the live pulse classes when a row moves or returns after filtering.
         const sent = (sendFlashUntil.get(e._key) || 0) > now;
         const recv = (recvFlashUntil.get(e._key) || 0) > now;
         return (
@@ -6376,45 +6378,65 @@ my.translate = async (text, lang) => {
           : "";
       }
 
-      // Build the low-contrast oklch heatmap backdrop for one agent row, from the
-      // SERVER-side per-agent resource window (`entry.res`, fed by ayrs' sampler —
-      // CPU-seconds, RSS and process count per bucket, one point per minute-ish).
-      // Every row gets its own window (no selection required), painted BEHIND the
-      // text (absolute, low opacity). Two stacked rows: CPU (top, warm) and RSS
-      // (bottom, cool), each a per-bucket grid so a busy/fat burst reads as a solid
-      // block and idle as near-transparent. Right edge is the newest bucket.
-      function rowIoHeat(e) {
-        const res = e && e.res;
-        if (!res || !Array.isArray(res.cpu_seconds) || !res.cpu_seconds.length) return "";
-        const n = res.cpu_seconds.length;
-        const bucketSecs = res.bucket_secs || 60;
-        // CPU: normalize cpu_seconds (summed across the tree) to "fraction of one
-        // core" by dividing by the bucket width. Log-scaled so a 1% vs 100% spread
-        // reads better than a linear 0..1.
-        const cpuMax = Math.max(1e-9, ...res.cpu_seconds.map((s) => Math.abs(s) / bucketSecs));
-        const rssMax = Math.max(1, ...(res.rss || []).map((b) => b || 0));
-        const log1p = (v) => (v <= 0 ? 0 : Math.min(1, Math.log1p(v) / Math.log1p(cpuMax)));
-        const logRss = (v) =>
-          v <= 0 ? 0 : Math.min(1, Math.log1p(v / 1e6) / Math.log1p(rssMax / 1e6));
-        const w = 96,
-          h = 22,
-          colW = w / n,
-          rowH = (h - 2) / 2;
-        const cells = [];
-        for (let k = 0; k < n; k++) {
-          const x = k * colW;
-          const aCpu = log1p((res.cpu_seconds[k] || 0) / bucketSecs);
-          const aRss = logRss(res.rss ? res.rss[k] || 0 : 0);
-          // Low-contrast caps so the agent name / status stay crisp on top.
-          cells.push(
-            `<rect x="${x.toFixed(2)}" y="0" width="${(colW - 0.5).toFixed(2)}" height="${rowH.toFixed(2)}" fill="oklch(62% 0.15 35)" opacity="${(aCpu * 0.3).toFixed(2)}"/>`,
-            `<rect x="${x.toFixed(2)}" y="${(rowH + 2).toFixed(2)}" width="${(colW - 0.5).toFixed(2)}" height="${rowH.toFixed(2)}" fill="oklch(65% 0.14 262)" opacity="${(aRss * 0.3).toFixed(2)}"/>`,
-          );
+      // One bitmap per row. A full hour of CPU and RSS used to add 120 SVG
+      // rectangles per agent, all reparsed even on a single terminal title change.
+      function updateRowHeat(view, res) {
+        if (view.res === res) return;
+        const prev = view.res;
+        view.res = res;
+        if (!Array.isArray(res?.cpu_seconds) || !res.cpu_seconds.length) {
+          view.heat?.remove();
+          view.heat = null;
+          return;
         }
-        return `<div class="ioheat"><svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" shape-rendering="crispEdges" style="position:absolute;inset:0;width:100%;height:100%">${cells.join("")}</svg></div>`;
+        // List deltas can repeat the same samples in a newly parsed object.
+        const same = (a, b) =>
+          a === b || (a?.length === b?.length && a?.every((value, i) => value === b[i]));
+        if (
+          view.heat &&
+          prev.bucket_secs === res.bucket_secs &&
+          same(prev.cpu_seconds, res.cpu_seconds) &&
+          same(prev.rss, res.rss)
+        ) {
+          return;
+        }
+        if (!view.heat) {
+          const canvas = document.createElement("canvas");
+          canvas.className = "ioheat";
+          canvas.setAttribute("aria-hidden", "true");
+          // Keep the old 96 × 22 grid, with enough horizontal resolution for
+          // a half-unit gap even at 60 buckets across the width of the row.
+          canvas.width = 960;
+          canvas.height = 22;
+          view.heat = canvas;
+        }
+        const canvas = view.heat;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        const n = res.cpu_seconds.length;
+        const col = canvas.width / n;
+        const bucketSecs = res.bucket_secs || 60;
+        const cpu = res.cpu_seconds.map((s) => Math.abs(s) / bucketSecs);
+        const rss = (res.rss || []).map((b) => (b || 0) / 1e6);
+        // Log-scale each series relative to its own peak. The newest sample is on the right.
+        function draw(values, y, color) {
+          const peak = Math.log1p(Math.max(0, ...values));
+          if (!peak) return;
+          ctx.fillStyle = color;
+          for (let i = 0; i < n; i++) {
+            if (!(values[i] > 0)) continue;
+            ctx.globalAlpha = (Math.log1p(values[i]) / peak) * 0.3;
+            const x = Math.round(i * col);
+            ctx.fillRect(x, y, Math.max(1, Math.round((i + 1) * col) - x - 5), 10);
+          }
+        }
+        draw(cpu, 0, "oklch(62% 0.15 35)");
+        draw(rss, 12, "oklch(65% 0.14 262)");
       }
       // Last non-transient (topic) title seen per agent key — see rowTitle.
       const topicTitles = new Map();
+      let listViews = new Map();
       function renderList() {
         // The graph view (/r/) only exists on the hosted origin — a local
         // `ay serve --http` console (served at /) has no /r/ route, so the
@@ -6455,24 +6477,64 @@ my.translate = async (text, lang) => {
         // default ("state") is also highlighted to hint it's the implicit order.
         $("sortbtn").textContent = `Sort by ${sortMode}`;
         $("sortbtn").classList.toggle("on", sortMode !== "state");
-        // The detailed host tag only earns space when multiple devices are shown.
-        const shownEntries = agentRows.map((r) => r.entry);
-        const multiDevice = deviceCount(shownEntries) > 1;
-        if (compactList) {
-          $("list").innerHTML =
-            rows
-              .map((r) => {
-                if (r.kind !== "agent") return headerHtml(r);
-                const e = r.entry;
-                // Remember the agent's last topic title so a status-line title
-                // (spinner / "· done" stamp) doesn't replace it on the next draw.
-                if (e.title && !isTransientTitle(e.title)) topicTitles.set(e._key, e.title);
-                const t = rowTitle(e, topicTitles.get(e._key));
-                const fields = identFields(e);
-                const path = [fields.owner, fields.repo, fields.branch].filter(Boolean).join("/");
-                const id = [path, fields.sub].filter(Boolean).join(" → ") || `PID ${e.pid}`;
-                const cli = cliLabel(e);
-                return `<div class="row crow ${e._key === sel ? "sel" : ""}${rowFlags(e)}" draggable="true" data-key="${esc(e._key)}">${rowIoHeat(e)}
+        // Reuse a row by its source and pid. Pulses, selection and relative
+        // ages change independently of the labels and the resource samples.
+        const list = $("list");
+        const next = new Map();
+        for (const [i, r] of rows.entries()) {
+          if (r.kind === "agent") {
+            const key = r.entry._key;
+            const view = listViews.get(key) || { el: document.createElement("div") };
+            updateAgentRow(view, r);
+            next.set(key, view);
+          } else {
+            const key = "header:" + i;
+            next.set(key, staticRow(key, headerHtml(r)));
+          }
+        }
+        if (!rows.length) next.set("empty", staticRow("empty", emptyHtml));
+        for (const [key, view] of listViews) {
+          if (next.get(key) !== view) view.el.remove();
+        }
+        // Leave the wire overlay at the end. Move only out-of-order rows and
+        // finish all DOM writes before measuring the endpoints.
+        let cursor = list.firstElementChild;
+        for (const { el } of next.values()) {
+          if (el !== cursor) {
+            if (el.parentNode === list && list.moveBefore) list.moveBefore(el, cursor);
+            else list.insertBefore(el, cursor);
+          }
+          cursor = el.nextElementSibling;
+        }
+        listViews = next;
+        renderSendWires();
+      }
+
+      function staticRow(key, html) {
+        const view = listViews.get(key);
+        if (view?.html === html) return view;
+        const template = document.createElement("template");
+        template.innerHTML = html;
+        return { el: template.content.firstElementChild, html };
+      }
+
+      function updateAgentRow(view, r) {
+        const e = r.entry;
+        const el = view.el;
+        if (!el.dataset.key) {
+          el.dataset.key = e._key;
+          el.draggable = true;
+        }
+        const classes = "row crow" + (e._key === sel ? " sel" : "") + rowFlags(e);
+        if (el.className !== classes) el.className = classes;
+        // Keep the topic when a spinner or other transient status becomes the title.
+        if (e.title && !isTransientTitle(e.title)) topicTitles.set(e._key, e.title);
+        const t = rowTitle(e, topicTitles.get(e._key));
+        const fields = identFields(e);
+        const path = [fields.owner, fields.repo, fields.branch].filter(Boolean).join("/");
+        const id = [path, fields.sub].filter(Boolean).join(" → ") || `PID ${e.pid}`;
+        const cli = cliLabel(e);
+        const html = `
         ${r.branch ? `<span class="tbranch">${esc(r.branch)}</span>` : ""}
         ${pinMarkHtml(e)}
         <span class="dot ${esc(e.status)}"></span>
@@ -6484,53 +6546,16 @@ my.translate = async (text, lang) => {
         ${badgeChipsHtml(e)}
         ${gitChipHtml(e)}
         ${peerChipHtml(e)}
-        <span class="age">${age(e)}</span></div>`;
-              })
-              .join("") || emptyHtml;
-          renderSendWires(); // rows were replaced — re-draw the overlay (see below)
-          return;
+        <span class="age"></span>`;
+        if (view.html !== html) {
+          el.innerHTML = html;
+          view.html = html;
+          view.age = el.lastElementChild;
         }
-        $("list").innerHTML =
-          rows
-            .map((r) => {
-              if (r.kind !== "agent") return headerHtml(r);
-              const e = r.entry;
-              // The host tag only earns its place when several machines are in
-              // play AND it isn't already shown by a peer header above this row.
-              const tags = tagsFor(e)
-                .filter(([k]) => k !== "host" || multiDevice)
-                .map(
-                  ([k, v]) =>
-                    `<span class="rtag" data-k="${k}"><span style="opacity:.55">${k}:</span>${esc(v)}</span>`,
-                )
-                .join("");
-              return `<div class="row ${e._key === sel ? "sel" : ""}${rowFlags(e)}" draggable="true" data-key="${esc(e._key)}">${rowIoHeat(e)}
-        <div class="r1">${r.branch ? `<span class="tbranch">${esc(r.branch)}</span>` : ""}${pinMarkHtml(e)}<span class="dot ${esc(e.status)}"></span>
-          <span class="name">${esc(cliLabel(e) || ident(e) || "agent")}</span>
-          <span class="badge">pid ${e.pid}</span>
-          ${foldChipHtml(e)}
-          ${taskChipHtml(e)}
-          ${badgeChipsHtml(e)}
-          ${gitChipHtml(e)}
-        ${peerChipHtml(e)}
-        <span class="age">${age(e)}</span></div>
-        ${e.title ? `<div class="rowtitle" title="${esc(e.title)}">${esc(e.title)}</div>` : ""}
-        ${e.status_text ? `<div class="statusline" title="${esc(e.status_text)}">${esc(e.status_text)}</div>` : ""}
-        ${
-          e.status === "needs_input" && e.question
-            ? `<div class="detail ask" title="${esc(e.question)}">⌨ ${esc(e.question)}</div>`
-            : e.prompt
-              ? `<div class="detail" title="${esc(e.prompt)}">${esc(e.prompt)}</div>`
-              : ""
-        }
-        <div class="rowtags">${tags}</div>
-      </div>`;
-            })
-            .join("") || emptyHtml;
-        // The innerHTML above replaced every row — and with them the wire overlay
-        // (a child of #list). Re-draw it against the fresh rects, or an in-flight
-        // wire would vanish on the next list render.
-        renderSendWires();
+        const label = age(e);
+        if (view.age.textContent !== label) view.age.textContent = label;
+        updateRowHeat(view, e.res);
+        if (view.heat && !view.heat.parentNode) el.prepend(view.heat);
       }
 
       // Restore the last filter so a refresh (incl. the auto-reload on a new
