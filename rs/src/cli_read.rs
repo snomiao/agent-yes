@@ -3400,7 +3400,7 @@ fn is_composer_prompt_row(line: &str) -> bool {
     let Some(first) = s.chars().next() else {
         return false;
     };
-    if !matches!(first, '>' | '❯' | '›') {
+    if !matches!(first, '>' | '❯' | '›' | '»') {
         return false;
     }
     let rest = &s[first.len_utf8()..];
@@ -3449,7 +3449,7 @@ fn find_input_box_top(lines: &[String]) -> Option<usize> {
         }
     }
 
-    // 2. Standalone unboxed prompt row (e.g. codex `›` or plain `❯`/`>`)
+    // 2. Standalone unboxed prompt row (e.g. codex `›`/`»` or plain `❯`/`>`)
     //    in the bottom region.
     let search_start = bottom.saturating_sub(TAIL_PROMPT_SEARCH_ROWS);
     for i in (search_start..bottom).rev() {
@@ -4338,6 +4338,8 @@ mod tests {
             slice.last().map(String::as_str),
             Some("  ⏎ send · 80% context left")
         );
+        unboxed[prompt_idx] = "» next prompt".to_string();
+        assert_eq!(default_tail_slice(&unboxed).0, prompt_idx - 10);
     }
 
     #[test]

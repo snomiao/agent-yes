@@ -68,14 +68,14 @@ export type ComposerState =
    */
   | { kind: "hidden"; reason: string; picker?: true };
 
-const PROMPT_RE = /^\s*[❯›]($|\s)/u;
+const PROMPT_RE = /^\s*[❯›»]($|\s)/u;
 // agy (Antigravity CLI) draws its input row with a plain ASCII `>`. Only for the
 // CLIs listed here: in Claude/Codex transcripts a `> ` row is a markdown quote.
-const ASCII_PROMPT_RE = /^\s*[❯›>]($|\s)/u;
+const ASCII_PROMPT_RE = /^\s*[❯›»>]($|\s)/u;
 const ASCII_PROMPT_CLIS = new Set(["agy"]);
 /** A row with its leading prompt glyph (and the space after it) removed. */
 export function stripPromptGlyph(line: string, cli?: string): string {
-  return line.replace(cli && ASCII_PROMPT_CLIS.has(cli) ? /^\s*[❯›>]\s*/u : /^\s*[❯›]\s*/u, "");
+  return line.replace(cli && ASCII_PROMPT_CLIS.has(cli) ? /^\s*[❯›»>]\s*/u : /^\s*[❯›»]\s*/u, "");
 }
 /**
  * Known placeholder/hint texts per CLI, matched by text when the screen carries

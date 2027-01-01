@@ -324,11 +324,12 @@ fn read_boxed(cli: &str, rows: &[(String, String)]) -> (Composer, bool, usize) {
     (typed_text(&rows[prompt..close], glyphs), clear, close)
 }
 
-/// Codex draws no box: its input is the last `›` row and everything under it up
+/// Codex draws no box: its input is the last `›` row (`»` at ultra
+/// effort) and everything under it up
 /// to the footer. Text there that is not recognised as the footer reads as a
 /// draft, which only ever holds a message back.
 fn read_codex(rows: &[(String, String)]) -> (Composer, bool, usize) {
-    let glyphs: &[char] = &['›'];
+    let glyphs: &[char] = &['›', '»'];
     let Some(prompt) = (0..rows.len())
         .rev()
         .find(|&i| after_glyph(&rows[i].0, glyphs).is_some())
@@ -1608,6 +1609,10 @@ mod tests {
         assert!(!empty_and_clear("codex", &screen("draft")));
         assert!(!empty_and_clear("codex", &screen("\n  second line")));
         assert!(!empty_and_clear("codex", "• no prompt\n"));
+        // At ultra effort the same row starts with `»`.
+        let ultra = |content: &str| screen(content).replace('›', "»");
+        assert!(empty_and_clear("codex", &ultra(hint)));
+        assert!(!empty_and_clear("codex", &ultra("draft")));
         // The command list under the prompt row does not hide the command.
         let list = format!("› /compact\n\n  /compact  summarize the conversation\n{footer}");
         assert!(landed(&view("codex", &list).composer, "/compact", "codex"));
