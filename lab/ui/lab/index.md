@@ -87,7 +87,7 @@ standalone CLI in its own right, each usable without the others:
 |                                                         |                                                                                                                                    |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | **[agent-yes](https://github.com/snomiao/agent-yes)**   | run, watch, message and delegate to a fleet of AI coding agents                                                                    |
-| **[slack-term](https://github.com/snomiao/slack-term)** | the human-comms surface — read and write Slack from a terminal, with a confirm gate built for operators who are sometimes machines |
+| **[slack-term](https://github.com/snomiao/slack-hub)** | the human-comms surface — read and write Slack from a terminal, with a confirm gate built for operators who are sometimes machines |
 
 The connective tissue is a shared stance rather than a shared library: file-based state over
 daemons, one command surface across two runtimes, gates on the irreversible and warnings on the
