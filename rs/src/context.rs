@@ -380,6 +380,9 @@ pub struct AgentContext {
     /// False for noninteractive Codex invocations (`codex exec`, `review`, ...), which
     /// never show the startup updater: skip all startup-update scanning for them.
     pub codex_startup_update_eligible: bool,
+    pub control: Option<crate::profile_switch::Control>,
+    pub hot: Option<crate::profile_hot::Hot>,
+    pub switched: Option<String>,
     pub codex_restart: Option<crate::codex_restart::Restart>,
     pub codex_scope: Option<(std::path::PathBuf, std::path::PathBuf)>,
     pub resumed: Option<crate::codex_restart::Restart>,
@@ -646,6 +649,9 @@ impl AgentContext {
             codex_session_isolated: false,
             codex_session_store: codex_sessions::store_session,
             codex_startup_update_eligible: true,
+            control: None,
+            hot: None,
+            switched: None,
             codex_restart: None,
             codex_scope: None,
             resumed: None,
@@ -1443,7 +1449,59 @@ impl AgentContext {
             // reach the input box in between: keys and `ay send` wait in their
             // channels, in order, for that second or so.
             let idle_delivery = self.idle_hooks.delivering();
+            // The Codex ready pattern can also appear in a trust or login
+            // menu. Confirm a usable prompt before acknowledging the switch.
+            if self.resume_ready
+                && self.resumed.as_ref().is_some_and(|r| r.target.is_some())
+                && self.switch_prompt_ready().await
+            {
+                if let Some(target) = self.resumed.as_mut().and_then(|r| r.target.take()) {
+                    target
+                        .reply("OK Codex resumed with the selected profile")
+                        .await;
+                }
+            }
             tokio::select! {
+                Some(target) = crate::profile_switch::next(&mut self.control) => {
+                    {
+                        if idle_delivery || !self.switch_prompt_ready().await {
+                            target.reply("Wait for an idle Codex prompt with no draft").await;
+                            continue;
+                        }
+                        let Some((home,original))=self.codex_scope.as_ref() else {continue};
+                        if target.home==*original {
+                            target.reply("OK already using that Codex home").await;
+                            continue;
+                        }
+                        if let Some(hot)=&self.hot {
+                            let result=hot.change(target.home.clone()).await;
+                            if result.starts_with("OK "){
+                                self.switched=Some(target.alias.clone());
+                                self.cli_config.env.insert("CODEX_HOME".into(),target.home.to_string_lossy().into_owned());
+                                self.codex_scope=Some((target.home.clone(),target.home.clone()));
+                                crate::pid_store::PidStore::new().update_profile(std::process::id(),&target.alias);
+                            }
+                            target.reply(result).await;
+                            continue;
+                        }
+                        let Ok(mut request)=crate::codex_restart::Restart::start(home,original) else {
+                            target.reply("Cannot prepare Codex restart").await;
+                            continue;
+                        };
+                        request.target=Some(target);
+                        self.codex_restart=Some(request);
+                        // Codex treats a burst ending in Enter as a pasted draft.
+                        {
+                            let mut w=writer.lock().map_err(|e|anyhow::anyhow!("Lock: {}",e))?;
+                            w.write_all(b"/quit")?;
+                            w.flush()?;
+                        }
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        let mut w=writer.lock().map_err(|e|anyhow::anyhow!("Lock: {}",e))?;
+                        w.write_all(b"\r")?;
+                        w.flush()?;
+                    }
+                }
                 // SIGUSR2: in-place hot-upgrade
                 Some(()) = async {
                     #[cfg(unix)]
@@ -2793,8 +2851,21 @@ impl AgentContext {
     /// Something the wrapper itself has going on with this prompt comes first:
     /// a retry, a quota wait, a dialog it is answering, a restart.
     async fn idle_hooks_blocked(&self) -> bool {
-        !self.auto_yes_enabled
-            || !self.stdin_ready.is_ready().await
+        !self.auto_yes_enabled || self.prompt_blocked().await
+    }
+
+    async fn switch_prompt_ready(&self) -> bool {
+        let view = self.idle_view();
+        !self.prompt_blocked().await
+            && !view.working
+            && !view.menu
+            && view.clear
+            && matches!(view.composer, crate::idle_hooks::Composer::Empty)
+            && self.stdin_line_buffer.is_empty()
+    }
+
+    async fn prompt_blocked(&self) -> bool {
+        !self.stdin_ready.is_ready().await
             || self.ndjson_bridge.is_some()
             || self.auto_retry_next_at.is_some()
             || self.quota.wait.is_some()

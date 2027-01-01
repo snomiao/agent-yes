@@ -478,6 +478,17 @@ ay auth profiles codex switch --reset
 ay auth profiles codex remove research
 ```
 
+To switch one running local Codex session, use its wrapper PID from `ay ls` in a second terminal. The default login stays unchanged. The new profile may receive the existing thread context on subsequent turns.
+
+```bash
+ay profile codex switch 12345 --profile=work
+ay profiles codex switch 12345 --profile dev@
+```
+
+Start with a named profile or use `ay codex --no-daemon`. Shared daemons can retain the thread lock after terminal exit, so switching requires a direct session or the hot module. The native Windows and Unix wrappers check the login, shared history and idle prompt before asking Codex to quit. It resumes only the exact ID from the exit message. The wrapper and terminal stay open. If Codex omits the ID or refuses the resume, the command fails. Older running wrappers have no switch endpoint.
+
+For experimental hot switching, run `ay mod add profile-hot` **before** starting `ay --profile=work codex`. Use a Codex version with remote TUI support. Windows uses a local named pipe for control and an authenticated loopback WebSocket for the TUI. Unix uses private sockets. After a saved turn, the same switch command replaces the local app-server while keeping the TUI running. Backend tools and transient state can reset. A profile must have access to the shared rollout. Codex can reject account-scoped threads. Run `ay mod rm profile-hot` to return future launches to normal.
+
 Use `ay auth profiles codex login [ALIAS]` to sign in to a new home. For device code login, run `ay auth profiles codex login --device-auth` or `ay auth profiles codex login work --device-auth`. The verified email is the default name. Adding a named profile without a login source creates a dedicated directory under `~/.codex-profiles/`. List and show hide email addresses unless you request `--show-email`. Usage reports available quota windows from Codex. Switch changes the default for future `ay codex` and `ay codex-cloud` launches. Reset restores the inherited login. Removing a registration preserves its login files and clears the default if necessary. The local registry lives at `~/.config/agent-yes/codex-profiles.json`. Keep it private.
 
 ```bash
@@ -493,7 +504,7 @@ ay --profile=lab codex-cloud resume CLOUD_THREAD_ID
 
 In the first example, `work` selects the ay login and `review` selects the Codex configuration inside that login's home. To use only the native configuration, run `ay codex --profile=review`.
 
-Local Codex profiles share the thread history in `~/.codex`. Run `ay --profile=work codex resume` to open the picker or `ay --profile=work codex resume THREAD_ID` to continue a local thread with that login. Continuing a thread can send its context to the selected account. Cloud threads remain account-specific.
+Run `ay codex resume` or `ay --profile=work codex resume` to open the native Codex session picker. Separate profile homes link their session directories, writer locks and title index to `~/.codex`. Each home keeps its own credentials and SQLite database. Codex can filter the picker by account even when history is shared. Use `ay --profile=work codex resume THREAD_ID` to open a known local thread under the selected login. Continuing a thread can send its context to the selected account. Cloud threads remain account-specific.
 
 On the first local launch with each profile, ay links its `sessions`, `archived_sessions` and `thread-writer-locks` directories to the default home. Existing session files are hard-linked into the shared directories. The launcher merges newer titles into the shared session index and links the index and its lock. This requires the same filesystem and permission to create symlinks. The previous directories remain under `.ay-original-*` in the profile home. They can share file contents with the live history. Resolve any conflicting files before retrying. Credentials, settings and SQLite databases stay in the profile home.
 

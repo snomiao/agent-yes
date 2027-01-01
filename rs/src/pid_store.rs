@@ -487,6 +487,18 @@ impl PidStore {
         }
     }
 
+    pub fn update_profile(&self, pid: u32, alias: &str) {
+        let _lock = acquire_lock(&self.path);
+        if let Ok(mut records) = self.read_all() {
+            if let Some(record) = records.iter_mut().find(|r| r.pid == pid) {
+                record.codex_profile = Some(alias.to_owned());
+                if let Err(e) = self.write_all(&records) {
+                    warn!("Cannot update profile: {e}");
+                }
+            }
+        }
+    }
+
     /// Record the child CLI's latest terminal title. Callers (context.rs's
     /// maybe_flush_title) are change-gated and rate-limited, so this can take
     /// the full lock + rewrite without hurting the steady state. Skips the

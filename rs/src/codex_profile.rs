@@ -106,17 +106,27 @@ pub async fn select(cli: &str, query: Option<&str>, config: &CliConfig) -> Resul
         );
         return Ok(None);
     }
-    let file = dirs::home_dir()
-        .context("No home directory")?
-        .join(".config/agent-yes/codex-profiles.json");
-    let registry = match std::fs::read(file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).context("Invalid Codex profile registry")?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Registry::default(),
-        Err(e) => return Err(e.into()),
-    };
+    let registry = registry()?;
     let Some(account) = resolve(registry, query)? else {
         return Ok(None);
     };
+    validate(cli, account, config).await.map(Some)
+}
+
+fn registry() -> Result<Registry> {
+    #[cfg(windows)]
+    let home = agent_yes::own_env::home();
+    #[cfg(unix)]
+    let home = dirs::home_dir().context("No home directory")?;
+    let file = home.join(".config/agent-yes/codex-profiles.json");
+    match std::fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("Invalid Codex profile registry"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Registry::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn validate(cli: &str, account: Profile, config: &CliConfig) -> Result<Profile> {
     if cli == "codex" {
         crate::profile::require(cli)?;
     }
@@ -128,6 +138,21 @@ pub async fn select(cli: &str, query: Option<&str>, config: &CliConfig) -> Resul
         config.binary.as_deref().unwrap_or(cli) == "codex",
         "Named profiles require the codex binary"
     );
+    // Windows canonical paths use the verbatim drive prefix. Accept only that
+    // spelling difference, never a redirected home.
+    #[cfg(windows)]
+    let mut account = account;
+    #[cfg(windows)]
+    {
+        let canonical = std::fs::canonicalize(&account.home)?;
+        let raw = canonical.to_str().context("Invalid Codex path")?;
+        if raw
+            .strip_prefix(r"\\?\")
+            .is_some_and(|v| v.eq_ignore_ascii_case(&account.home))
+        {
+            account.home = raw.to_owned();
+        }
+    }
     let path = Path::new(&account.home);
     ensure!(
         path.is_absolute()
@@ -165,7 +190,7 @@ pub async fn select(cli: &str, query: Option<&str>, config: &CliConfig) -> Resul
     tokio::time::timeout(Duration::from_secs(12), verify(&account))
         .await
         .context("Codex profile check timed out")??;
-    Ok(Some(account))
+    Ok(account)
 }
 
 #[cfg(test)]

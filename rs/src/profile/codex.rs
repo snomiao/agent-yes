@@ -11,6 +11,20 @@ use std::os::unix::fs::symlink as link_dir;
 #[cfg(windows)]
 use std::os::windows::fs::symlink_dir as link_dir;
 
+fn links_to(link: &Path, expected: &Path) -> Result<bool> {
+    let target = fs::read_link(link)?;
+    if target == expected {
+        return Ok(true);
+    }
+    // Windows read_link can drop the verbatim drive prefix inserted by
+    // canonicalize. Keep the exact destination check for every other path.
+    #[cfg(windows)]
+    if let Some(path) = expected.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        return Ok(target == Path::new(path) && link.canonicalize()? == expected);
+    }
+    Ok(false)
+}
+
 fn identical(a: &Path, b: &Path) -> Result<bool> {
     let (mut a, mut b) = (File::open(a)?, File::open(b)?);
     if a.metadata()?.len() != b.metadata()?.len() {
@@ -144,7 +158,7 @@ fn share_titles(profile: &Path, default: &Path) -> Result<()> {
         );
         if to.is_symlink() {
             ensure!(
-                fs::read_link(to)? == *from,
+                links_to(to, from)?,
                 "Unexpected Codex index link at {}",
                 to.display()
             );
@@ -220,7 +234,7 @@ pub fn share(profile: &Path, default: &Path) -> Result<()> {
         let backup = profile.join(format!(".ay-original-{name}"));
         if local.is_symlink() {
             ensure!(
-                fs::read_link(&local)? == shared,
+                links_to(&local, &shared)?,
                 "Unexpected Codex history link at {}",
                 local.display()
             );

@@ -24,6 +24,8 @@ mod idle_hooks;
 mod idle_waiter;
 mod init_msg;
 mod installer;
+mod profile_hot;
+mod profile_switch;
 mod terminal_relay;
 // rustify's hand-back helper v7, unchanged but for ROOT_ENV: the packer and the
 // install smoke test look for its texts in the binary. Its lines are longer
@@ -185,6 +187,24 @@ fn main() -> Result<()> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     use front_door_os::{Checked, Role};
     let role = front_door_os::role();
+    if !matches!(role, Role::Orphan(_)) {
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        if matches!(
+            args.first().and_then(|v| v.to_str()),
+            Some("profile" | "profiles")
+        ) && args.get(1..3).is_some_and(|v| v == ["codex", "switch"])
+            && std::env::args_os()
+                .next()
+                .is_some_and(|v| command_mod::manager_name(std::path::Path::new(&v), false))
+        {
+            return profile_switch::client(
+                &args[3..]
+                    .iter()
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
     match command_mod::dispatch(&role) {
         Ok(Some(code)) => std::process::exit(code),
         Ok(None) => {}
@@ -572,7 +592,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         &args.raw_cli_args,
     )
     .await?;
-    let scoped = cloud || (args.cli == "codex" && args.profile.is_some());
+    let mut scoped = cloud || (args.cli == "codex" && args.profile.is_some());
     if scoped {
         anyhow::ensure!(
             !args.continue_session,
@@ -703,14 +723,31 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     cmd_args.extend(cli_config.default_args.iter().cloned());
     cmd_args.extend(args.cli_args.iter().cloned());
 
+    let switchable = args.cli == "codex"
+        && codex_local_tui(
+            &cmd_args
+                .iter()
+                .filter(|a| a.as_str() != "--no-daemon")
+                .cloned()
+                .collect::<Vec<_>>(),
+            args.prompt.as_deref(),
+        )
+        && !is_noninteractive_codex_invocation("codex", &cmd_args)
+        && cli_config.binary.as_deref().unwrap_or("codex") == "codex";
+    let hot = switchable
+        && !cmd_args.iter().any(|arg| arg == "--no-daemon")
+        && args.profile.is_some()
+        && command_mod::hot_enabled()?;
     // A shared Codex daemon starts tools outside the wrapper's process tree.
     // Keep the wrapper as an ancestor so sender verification works even when
     // the shell strips AGENT_YES_PID. Apply before capturing restart arguments.
     if args.cli == "codex"
         && cli_config.binary.as_deref().unwrap_or("codex") == "codex"
+        && !hot
         && std::env::var("AY_CODEX_SHARED_DAEMON").as_deref() != Ok("1")
         && codex_local_tui(&cmd_args, args.prompt.as_deref())
-        && codex_restart::home(&cli_config, cwd).is_some_and(|home| codex_socket(&home))
+        && (args.profile.is_some()
+            || codex_restart::home(&cli_config, cwd).is_some_and(|home| codex_socket(&home)))
     {
         cmd_args.insert(0, "--no-daemon".into());
     }
@@ -863,7 +900,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     }
 
     // Clean up stale PID records on startup
-    let pid_store = PidStore::new().with_profile(args.profile.clone());
+    let mut pid_store = PidStore::new().with_profile(args.profile.clone());
     // Directory-based recovery also finds files whose registry rows were pruned.
     log_files::compact_orphan_logs(cwd);
     pid_store.prune_old_logs();
@@ -913,7 +950,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     let mut iter_initial_input = initial_input.clone();
     let mut keyboard = None;
     let mut resuming: Option<codex_restart::Restart> = None;
-    let codex_scope = if !cloud && cli::is_codex_family(&args.cli) {
+    let mut codex_scope = if !cloud && cli::is_codex_family(&args.cli) {
         codex_restart::home(&cli_config, cwd)
             .and_then(|home| Some((home.clone(), home.canonicalize().ok()?)))
     } else {
@@ -925,10 +962,26 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     loop {
         let iter_start = std::time::Instant::now();
 
+        let mut launch = cmd_args.clone();
+        let backend = if hot {
+            let home = codex_scope
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Missing profile home"))?
+                .1
+                .clone();
+            Some(profile_hot::Hot::start(
+                home,
+                cwd.into(),
+                &mut launch,
+                &mut cli_config,
+            )?)
+        } else {
+            None
+        };
         // Spawn the agent process
         let mut ctx = match spawn_agent(
             &args.cli,
-            &cmd_args,
+            &launch,
             &cli_config,
             cwd,
             args.verbose,
@@ -978,6 +1031,15 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         agent_ctx.codex_session_isolated = scoped;
         agent_ctx.codex_scope = codex_scope.clone();
         agent_ctx.resumed = resuming.take();
+        if let Some((_, original)) = codex_scope
+            .as_ref()
+            .filter(|_| switchable && (hot || resume_base.iter().any(|a| a == "--no-daemon")))
+        {
+            agent_ctx.hot = backend;
+            agent_ctx.control = profile_switch::listen(cli_config.clone(), original.clone())
+                .map_err(|e| eprintln!("ay: profile switch unavailable ({e})"))
+                .ok();
+        }
         if let Some(p) = launch_prompt {
             agent_ctx.set_launch_prompt(p);
         }
@@ -1087,6 +1149,13 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             )
             .await;
 
+        if let Some(alias) = agent_ctx.switched.take() {
+            args.profile = Some(alias);
+            pid_store = pid_store.with_profile(args.profile.clone());
+            codex_scope = agent_ctx.codex_scope.clone();
+            cli_config = agent_ctx.cli_config.clone();
+        }
+
         // Reap the agent's process group. claude has exited (or is exiting), but
         // any descendant it leaked — a `yes | cmd`, a background build, etc. —
         // would otherwise keep running, orphaned to PID 1 and often pinning a
@@ -1164,6 +1233,21 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         if let Some(mut request) = agent_ctx.codex_restart.take() {
             if run_result.is_ok() && exit_code == 0 && !agent_ctx.is_user_abort {
                 if let Ok(id) = request.prepare() {
+                    if let Some(target) = request.target.as_ref() {
+                        anyhow::ensure!(
+                            target.home.canonicalize()? == target.home,
+                            "Profile home changed"
+                        );
+                        cli_config.env.insert(
+                            "CODEX_HOME".into(),
+                            target.home.to_string_lossy().into_owned(),
+                        );
+                        codex_scope = Some((target.home.clone(), target.home.clone()));
+                        args.profile = Some(target.alias.clone());
+                        pid_store = pid_store.with_profile(args.profile.clone());
+                        scoped = true;
+                        args.robust = false;
+                    }
                     cmd_args = codex_restart::resume_args(&resume_base, &id);
                     iter_initial_input = None;
                     fast_failures = 0;
