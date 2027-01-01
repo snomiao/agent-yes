@@ -16,6 +16,8 @@ use std::{
 const HELP: &str = "ay mod run profile --help   local login profiles (bundled)
 ay mod add|rm profile       enable or disable local profile selection
 ay mod add|rm profile-claude|profile-agy|profile-codex
+ay mod add|rm profile-hot   experimental Codex TUI switching
+ay profile codex switch PID --profile=QUERY
 ay mod add codex-cloud       restore the bundled command
 ay mod rm codex-cloud        disable it until restored
 ay mod add weblm             install the experimental read-only Claude Cloud reader
@@ -128,7 +130,32 @@ pub(crate) fn require_profile(name: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn hot_enabled() -> Result<bool> {
+    Ok(store()?.join("profile-hot.enabled").try_exists()?)
+}
+
 fn profile_command(dir: &Path, args: &[OsString]) -> Result<Option<i32>> {
+    {
+        let marker = dir.join("profile-hot.enabled");
+        if args == ["add", "profile-hot"] {
+            std::fs::create_dir_all(dir)?;
+            if !marker.try_exists()? {
+                std::fs::File::create_new(marker)?;
+            }
+            println!("enabled profile-hot for new named Codex sessions");
+            return Ok(Some(0));
+        }
+        if args == ["rm", "profile-hot"] {
+            if marker.try_exists()? {
+                std::fs::remove_file(marker)?;
+            }
+            println!("disabled profile-hot for new sessions");
+            return Ok(Some(0));
+        }
+        if args == ["ls"] && marker.try_exists()? {
+            println!("profile-hot  enabled");
+        }
+    }
     if args == ["ls"] {
         for name in crate::profile::MODS {
             if !dir.join(format!("{name}.disabled")).try_exists()? {
@@ -184,7 +211,7 @@ fn shortcut(name: &str) -> bool {
         && !Path::new("node_modules/.agent-yes/config.ts").exists()
 }
 
-fn manager_name(path: &Path, worker: bool) -> bool {
+pub(crate) fn manager_name(path: &Path, worker: bool) -> bool {
     path.file_stem()
         .and_then(OsStr::to_str)
         .is_some_and(|name| {

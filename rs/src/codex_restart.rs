@@ -110,6 +110,16 @@ fn footer(output: &str) -> Option<String> {
     let last = lines.next()?.trim();
     let id = if let Some(id) = last.strip_prefix("To continue this session, run codex resume ") {
         id.trim()
+    } else if last.starts_with("Or run codex resume --all and select ") && last.ends_with('.') {
+        let id = lines.next()?.trim().strip_prefix("codex resume ")?.trim();
+        if !lines
+            .next()?
+            .trim_end()
+            .ends_with("To continue this session, run:")
+        {
+            return None;
+        }
+        id
     } else {
         let id = last.strip_prefix("codex resume ")?;
         // Codex can leave a terminal reply immediately before "Disconnected".
@@ -131,6 +141,7 @@ fn footer(output: &str) -> Option<String> {
 }
 
 pub struct Restart {
+    pub target: Option<crate::profile_switch::Request>,
     file: File,
     tail: String,
     pub thread: Option<String>,
@@ -160,6 +171,7 @@ impl Restart {
         }
         let file = options.open(dir.join(format!("{}.jsonl", uuid::Uuid::new_v4())))?;
         let mut r = Self {
+            target: None,
             file,
             tail: String::new(),
             thread: None,
@@ -309,6 +321,7 @@ mod tests {
 
     #[test]
     fn only_authoritative_last_line() {
+        assert_eq!(footer(&format!("terminal replyTo continue this session, run:\n  codex resume {ID}\nOr run codex resume --all and select title." )).as_deref(),Some(ID));
         let line = format!("To continue this session, run codex resume {ID}");
         assert_eq!(
             footer(&format!("ignore\n\x1b[32m{line}\x1b[0m\r\n")).as_deref(),
