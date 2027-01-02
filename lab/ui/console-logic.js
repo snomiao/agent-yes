@@ -1515,3 +1515,115 @@ export function deliverIdleNotifications(
   }
   return sent;
 }
+
+// ---- overall console status in the browser tab title (static default) ------
+// Uses ONLY the console's already-authorized minimal aggregate state (counts
+// and connection health). Never includes agent titles, notes, repo paths,
+// prompts, transcripts, or sensitive content; never presents disconnected,
+// connecting, stale, cached, or unknown states as live success; and labels
+// "idle" explicitly as idle rather than success.
+
+export function fleetStatusSummary(
+  entries,
+  {
+    sourceCount = 0,
+    liveCount = 0,
+    reliableLiveCount = null,
+    cachedCount = 0,
+    staleCount = 0,
+    offlineCount = 0,
+    connectingCount = 0,
+    connecting = false,
+    browserOffline = false,
+    reliableSourceIds = null,
+  } = {},
+) {
+  const counts = { needsInput: 0, stuck: 0, active: 0, idle: 0, exited: 0, unknown: 0 };
+  if (browserOffline) {
+    return { kind: "offline", label: "! offline", counts, degraded: true };
+  }
+  if (sourceCount <= 0) {
+    return { kind: "none", label: "", counts, degraded: false };
+  }
+
+  const effectiveReliable =
+    typeof reliableLiveCount === "number"
+      ? Math.max(0, reliableLiveCount)
+      : Math.max(0, liveCount - cachedCount - staleCount);
+
+  if (effectiveReliable <= 0) {
+    if (cachedCount > 0) {
+      return { kind: "cached", label: "~ cached", counts, degraded: true };
+    }
+    if (connecting || connectingCount > 0) {
+      return { kind: "connecting", label: "… connecting", counts, degraded: true };
+    }
+    return { kind: "offline", label: "! offline", counts, degraded: true };
+  }
+
+  const allowedSources =
+    reliableSourceIds instanceof Set
+      ? reliableSourceIds
+      : Array.isArray(reliableSourceIds)
+        ? new Set(reliableSourceIds)
+        : null;
+
+  for (const e of Array.isArray(entries) ? entries : []) {
+    if (!e || typeof e !== "object") continue;
+    if (allowedSources && !allowedSources.has(e._src)) continue;
+    const status = typeof e.status === "string" ? e.status.trim() : "";
+    if (status === "exited" || status === "stopped") {
+      counts.exited++;
+      continue;
+    }
+    if (isUnreliableEntry(e)) {
+      counts.unknown++;
+      continue;
+    }
+    if (status === "needs_input") counts.needsInput++;
+    else if (status === "stuck") counts.stuck++;
+    else if (status === "active" || status === "running") counts.active++;
+    else if (status === "idle") counts.idle++;
+    else counts.unknown++;
+  }
+
+  const degraded = offlineCount > 0 || staleCount > 0 || cachedCount > 0 || connectingCount > 0;
+  const suffix =
+    offlineCount > 0 || staleCount > 0
+      ? " · partial"
+      : cachedCount > 0
+        ? " · cached"
+        : connectingCount > 0
+          ? " · syncing"
+          : "";
+
+  if (counts.needsInput > 0) {
+    return {
+      kind: "needs_input",
+      label: `⌨ ${counts.needsInput} input${suffix}`,
+      counts,
+      degraded,
+    };
+  }
+  if (counts.stuck > 0) {
+    return { kind: "stuck", label: `⚠ ${counts.stuck} stuck${suffix}`, counts, degraded };
+  }
+  if (counts.active > 0) {
+    return { kind: "active", label: `● ${counts.active} active${suffix}`, counts, degraded };
+  }
+  if (counts.unknown > 0) {
+    return { kind: "unknown", label: `? unknown${suffix}`, counts, degraded: true };
+  }
+  if (counts.idle > 0) {
+    return { kind: "idle", label: `○ ${counts.idle} idle${suffix}`, counts, degraded };
+  }
+  return { kind: "empty", label: `0 agents${suffix}`, counts, degraded };
+}
+
+// Static browser-tab title containing ONLY the minimal aggregate console
+// status (no per-agent title, note, repo path, prompt, or session content).
+export function consoleDocTitle({ fleet = null } = {}) {
+  const overall = String(fleet?.label || "").trim();
+  if (!overall) return "agent-yes · console";
+  return `${overall} · agent-yes`;
+}
