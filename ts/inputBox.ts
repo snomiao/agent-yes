@@ -7,7 +7,7 @@ const BOXED_SEARCH_ROWS = 40;
 const PROMPT_SEARCH_ROWS = 20;
 
 const COMPOSER_TOP_RULE_RE = /^\s*(?:[╭┌])?[─━]{3,}/u;
-const COMPOSER_PROMPT_ROW_RE = /^\s*(?:│\s*)?[❯›>](?:$|\s(.*)$)/u;
+const COMPOSER_PROMPT_ROW_RE = /^\s*(?:│\s*)?[❯›»>](?:$|\s(.*)$)/u;
 /** Below a rule: Claude shows `!` for a shell command, and others an arrow. A hint has two blanks. */
 const BOXED_PROMPT_ROW_RE = /^\s?(?:│\s*)?[!→](?:$|\s)/u;
 const COMPOSER_END_RULE_RE = /^\s*(?:[╰└])?[─━]{3,}/u;

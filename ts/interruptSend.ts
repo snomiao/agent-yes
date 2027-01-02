@@ -17,7 +17,7 @@ export function interruptScreenState(
   )
     return "permission";
   if (matches(cfg.working)) return "busy";
-  const prompt = cli === "agy" ? /^\s*>($|\s)/u : /^\s*[❯›]($|\s)/u;
+  const prompt = cli === "agy" ? /^\s*>($|\s)/u : /^\s*[❯›»]($|\s)/u;
   return lines.some((line) => prompt.test(line)) ? "idle" : "unknown";
 }
 
