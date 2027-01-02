@@ -2391,6 +2391,16 @@
                   >
                     Notify when idle
                   </button>
+                  <button
+                    id="tabblinkbtn"
+                    class="viewmenuitem"
+                    type="button"
+                    role="checkbox"
+                    aria-checked="true"
+                    title="gently blink the background tab title when an agent needs input or is stuck"
+                  >
+                    Blink tab on attention
+                  </button>
                   <button hidden id="device-sync" class="viewmenuitem" type="button">Sync devices…</button>
                   <button
                     id="portsbtn"
@@ -2746,7 +2756,7 @@
         toggleIdleNotificationPref,
         deliverIdleNotifications,
         fleetStatusSummary,
-        consoleDocTitle,
+        createTabTitleController,
       } from "./console-logic.js";
       // The ay-share (rtc) remote-room transport lives in a shared module so the
       // /r/ rgui viewer reuses the exact same WebRTC + e2e wire (rtc.js imports
@@ -6012,7 +6022,10 @@ my.translate = async (text, lang) => {
             ev.stopPropagation();
             panel.hidden = !panel.hidden;
             btn.setAttribute("aria-expanded", String(!panel.hidden));
-            if (!panel.hidden) syncNotifyBtn();
+            if (!panel.hidden) {
+              syncNotifyBtn();
+              syncTabBlinkBtn();
+            }
           });
           document.addEventListener("click", (ev) => {
             if (!panel.hidden && !panel.contains(ev.target) && ev.target !== btn) closePanel();
@@ -6124,10 +6137,61 @@ my.translate = async (text, lang) => {
         }
         syncNotifyBtn();
       });
+      // Optional low-frequency background tab blink for high-priority attention
+      // states (needs_input / stuck) only. Respects prefers-reduced-motion,
+      // stops immediately when the tab becomes visible, and can be muted in Settings.
+      const TAB_BLINK_KEY = "ay.tabBlink";
+      function readTabBlinkPref() {
+        try {
+          return localStorage.getItem(TAB_BLINK_KEY) !== "0";
+        } catch {
+          return true;
+        }
+      }
+      let tabBlinkEnabled = readTabBlinkPref();
+      const reducedMotionQuery =
+        typeof window.matchMedia === "function"
+          ? window.matchMedia("(prefers-reduced-motion: reduce)")
+          : null;
+      const tabTitleController = createTabTitleController({
+        setTitle: (t) => {
+          document.title = t;
+        },
+      });
+      function syncTabBlinkBtn() {
+        const btn = $("tabblinkbtn");
+        if (!btn) return;
+        const reduced = !!reducedMotionQuery?.matches;
+        const active = tabBlinkEnabled && !reduced;
+        btn.disabled = reduced;
+        btn.classList.toggle("on", active);
+        btn.setAttribute("aria-checked", active ? "true" : "false");
+        btn.textContent = reduced
+          ? "Blink tab on attention (reduced motion)"
+          : "Blink tab on attention";
+      }
+      $("tabblinkbtn")?.addEventListener("click", () => {
+        if (reducedMotionQuery?.matches) return;
+        tabBlinkEnabled = !tabBlinkEnabled;
+        try {
+          localStorage.setItem(TAB_BLINK_KEY, tabBlinkEnabled ? "1" : "0");
+        } catch {}
+        syncTabBlinkBtn();
+        refreshDocTitle();
+      });
+      reducedMotionQuery?.addEventListener?.("change", () => {
+        syncTabBlinkBtn();
+        refreshDocTitle();
+      });
       window.addEventListener("storage", (ev) => {
         if (ev.key === NOTIFY_IDLE_KEY) {
           notifyIdlePref = readNotifyPref();
           syncNotifyBtn();
+        }
+        if (ev.key === TAB_BLINK_KEY) {
+          tabBlinkEnabled = readTabBlinkPref();
+          syncTabBlinkBtn();
+          refreshDocTitle();
         }
       });
       window.addEventListener("offline", () => {
@@ -6590,6 +6654,7 @@ my.translate = async (text, lang) => {
         $("idle-filter").setAttribute("aria-checked", String(hideOldIdle));
         $("idle-filter").classList.toggle("on", hideOldIdle);
         syncNotifyBtn();
+        syncTabBlinkBtn();
         $("stalebtn").classList.toggle("on", showStale);
         $("stalebtn").setAttribute("aria-checked", showStale ? "true" : "false");
         $("stalebtn").textContent = showStale ? "Hide stopped agents" : "Show stopped agents";
@@ -6920,9 +6985,16 @@ my.translate = async (text, lang) => {
       }
 
       // Reflect ONLY minimal aggregate console status in the browser tab title
-      // (no per-agent title, note, repo path, prompt, or session body).
+      // (no per-agent title, note, repo path, prompt, or session body). Gently
+      // blinks only while hidden in a high-priority attention state (needs_input
+      // or stuck) unless reduced motion or the Settings toggle disables it.
       function refreshDocTitle() {
-        document.title = consoleDocTitle({ fleet: currentFleetSummary() });
+        tabTitleController.update({
+          fleet: currentFleetSummary(),
+          hidden: document.visibilityState === "hidden",
+          reducedMotion: !!reducedMotionQuery?.matches,
+          enabled: tabBlinkEnabled,
+        });
       }
 
       // opts.preview — a transient "peek" used by the Cmd+K omnibox to swap the
@@ -10247,9 +10319,11 @@ my.translate = async (text, lang) => {
           if (isActive()) loadList();
         }, 3000); // refresh statuses / new agents — only while active
         document.addEventListener("visibilitychange", () => {
+          refreshDocTitle();
           if (document.visibilityState === "visible") {
             lastActivity = Date.now();
             syncNotifyBtn();
+            syncTabBlinkBtn();
             loadList();
             // Re-FIT our pane locally in case the window resized while this tab was
             // hidden (a backgrounded tab can miss window 'resize'). A genuine size

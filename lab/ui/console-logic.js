@@ -1622,8 +1622,81 @@ export function fleetStatusSummary(
 
 // Static browser-tab title containing ONLY the minimal aggregate console
 // status (no per-agent title, note, repo path, prompt, or session content).
-export function consoleDocTitle({ fleet = null } = {}) {
+// When `blinkPhase === 1` on a high-priority attention state ("needs_input" or
+// "stuck"), renders an alternate attention frame while keeping the exact count,
+// state word, and any degraded suffix readable; all other states stay static.
+export function isAttentionFleetKind(kind) {
+  return kind === "needs_input" || kind === "stuck";
+}
+
+export function consoleDocTitle({ fleet = null, blinkPhase = 0 } = {}) {
   const overall = String(fleet?.label || "").trim();
   if (!overall) return "agent-yes · console";
+  if (blinkPhase === 1 && isAttentionFleetKind(fleet?.kind)) {
+    const rest = overall.replace(/^[⌨⚠]\s*/, "");
+    return `[${rest}] · agent-yes`;
+  }
   return `${overall} · agent-yes`;
+}
+
+// Low-frequency presentation-layer controller for the console browser tab
+// title. Keeps the title completely static unless:
+//   - the overall fleet is in a high-priority attention state ("needs_input" or "stuck")
+//   - the tab is hidden (backgrounded)
+//   - reduced motion is NOT requested
+//   - the user has not disabled tab blinking
+// Stops its timer and snaps back to the static phase-0 title immediately on
+// focus/visibility, state recovery, disconnect/cache/unknown, opt-out, or dispose.
+export function createTabTitleController({
+  setTitle,
+  intervalMs = 1200,
+  setTimer = (cb, ms) => setInterval(cb, ms),
+  clearTimer = (id) => clearInterval(id),
+}) {
+  let timer = null;
+  let phase = 0;
+  let currentFleet = null;
+  let disposed = false;
+
+  function stopTimer() {
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+    phase = 0;
+  }
+
+  function apply() {
+    if (disposed || typeof setTitle !== "function") return;
+    setTitle(consoleDocTitle({ fleet: currentFleet, blinkPhase: phase }));
+  }
+
+  return {
+    update({ fleet = null, hidden = false, reducedMotion = false, enabled = true } = {}) {
+      if (disposed) return;
+      currentFleet = fleet;
+      const shouldBlink =
+        !!enabled && !reducedMotion && !!hidden && isAttentionFleetKind(fleet?.kind);
+      if (!shouldBlink) {
+        stopTimer();
+        apply();
+        return;
+      }
+      apply();
+      if (timer === null) {
+        timer = setTimer(() => {
+          if (disposed) return;
+          phase = phase === 0 ? 1 : 0;
+          apply();
+        }, intervalMs);
+      }
+    },
+    isBlinking() {
+      return timer !== null;
+    },
+    dispose() {
+      disposed = true;
+      stopTimer();
+    },
+  };
 }
