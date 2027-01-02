@@ -1185,3 +1185,518 @@ export function createInputSender(send) {
     },
   };
 }
+
+// ---- browser notifications on reliable non-idle -> idle transitions --------
+// Pure, DOM-free state machine + safe title/permission helpers. The browser
+// page (lab/ui/index.html) wires source snapshots, disconnect/reconnect
+// invalidation, and window.Notification into these helpers.
+
+const RELIABLE_NON_IDLE_STATUSES = new Set(["active", "running", "needs_input", "stuck"]);
+const RELIABLE_STATUSES = new Set([...RELIABLE_NON_IDLE_STATUSES, "idle", "exited", "stopped"]);
+const MAX_NOTIFICATION_TITLE_LEN = 80;
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f]/g;
+const ASSISTANT_BULLET_RE = /^[✶✻✢✳✽✦✧✩✷✸✹✺✼·•●◐◓◒◑⏺]?\s*[●•⏺]\s*/;
+const SECRET_TITLE_RE =
+  /(?:api[-_]?key|secret|token|password|passwd|bearer|authorization|private[-_]?key)\s*[=:]|[?#&](?:k|token|access_token|api_key)=|\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,})/i;
+const SAFE_AGENT_ID_RE = /^[A-Za-z0-9_.:-]{1,40}$/;
+
+// Sanitize a candidate agent title before placing it in a browser notification.
+// Rejects multiline dumps, transient spinner/assistant-message titles,
+// provenance envelopes, credential/token patterns, and exact echoes of prompt,
+// status_text, or question text.
+export function sanitizeNotificationTitle(raw, e = null, maxLen = MAX_NOTIFICATION_TITLE_LEN) {
+  if (typeof raw !== "string") return "";
+  if (/[\r\n]/.test(raw)) return "";
+  const clean = raw
+    .replace(ANSI_ESCAPE_RE, "")
+    .replace(CONTROL_CHARS_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  if (isTransientTitle(clean) || ASSISTANT_BULLET_RE.test(clean)) return "";
+  if (/<\/?ay-msg\b/i.test(clean)) return "";
+  if (SECRET_TITLE_RE.test(clean)) return "";
+  if (e && typeof e === "object") {
+    const rawPrompt = String(e.prompt || "").trim();
+    const gist = rawPrompt ? promptGist(rawPrompt) : "";
+    if ((rawPrompt && clean === rawPrompt) || (gist && clean === gist)) return "";
+    const statusText = String(e.status_text || "").trim();
+    if (statusText && clean === statusText) return "";
+    const qText =
+      e.question && typeof e.question === "object"
+        ? String(e.question.text || "").trim()
+        : String(e.question || "").trim();
+    if (qText && clean === qText) return "";
+  }
+  return clean.length > maxLen ? clean.slice(0, maxLen - 1) + "…" : clean;
+}
+
+// Safe notification title: prefers the console's existing non-transient agent
+// title (live title -> remembered topic title -> sanitized operator note) and
+// NEVER falls back to prompts, status_text, questions, transient assistant
+// messages, credentials, or private cwd/repo paths. Only when no safe title
+// exists does it fall back to an ID (PID / agent_id) or the generic "Agent".
+export function idleNotificationTitle(e, remembered = "") {
+  const safeTitle = sanitizeNotificationTitle(e?.title, e);
+  if (safeTitle) return safeTitle;
+  const safeRem = sanitizeNotificationTitle(remembered, e);
+  if (safeRem) return safeRem;
+  const safeNote = sanitizeNotificationTitle(e?.note, e);
+  if (safeNote) return safeNote;
+  const pid = e?.pid != null ? String(e.pid).trim() : "";
+  if (/^\d+$/.test(pid)) return `PID ${pid}`;
+  const aid = e?.agent_id != null ? String(e.agent_id).trim() : "";
+  if (SAFE_AGENT_ID_RE.test(aid)) return aid;
+  return "Agent";
+}
+
+function entryInstanceId(e) {
+  if (e?.agent_id != null && String(e.agent_id).trim()) return "id:" + String(e.agent_id).trim();
+  if (e?.started_at != null && String(e.started_at).trim()) return "at:" + String(e.started_at);
+  return "";
+}
+
+function sameInstanceId(a, b) {
+  return !a || !b || a === b;
+}
+
+function entryActivityAt(e) {
+  let max = null;
+  for (const v of [e?.last_active_at, e?.last_output_at, e?.last_stdin_at]) {
+    if (typeof v === "number" && Number.isFinite(v) && (max === null || v > max)) max = v;
+  }
+  return max;
+}
+
+function isUnreliableEntry(e) {
+  return !!(e?._cached || e?.cached || e?.stale || e?.status_reliable === false);
+}
+
+// Track per-source agent states so browser notifications fire ONCE only on a
+// reliable non-idle -> idle transition for the same agent instance:
+//   - Initial snapshot for any source establishes a baseline and emits [].
+//   - Cached / degraded / unreliable snapshots invalidate the source baseline
+//     and emit [].
+//   - Disconnects (invalidateSource / invalidateAll) or full-snapshot stream
+//     reconnects (rebaseline: true) clear the baseline so the first snapshot
+//     after recovery re-baselines cleanly with [].
+//   - A per-agent monotonic turn watermark (lastNotified.activityAt) survives
+//     disconnect/reconnect so replayed/jittered snapshots for an already-
+//     notified idle turn never emit a duplicate notification.
+//   - Terminal ("exited"/"stopped") or unknown statuses never trigger on a
+//     later "idle", and PID reuse (changed agent_id/started_at) re-baselines.
+export function createIdleNotifier() {
+  const sources = new Map(); // sourceId -> { baselined, states, titles, lastNotified }
+
+  function ensureSource(sourceId) {
+    const sid = String(sourceId || "");
+    let src = sources.get(sid);
+    if (!src) {
+      src = {
+        baselined: false,
+        states: new Map(),
+        titles: new Map(),
+        lastNotified: new Map(),
+      };
+      sources.set(sid, src);
+    }
+    return src;
+  }
+
+  function invalidateSource(sourceId) {
+    const sid = String(sourceId || "");
+    const src = sources.get(sid);
+    if (!src) return;
+    src.baselined = false;
+    src.states.clear();
+    src.titles.clear();
+    // Deliberately retain `lastNotified` across disconnects/reconnects so a
+    // replayed or oscillating snapshot for an already-notified idle turn cannot
+    // re-notify until new activity occurs or the agent instance changes.
+  }
+
+  function removeSource(sourceId) {
+    sources.delete(String(sourceId || ""));
+  }
+
+  function invalidateAll() {
+    for (const sid of sources.keys()) invalidateSource(sid);
+  }
+
+  function rememberTitle(key, title, sourceId) {
+    const k = String(key || "");
+    const clean = sanitizeNotificationTitle(title);
+    if (!k || !clean) return;
+    const sid =
+      sourceId !== undefined
+        ? String(sourceId || "")
+        : k.includes("#")
+          ? k.slice(0, k.lastIndexOf("#"))
+          : "";
+    const src = sources.get(sid);
+    if (src) src.titles.set(k, clean);
+  }
+
+  function ingestSource(sourceId, entries, opts = {}) {
+    const sid = String(sourceId || "");
+    if (opts.cached || opts.reliable === false || !Array.isArray(entries)) {
+      invalidateSource(sid);
+      return [];
+    }
+    const src = ensureSource(sid);
+    if (opts.rebaseline) {
+      src.baselined = false;
+      src.states.clear();
+      src.titles.clear();
+    }
+
+    const byKey = new Map();
+    for (const e of entries) {
+      if (!e || typeof e !== "object") continue;
+      const key = e._key || (e.pid != null ? `${sid}#${e.pid}` : "");
+      if (!key) continue;
+      byKey.set(String(key), e);
+    }
+
+    const nextStates = new Map();
+    const nextTitles = new Map();
+    const events = [];
+
+    for (const [key, e] of byKey) {
+      const prev = src.states.get(key);
+      const instanceId = entryInstanceId(e);
+      const activityAt = entryActivityAt(e);
+      const sameInstance = !prev || sameInstanceId(prev.instanceId, instanceId);
+      const prevNotif = src.lastNotified.get(key);
+      if (prevNotif && !sameInstanceId(prevNotif.instanceId, instanceId)) {
+        src.lastNotified.delete(key);
+      }
+      const prevTitle = sameInstance ? src.titles.get(key) || "" : "";
+      const status = typeof e.status === "string" ? e.status.trim() : "";
+
+      if (isUnreliableEntry(e) || !RELIABLE_STATUSES.has(status)) {
+        if (prevTitle && !isUnreliableEntry(e)) nextTitles.set(key, prevTitle);
+        continue;
+      }
+
+      if (status === "exited" || status === "stopped") {
+        src.lastNotified.delete(key);
+      }
+
+      const safeCurrent = sanitizeNotificationTitle(e.title, e);
+      const remembered = safeCurrent || sanitizeNotificationTitle(prevTitle, e);
+      if (remembered) nextTitles.set(key, remembered);
+
+      if (
+        src.baselined &&
+        sameInstance &&
+        prev &&
+        RELIABLE_NON_IDLE_STATUSES.has(prev.status) &&
+        status === "idle"
+      ) {
+        const curNotif = src.lastNotified.get(key);
+        const duplicateTurn = !!(
+          curNotif &&
+          sameInstanceId(curNotif.instanceId, instanceId) &&
+          curNotif.activityAt !== null &&
+          activityAt !== null &&
+          activityAt <= curNotif.activityAt
+        );
+        if (!duplicateTurn) {
+          events.push({
+            key,
+            sourceId: sid,
+            pid: e.pid ?? null,
+            title: idleNotificationTitle(e, remembered),
+            body: "Idle",
+            tag: `ay-idle:${key}`,
+          });
+          src.lastNotified.set(key, { instanceId, activityAt });
+        }
+      }
+
+      nextStates.set(key, { status, instanceId });
+    }
+
+    src.states = nextStates;
+    src.titles = nextTitles;
+    src.baselined = true;
+    return events;
+  }
+
+  return {
+    ingestSource,
+    rememberTitle,
+    invalidateSource,
+    removeSource,
+    invalidateAll,
+  };
+}
+
+// Compute browser Notification support + permission + effective active state.
+// Never prompts for permission; strictly respects Notification.permission and
+// the user's explicit opt-out preference (`pref === false`).
+export function idleNotificationPermissionState({ NotificationCtor = null, pref = null } = {}) {
+  if (typeof NotificationCtor !== "function") {
+    return { supported: false, permission: "unsupported", active: false };
+  }
+  const raw = NotificationCtor.permission;
+  const permission = raw === "granted" || raw === "denied" ? raw : "default";
+  return {
+    supported: true,
+    permission,
+    active: permission === "granted" && pref !== false,
+  };
+}
+
+// Explicit user-gesture toggle handler for the console Settings menu. Requests
+// browser permission ONLY when the user clicks while permission is "default",
+// never when unsupported or already "denied".
+export async function toggleIdleNotificationPref({ NotificationCtor = null, pref = null } = {}) {
+  const cur = idleNotificationPermissionState({ NotificationCtor, pref });
+  if (!cur.supported) {
+    return { supported: false, permission: "unsupported", pref: false, active: false };
+  }
+  if (cur.permission === "denied") {
+    return { supported: true, permission: "denied", pref: false, active: false };
+  }
+  if (cur.permission === "granted") {
+    const nextPref = !cur.active;
+    return { supported: true, permission: "granted", pref: nextPref, active: nextPref };
+  }
+  let result = "default";
+  if (typeof NotificationCtor.requestPermission === "function") {
+    try {
+      const r = await Promise.resolve(NotificationCtor.requestPermission());
+      if (r === "granted" || r === "denied") result = r;
+    } catch {
+      result = "default";
+    }
+  }
+  const granted = result === "granted";
+  return {
+    supported: true,
+    permission: result,
+    pref: granted ? true : null,
+    active: granted,
+  };
+}
+
+// Deliver queued idle notification events via the browser Notification API,
+// respecting browser permission and the user's toggle preference. Never throws
+// if Notification is unsupported, denied, or rejects direct construction.
+export function deliverIdleNotifications(
+  events,
+  { NotificationCtor = null, pref = null, onSelect = null } = {},
+) {
+  const st = idleNotificationPermissionState({ NotificationCtor, pref });
+  if (!st.active || !Array.isArray(events) || !events.length) return 0;
+  let sent = 0;
+  for (const ev of events) {
+    if (!ev || !ev.title) continue;
+    try {
+      // Static status label only — never pass prompt, status_text, question, or output.
+      const n = new NotificationCtor(ev.title, { body: ev.body || "Idle", tag: ev.tag });
+      if (typeof onSelect === "function" && n && typeof n === "object") {
+        n.onclick = () => {
+          onSelect(ev.key);
+          try {
+            if (typeof n.close === "function") n.close();
+          } catch {}
+        };
+      }
+      sent++;
+    } catch {
+      // Some mobile browsers disallow `new Notification(...)` directly.
+    }
+  }
+  return sent;
+}
+
+// ---- overall console status in the browser tab title (static default) ------
+// Uses ONLY the console's already-authorized minimal aggregate state (counts
+// and connection health). Never includes agent titles, notes, repo paths,
+// prompts, transcripts, or sensitive content; never presents disconnected,
+// connecting, stale, cached, or unknown states as live success; and labels
+// "idle" explicitly as idle rather than success.
+
+export function fleetStatusSummary(
+  entries,
+  {
+    sourceCount = 0,
+    liveCount = 0,
+    reliableLiveCount = null,
+    cachedCount = 0,
+    staleCount = 0,
+    offlineCount = 0,
+    connectingCount = 0,
+    connecting = false,
+    browserOffline = false,
+    reliableSourceIds = null,
+  } = {},
+) {
+  const counts = { needsInput: 0, stuck: 0, active: 0, idle: 0, exited: 0, unknown: 0 };
+  if (browserOffline) {
+    return { kind: "offline", label: "! offline", counts, degraded: true };
+  }
+  if (sourceCount <= 0) {
+    return { kind: "none", label: "", counts, degraded: false };
+  }
+
+  const effectiveReliable =
+    typeof reliableLiveCount === "number"
+      ? Math.max(0, reliableLiveCount)
+      : Math.max(0, liveCount - cachedCount - staleCount);
+
+  if (effectiveReliable <= 0) {
+    if (cachedCount > 0) {
+      return { kind: "cached", label: "~ cached", counts, degraded: true };
+    }
+    if (connecting || connectingCount > 0) {
+      return { kind: "connecting", label: "… connecting", counts, degraded: true };
+    }
+    return { kind: "offline", label: "! offline", counts, degraded: true };
+  }
+
+  const allowedSources =
+    reliableSourceIds instanceof Set
+      ? reliableSourceIds
+      : Array.isArray(reliableSourceIds)
+        ? new Set(reliableSourceIds)
+        : null;
+
+  for (const e of Array.isArray(entries) ? entries : []) {
+    if (!e || typeof e !== "object") continue;
+    if (allowedSources && !allowedSources.has(e._src)) continue;
+    const status = typeof e.status === "string" ? e.status.trim() : "";
+    if (status === "exited" || status === "stopped") {
+      counts.exited++;
+      continue;
+    }
+    if (isUnreliableEntry(e)) {
+      counts.unknown++;
+      continue;
+    }
+    if (status === "needs_input") counts.needsInput++;
+    else if (status === "stuck") counts.stuck++;
+    else if (status === "active" || status === "running") counts.active++;
+    else if (status === "idle") counts.idle++;
+    else counts.unknown++;
+  }
+
+  const degraded = offlineCount > 0 || staleCount > 0 || cachedCount > 0 || connectingCount > 0;
+  const suffix =
+    offlineCount > 0 || staleCount > 0
+      ? " · partial"
+      : cachedCount > 0
+        ? " · cached"
+        : connectingCount > 0
+          ? " · syncing"
+          : "";
+
+  if (counts.needsInput > 0) {
+    return {
+      kind: "needs_input",
+      label: `⌨ ${counts.needsInput} input${suffix}`,
+      counts,
+      degraded,
+    };
+  }
+  if (counts.stuck > 0) {
+    return { kind: "stuck", label: `⚠ ${counts.stuck} stuck${suffix}`, counts, degraded };
+  }
+  if (counts.active > 0) {
+    return { kind: "active", label: `● ${counts.active} active${suffix}`, counts, degraded };
+  }
+  if (counts.unknown > 0) {
+    return { kind: "unknown", label: `? unknown${suffix}`, counts, degraded: true };
+  }
+  if (counts.idle > 0) {
+    return { kind: "idle", label: `○ ${counts.idle} idle${suffix}`, counts, degraded };
+  }
+  return { kind: "empty", label: `0 agents${suffix}`, counts, degraded };
+}
+
+// Static browser-tab title containing ONLY the minimal aggregate console
+// status (no per-agent title, note, repo path, prompt, or session content).
+// When `blinkPhase === 1` on a high-priority attention state ("needs_input" or
+// "stuck"), renders an alternate attention frame while keeping the exact count,
+// state word, and any degraded suffix readable; all other states stay static.
+export function isAttentionFleetKind(kind) {
+  return kind === "needs_input" || kind === "stuck";
+}
+
+export function consoleDocTitle({ fleet = null, blinkPhase = 0 } = {}) {
+  const overall = String(fleet?.label || "").trim();
+  if (!overall) return "agent-yes · console";
+  if (blinkPhase === 1 && isAttentionFleetKind(fleet?.kind)) {
+    const rest = overall.replace(/^[⌨⚠]\s*/, "");
+    return `[${rest}] · agent-yes`;
+  }
+  return `${overall} · agent-yes`;
+}
+
+// Low-frequency presentation-layer controller for the console browser tab
+// title. Keeps the title completely static unless:
+//   - the overall fleet is in a high-priority attention state ("needs_input" or "stuck")
+//   - the tab is hidden (backgrounded)
+//   - reduced motion is NOT requested
+//   - the user has not disabled tab blinking
+// Stops its timer and snaps back to the static phase-0 title immediately on
+// focus/visibility, state recovery, disconnect/cache/unknown, opt-out, or dispose.
+export function createTabTitleController({
+  setTitle,
+  intervalMs = 1200,
+  setTimer = (cb, ms) => setInterval(cb, ms),
+  clearTimer = (id) => clearInterval(id),
+}) {
+  let timer = null;
+  let phase = 0;
+  let currentFleet = null;
+  let disposed = false;
+
+  function stopTimer() {
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+    phase = 0;
+  }
+
+  function apply() {
+    if (disposed || typeof setTitle !== "function") return;
+    setTitle(consoleDocTitle({ fleet: currentFleet, blinkPhase: phase }));
+  }
+
+  return {
+    update({ fleet = null, hidden = false, reducedMotion = false, enabled = true } = {}) {
+      if (disposed) return;
+      currentFleet = fleet;
+      const shouldBlink =
+        !!enabled && !reducedMotion && !!hidden && isAttentionFleetKind(fleet?.kind);
+      if (!shouldBlink) {
+        stopTimer();
+        apply();
+        return;
+      }
+      apply();
+      if (timer === null) {
+        timer = setTimer(() => {
+          if (disposed) return;
+          phase = phase === 0 ? 1 : 0;
+          apply();
+        }, intervalMs);
+      }
+    },
+    isBlinking() {
+      return timer !== null;
+    },
+    dispose() {
+      disposed = true;
+      stopTimer();
+    },
+  };
+}
