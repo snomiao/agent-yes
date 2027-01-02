@@ -2381,6 +2381,16 @@
                     id="idle-filter" class="viewmenuitem" type="button" role="checkbox" aria-checked="false">
                     Hide agents idle over a day
                   </button>
+                  <button
+                    id="notifybtn"
+                    class="viewmenuitem"
+                    type="button"
+                    role="checkbox"
+                    aria-checked="false"
+                    title="browser notification when an agent becomes idle"
+                  >
+                    Notify when idle
+                  </button>
                   <button hidden id="device-sync" class="viewmenuitem" type="button">Sync devices…</button>
                   <button
                     id="portsbtn"
@@ -2730,6 +2740,11 @@
         createInputSender,
         createSettledFrameScheduler,
         createAtlasGuard,
+        sanitizeNotificationTitle,
+        createIdleNotifier,
+        idleNotificationPermissionState,
+        toggleIdleNotificationPref,
+        deliverIdleNotifications,
       } from "./console-logic.js";
       // The ay-share (rtc) remote-room transport lives in a shared module so the
       // /r/ rgui viewer reuses the exact same WebRTC + e2e wire (rtc.js imports
@@ -3025,15 +3040,19 @@
         // advertises the agents it knows, so degrade to that list rather than
         // dropping the machine out of the fleet entirely.
         const advertised = () =>
-          (getMeta()?.agents || []).map((a) => ({
-            pid: a.pid,
-            cli: a.tool,
-            title: a.title || null,
-            prompt: a.title || null,
-            cwd: a.cwd,
-            status: a.state,
-            started_at: a.startedAt,
-          }));
+          Object.assign(
+            (getMeta()?.agents || []).map((a) => ({
+              pid: a.pid,
+              cli: a.tool,
+              title: a.title || null,
+              prompt: a.title || null,
+              cwd: a.cwd,
+              status: a.state,
+              started_at: a.startedAt,
+              _cached: true,
+            })),
+            { _cached: true },
+          );
         return {
           // Marker + raw tunnel access for the P2P preview: only a codehost
           // (`ch`) source can proxy a local port over its WebRTC DataChannel via
@@ -3147,7 +3166,11 @@
               // would sit offline forever. syncPeers re-arms them on reconnect.
               if (!open)
                 for (const s of roomSources(this.name)) {
+                  s.pollSeq = (s.pollSeq || 0) + 1;
                   s.live = false;
+                  s.cached = false;
+                  s.stale = true;
+                  s.hasSnapshot = false;
                   unsubscribeSource(s);
                 }
               renderRoomsIfOpen();
@@ -3320,7 +3343,7 @@
         }
         const opts =
           method === "GET"
-            ? undefined
+            ? { cache: "no-store" }
             : {
                 method,
                 headers: bodyObj != null ? { "Content-Type": "application/json" } : undefined,
@@ -5985,6 +6008,7 @@ my.translate = async (text, lang) => {
             ev.stopPropagation();
             panel.hidden = !panel.hidden;
             btn.setAttribute("aria-expanded", String(!panel.hidden));
+            if (!panel.hidden) syncNotifyBtn();
           });
           document.addEventListener("click", (ev) => {
             if (!panel.hidden && !panel.contains(ev.target) && ev.target !== btn) closePanel();
@@ -6050,36 +6074,136 @@ my.translate = async (text, lang) => {
         s.agents = out;
       }
 
+      // Browser notifications for reliable non-idle -> idle transitions.
+      // Per-source tracking suppresses initial snapshots, cached/degraded lists,
+      // and disconnect/reconnect recovery; browser permission is checked live
+      // and requested only on an explicit click in Settings.
+      const NOTIFY_IDLE_KEY = "ay.notifyIdle";
+      const idleNotifier = createIdleNotifier();
+      function readNotifyPref() {
+        try {
+          const v = localStorage.getItem(NOTIFY_IDLE_KEY);
+          if (v === "1") return true;
+          if (v === "0") return false;
+        } catch {}
+        return null;
+      }
+      let notifyIdlePref = readNotifyPref();
+      function syncNotifyBtn() {
+        const btn = $("notifybtn");
+        if (!btn) return;
+        const st = idleNotificationPermissionState({
+          NotificationCtor: typeof Notification === "function" ? Notification : null,
+          pref: notifyIdlePref,
+        });
+        btn.hidden = !st.supported;
+        btn.disabled = st.permission === "denied";
+        btn.classList.toggle("on", st.active);
+        btn.setAttribute("aria-checked", st.active ? "true" : "false");
+        btn.textContent =
+          st.permission === "denied" ? "Idle notifications (blocked)" : "Notify when idle";
+        btn.title =
+          st.permission === "denied"
+            ? "Browser notifications are blocked for this site — enable them in browser settings"
+            : "Browser notification when an agent becomes idle";
+      }
+      $("notifybtn")?.addEventListener("click", async () => {
+        const res = await toggleIdleNotificationPref({
+          NotificationCtor: typeof Notification === "function" ? Notification : null,
+          pref: notifyIdlePref,
+        });
+        notifyIdlePref = res.pref;
+        if (res.pref !== null) {
+          try {
+            localStorage.setItem(NOTIFY_IDLE_KEY, res.pref ? "1" : "0");
+          } catch {}
+        }
+        syncNotifyBtn();
+      });
+      window.addEventListener("storage", (ev) => {
+        if (ev.key === NOTIFY_IDLE_KEY) {
+          notifyIdlePref = readNotifyPref();
+          syncNotifyBtn();
+        }
+      });
+      window.addEventListener("offline", () => {
+        for (const s of sources.values()) {
+          s.pollSeq = (s.pollSeq || 0) + 1;
+          s.stale = true;
+          s.hasSnapshot = false;
+        }
+        idleNotifier.invalidateAll();
+      });
+      function notifyIdleForSource(sourceId, agents, opts) {
+        const events = idleNotifier.ingestSource(sourceId, agents, opts);
+        if (!events.length) return;
+        deliverIdleNotifications(events, {
+          NotificationCtor: typeof Notification === "function" ? Notification : null,
+          pref: notifyIdlePref,
+          onSelect: (key) => {
+            try {
+              window.focus();
+            } catch {}
+            select(key);
+          },
+        });
+      }
+
       // Replace a source's whole record set (full /api/ls fetch or a stream
       // snapshot). Resets byPid so later stream deltas diff against it cleanly.
-      function applyFull(s, arr) {
-        s.byPid = new Map((Array.isArray(arr) ? arr : []).map((r) => [r.pid, r]));
+      function applyFull(s, arr, opts = {}) {
+        if (!Array.isArray(arr)) {
+          s.stale = true;
+          s.hasSnapshot = false;
+          idleNotifier.invalidateSource(s.id);
+          return;
+        }
+        const cached = !!(opts.cached || arr._cached);
+        s.byPid = new Map(arr.map((r) => [r.pid, r]));
         s.live = true;
+        s.cached = cached;
+        s.stale = false;
+        s.hasSnapshot = !cached;
         stampAgents(s);
+        notifyIdleForSource(s.id, s.agents, { cached, rebaseline: !!opts.rebaseline });
       }
 
       // Apply one stream event: a full snapshot, or an incremental
       // { upsert:[changed], remove:[gone pids] } delta from /api/ls/subscribe.
       function applyDelta(s, ev) {
-        if (ev.full) return applyFull(s, ev.upsert);
+        if (ev.full) return applyFull(s, ev.upsert, { cached: !!ev.cached, rebaseline: true });
         if (!s.byPid) s.byPid = new Map();
         for (const r of ev.upsert || []) s.byPid.set(r.pid, r);
         for (const pid of ev.remove || []) s.byPid.delete(pid);
+        const cached = !!ev.cached;
         s.live = true;
+        s.cached = cached;
+        s.stale = false;
+        s.hasSnapshot = !cached;
         stampAgents(s);
+        notifyIdleForSource(s.id, s.agents, { cached });
       }
 
       // Fallback poll for a source that isn't streaming (older host with no
       // /api/ls/subscribe, or before its first delta lands).
       async function listSource(s) {
+        const seq = (s.pollSeq = (s.pollSeq || 0) + 1);
         try {
-          applyFull(s, await s.tx.fetchJSON("/api/ls?all=1"));
+          const arr = await s.tx.fetchJSON("/api/ls?all=1");
+          if (s.streaming || s.removed || s.pollSeq !== seq) return s.agents || [];
+          if (!Array.isArray(arr)) throw new Error("invalid /api/ls payload");
+          applyFull(s, arr);
           return s.agents;
         } catch {
+          if (s.pollSeq !== seq) return s.agents || [];
           s.live = false;
+          s.cached = false;
+          s.stale = false;
+          s.hasSnapshot = false;
           s.serverCount = 0;
           s.byPid = new Map();
           s.agents = [];
+          idleNotifier.invalidateSource(s.id);
           // A failed poll on an agent-yes room means the tunnel is unresponsive
           // (host gone/restarted) — the fastest, most reliable drop signal we get,
           // since WebRTC's own failed/closed state can lag 15-30s. Kick off the
@@ -6103,13 +6227,18 @@ my.translate = async (text, lang) => {
           "/api/ls/subscribe?all=1",
           (ev) => {
             if (!ev || typeof ev !== "object") return;
+            s.pollSeq = (s.pollSeq || 0) + 1;
             s.streaming = true;
             applyDelta(s, ev);
             mergeRender();
           },
           null,
           () => {
+            s.pollSeq = (s.pollSeq || 0) + 1;
             s.streaming = false;
+            s.stale = true;
+            s.hasSnapshot = false;
+            idleNotifier.invalidateSource(s.id);
           },
         );
       }
@@ -6119,6 +6248,12 @@ my.translate = async (text, lang) => {
         } catch {}
         s.unsub = null;
         s.streaming = false;
+        if (s) {
+          s.pollSeq = (s.pollSeq || 0) + 1;
+          s.stale = true;
+          s.hasSnapshot = false;
+          idleNotifier.invalidateSource(s.id);
+        }
       }
 
       // Compact list is now the ONLY list view (one line per agent: dot + cli +
@@ -6447,6 +6582,7 @@ my.translate = async (text, lang) => {
         $("foldbtn").textContent = foldSubs ? "Expand subagents" : "Collapse subagents";
         $("idle-filter").setAttribute("aria-checked", String(hideOldIdle));
         $("idle-filter").classList.toggle("on", hideOldIdle);
+        syncNotifyBtn();
         $("stalebtn").classList.toggle("on", showStale);
         $("stalebtn").setAttribute("aria-checked", showStale ? "true" : "false");
         $("stalebtn").textContent = showStale ? "Hide stopped agents" : "Show stopped agents";
@@ -6651,6 +6787,18 @@ my.translate = async (text, lang) => {
       function mergeRender() {
         const srcs = [...sources.values()];
         entries = srcs.flatMap((s) => s.agents || []);
+        // Remember safe non-transient titles for all reliably live entries before
+        // renderList/refreshDocTitle so filtered or folded rows still retain them.
+        const liveKeys = new Set();
+        for (const s of srcs) {
+          if (!s.live || !s.hasSnapshot || s.cached || s.stale) continue;
+          for (const e of s.agents || []) {
+            liveKeys.add(e._key);
+            const safe = sanitizeNotificationTitle(e.title, e);
+            if (safe) topicTitles.set(e._key, safe);
+          }
+        }
+        for (const k of [...topicTitles.keys()]) if (!liveKeys.has(k)) topicTitles.delete(k);
         for (const cb of bridgeListeners)
           try {
             cb();
@@ -7196,18 +7344,23 @@ my.translate = async (text, lang) => {
           const title = t && t.trim();
           if (sel !== e._key || !title) return;
           $("rname").textContent = title;
-          refreshDocTitle(); // realtime rename → update the browser tab too
+          const ent = entries.find((x) => x._key === e._key);
+          const safe = sanitizeNotificationTitle(title, ent || e);
+          if (safe) {
+            topicTitles.set(e._key, safe);
+            idleNotifier.rememberTitle(e._key, safe, (ent || e)._src);
+          }
           // Keep the left panel in lockstep with the terminal header. The row
           // title otherwise only refreshes on the 3s /api/ls poll, so it visibly
           // lagged the live terminal. Patch the current entry (entries is
           // replaced wholesale each poll, so look it up by _key, not via the
           // captured `e`) and re-render — but only when the title actually
           // changed, so a TUI re-emitting the same OSC doesn't churn the list.
-          const ent = entries.find((x) => x._key === e._key);
           if (ent && ent.title !== title) {
             ent.title = title;
             renderList();
           }
+          refreshDocTitle(); // update tab title AFTER topicTitles and ent.title are fresh
         });
         // Adapt: drive the agent's PTY to the browser terminal size (POST
         // /api/resize → winsize + SIGWINCH) so its TUI reflows to match what we
@@ -8709,8 +8862,10 @@ my.translate = async (text, lang) => {
         const s = sources.get(id);
         if (!s) return;
         s.removed = true; // stop any pending exp-backoff reconnect (see below)
+        s.pollSeq = (s.pollSeq || 0) + 1;
         clearTimeout(s.reconnectTimer);
         unsubscribeSource(s);
+        idleNotifier.removeSource(id);
         try {
           s.client?.close?.();
           s.client?.pc?.close?.();
@@ -8769,8 +8924,19 @@ my.translate = async (text, lang) => {
           const c = new RTCClient(s.host, s.room || s.id, s.token, { member: s.member });
           if (!s.parent) c.onroster = () => syncRtcMembers(s);
           c.onstate = (st) => {
+            if (st === "disconnected") {
+              s.pollSeq = (s.pollSeq || 0) + 1;
+              s.stale = true;
+              s.hasSnapshot = false;
+              idleNotifier.invalidateSource(s.id);
+            }
             if (st === "failed" || st === "closed") {
+              s.pollSeq = (s.pollSeq || 0) + 1;
               s.live = false;
+              s.cached = false;
+              s.stale = false;
+              s.hasSnapshot = false;
+              idleNotifier.invalidateSource(s.id);
               renderRoomsIfOpen();
               scheduleRtcReconnect(s); // "disconnected" is transient; ignore it
             }
@@ -10018,6 +10184,7 @@ my.translate = async (text, lang) => {
         document.addEventListener("visibilitychange", () => {
           if (document.visibilityState === "visible") {
             lastActivity = Date.now();
+            syncNotifyBtn();
             loadList();
             // Re-FIT our pane locally in case the window resized while this tab was
             // hidden (a backgrounded tab can miss window 'resize'). A genuine size
